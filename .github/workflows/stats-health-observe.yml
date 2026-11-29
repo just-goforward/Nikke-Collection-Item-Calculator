@@ -1,0 +1,154 @@
+name: Stats health observation
+run-name: stats-health-${{ inputs.phase }}-${{ inputs.challenge }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact reviewed commit on protected main
+        required: true
+        type: string
+      challenge:
+        description: Public one-time challenge (32 random bytes in lowercase hex)
+        required: true
+        type: string
+      phase:
+        description: Observation phase
+        required: true
+        type: choice
+        options:
+          - smoke
+          - stage
+          - before-switch
+          - after-switch
+          - before-restore
+          - after-restore
+
+permissions: {}
+
+jobs:
+  observe:
+    name: observe
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'just-goforward/Nikke-Collection-Item-Calculator' &&
+      github.repository_id == '1229775730' && github.actor_id == '281915448' &&
+      github.run_attempt == '1' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.workflow_ref == 'just-goforward/Nikke-Collection-Item-Calculator/.github/workflows/stats-health-observe.yml@refs/heads/main' &&
+      github.workflow_sha == github.sha && github.sha == inputs.source_sha
+    environment: cloudflare-stats-probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - name: Observe Stats health
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          CHALLENGE: ${{ inputs.challenge }}
+          PHASE: ${{ inputs.phase }}
+          STATS_HEALTH_PROBE_TOKEN: ${{ secrets.STATS_HEALTH_PROBE_TOKEN }}
+        run: |
+          /usr/bin/python3 -I - <<'PY'
+          import hashlib
+          import http.client
+          import json
+          import os
+          import re
+          import signal
+          import ssl
+          from contextlib import closing
+          from datetime import datetime, timezone
+
+          EXPECTED = {
+              "acceptedRecoveryPolicyVersions": ["ladder_v1", "ladder_v2"],
+              "acceptedRecoveryVersions": [1, 2],
+              "ok": True,
+              "schemaContractVersion": 6,
+          }
+          MAX_BODY = 1024
+
+          def require(condition):
+              if not condition:
+                  raise ValueError
+
+          def unique_object(pairs):
+              result = dict(pairs)
+              require(len(result) == len(pairs))
+              return result
+
+          def reject_number(_):
+              raise ValueError
+
+          def canonical(value):
+              return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                ensure_ascii=True, allow_nan=False)
+
+          def deadline(_signum, _frame):
+              raise TimeoutError
+
+          def observe():
+              sha = os.environ["SOURCE_SHA"]
+              challenge = os.environ["CHALLENGE"]
+              phase = os.environ["PHASE"]
+              token = os.environ.pop("STATS_HEALTH_PROBE_TOKEN")
+              require(re.fullmatch(r"[0-9a-f]{40}", sha) and
+                      sha == os.environ["GITHUB_SHA"] == os.environ["GITHUB_WORKFLOW_SHA"])
+              require(re.fullmatch(r"[0-9a-f]{64}", challenge))
+              require(phase in {"smoke", "stage", "before-switch", "after-switch",
+                                "before-restore", "after-restore"})
+              require(re.fullmatch(r"[A-Za-z0-9_-]{43,}", token))
+              with closing(http.client.HTTPSConnection(
+                  "nikkecollection.com", port=443, timeout=5,
+                  context=ssl.create_default_context(),
+              )) as connection:
+                  connection.request("GET", "/api/_ci/stats-health", headers={
+                      "Accept": "application/json",
+                      "Accept-Encoding": "identity",
+                      "Authorization": "Bearer " + token,
+                      "Cache-Control": "no-cache",
+                      "Connection": "close",
+                  })
+                  with closing(connection.getresponse()) as response:
+                      headers = response.headers
+                      require(response.status == 200)
+                      require(headers.get_all("Cache-Control") == ["no-store"])
+                      content_types = headers.get_all("Content-Type", [])
+                      require(len(content_types) == 1 and re.fullmatch(
+                          r'application/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?[ \t]*',
+                          content_types[0], re.IGNORECASE | re.ASCII))
+                      require(headers.get_all("Content-Encoding", []) in ([], ["identity"]))
+                      lengths = headers.get_all("Content-Length", [])
+                      encodings = headers.get_all("Transfer-Encoding", [])
+                      if encodings:
+                          require(encodings == ["chunked"] and not lengths)
+                      if lengths:
+                          require(len(lengths) == 1 and re.fullmatch(r"[0-9]{1,4}", lengths[0])
+                                  and 0 < int(lengths[0]) <= MAX_BODY)
+                      body = response.read(MAX_BODY + 1)
+                      require(0 < len(body) <= MAX_BODY)
+                      require(not lengths or len(body) == int(lengths[0]))
+              value = json.loads(body.decode("utf-8", errors="strict"), object_pairs_hook=unique_object,
+                                 parse_float=reject_number, parse_constant=reject_number)
+              # Canonical comparison checks the entire shape, types and values (True != 1 on the wire).
+              encoded = canonical(value)
+              require(encoded == canonical(EXPECTED))
+              return {
+                  "challenge": challenge,
+                  "contractSha256": hashlib.sha256(encoded.encode("ascii")).hexdigest(),
+                  "mode": "github-actions",
+                  "noStore": True,
+                  "observedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "ok": True,
+                  "phase": phase,
+              }
+
+          signal.signal(signal.SIGALRM, deadline)
+          signal.alarm(15)
+          try:
+              receipt = observe()
+              signal.alarm(0)
+          except Exception:
+              signal.alarm(0)
+              raise SystemExit("Stats health observation failed") from None
+          print("STATS_HEALTH_OBSERVED_V1 " + canonical(receipt))
+          PY
