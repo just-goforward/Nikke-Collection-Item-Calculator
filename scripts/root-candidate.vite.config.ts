@@ -12,8 +12,8 @@ export default defineConfig({ ...base, base:'/', envDir:false,
     name:'isolated-root-candidate-only',
     configResolved({base,build,env,root}) {
       assert.equal(base,'/');assert.equal(target.enrolledPublicKeyBase64,null);
-      assert.equal(env.VITE_ROOT_CONDITIONAL_PUBLIC_KEY,target.isolatedCandidatePublicKeyBase64);
-      assert.equal(env.VITE_SERVICE_CERTIFIED_SOLVER,'true');assert.equal(env.VITE_FORECAST_RUNTIME,'bundled');
+      assert.equal(env['VITE_ROOT_CONDITIONAL_PUBLIC_KEY'],target.isolatedCandidatePublicKeyBase64);
+      assert.equal(env['VITE_SERVICE_CERTIFIED_SOLVER'],'true');assert.equal(env['VITE_FORECAST_RUNTIME'],'bundled');
       assert.deepEqual(Object.keys(env).filter(k=>k.startsWith('VITE_')).sort(),['VITE_FORECAST_RUNTIME','VITE_ROOT_CONDITIONAL_PUBLIC_KEY','VITE_SERVICE_CERTIFIED_SOLVER']);
       assert.match(resolve(root,build.outDir).slice(resolve(root,'.artifacts').length),/^\/service-h14-run\.[a-zA-Z0-9]+\/root-build$/);
       assert(resolve(root,build.outDir).startsWith(resolve(root,'.artifacts')+'/'));

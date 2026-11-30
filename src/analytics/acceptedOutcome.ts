@@ -12,14 +12,28 @@ export type AcceptedOutcomeContext = Readonly<{
 type Capture = (context: AcceptedOutcomeContext) => boolean;
 let activeCapture: Capture | undefined;
 let settlingReport = false;
-type SettlementSink = (event: StatsSubmissionEvent) => void;
+type SettlementSink = (event: StatsSubmissionEvent, explicitAttempt?: number) => void;
 let settlementSink: SettlementSink | undefined;
 const settledPending = new WeakMap<object, SettlementSink>();
+// The manual stock delta alone is never an explicit report. Only a separate
+// checkbox on this exact pending correction may authorize a positive patch.
+const confirmedAttempts = new WeakMap<object, number>();
+export const confirmedCorrectionAttempt = (pending: object) => confirmedAttempts.get(pending);
+export function confirmCorrectionAttempt(pending: object, attempt: number | null) {
+  if (attempt === null) confirmedAttempts.delete(pending);
+  else if (settledPending.has(pending)) confirmedAttempts.set(pending, attempt);
+}
 export const isOutcomeReportSettlementActive = () => settlingReport;
 export const markOutcomeReportPending = (pending: object) => settledPending.set(pending, settlementSink ?? (() => undefined));
 export const isOutcomeReportPending = (pending: object) => settledPending.has(pending);
+export function carryOutcomeSettlement(previous: object | null, replacement: object) {
+  const sink = previous && settledPending.get(previous);
+  if (sink) settledPending.set(replacement, sink);
+}
 export function retainPendingOutcomeSettlement(pending: object, event: StatsSubmissionEvent) {
-  settledPending.get(pending)?.(event);
+  const explicit = confirmedAttempts.get(pending);
+  settledPending.get(pending)?.(event, explicit === event["successAttempt"] ? explicit : undefined);
+  confirmedAttempts.delete(pending);
 }
 export function interceptOutcomeSettlement(event: StatsSubmissionEvent): boolean {
   if (!settlingReport || event.kind !== "kit_result") return false;

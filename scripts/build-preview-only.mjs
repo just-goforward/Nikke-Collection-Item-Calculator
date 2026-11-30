@@ -50,6 +50,7 @@ assert.equal(runtime.keyId,'production-v1'); assert.equal(runtime.publicKeyBase6
 const graph = JSON.parse(await readFile(join(build,'.vite/worker-boundary/src_serviceH14_browserWorker.ts.json')));
 for(const path of ['workerHandler','controller','source','aggregate','fusedEndpoint','adaptiveSource','adaptiveDecision','binding'])assert(graph.modules.includes(`src/serviceH14/${path}.ts`),`candidate Worker graph missing ${path}`);
 for(const name of ['forecastRead','runtimeForecastConfig','certifiedForecastTrust'])assert(graph.modules.includes(`src/lib/${name}.ts`),`candidate Worker trust graph missing ${name}`);
+assert(graph.modules.includes('shared/conditionalSupplyDocument.ts'),'conditional document validator missing from preview Worker');
 // Vite emits the legacy Worker during source transformation of a module whose
 // shared error class is used; its Worker constructor is subsequently tree-shaken.
 // Refuse the package if any executable in the actual output refers to that file.

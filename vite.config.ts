@@ -22,6 +22,7 @@ export default defineConfig({
   base: "/preview/",
   define: {
     __ISOLATED_ROOT_CANDIDATE__: "false",
+    __PRODUCTION_B_STATS_ENABLED__: "false",
     __APP_REVISION__: JSON.stringify(process.env["GITHUB_SHA"] ?? "local"),
     __STATS_DELIVERY_HEALTH_EMIT_ENABLED__: JSON.stringify(STATS_DELIVERY_HEALTH_EMIT_ENABLED),
   },

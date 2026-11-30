@@ -4,8 +4,9 @@ import {
 } from "../../shared/decisionOutcomeV4.ts";
 import { kstGameDateKeyFromUnixSeconds } from "./date-key.ts";
 import type { MaintenanceHealth } from "./decision-analytics-handler.ts";
-import { kitResultAggregateStatement, type KitAggregateInput } from "./kit-result-aggregate.ts";
-import { outcomeArchiveStatements, type OutcomeDatabase, type PreparedOutcomePublication } from "./outcome-public-store.ts";
+import { kitAudienceStatements, kitResultAggregateStatement, type KitAggregateInput, type KitAudience } from "./kit-result-aggregate.ts";
+import { outcomeArchiveStatements, type OutcomeDatabase, type OutcomeArchive } from "./outcome-public-store.ts";
+import { B_CONDITIONAL_PROJECTION_POLICY } from "../../shared/publicSupplyReference.ts";
 import type { ValidatedKitResultEvent } from "./event-validation-types.ts";
 
 export type StoredOutcome = {
@@ -34,7 +35,8 @@ export class D1OutcomeStore {
   async lookup(reportId: string): Promise<StoredOutcome | null> {
     const row = await this.db.prepare(
       `SELECT e.initial_commit_digest,e.raw_admitted,e.patch_revision,e.legacy_settled,e.legacy_settlement_digest,
-        r.attempt_count,r.outcome,f.*,s.content_hash,s.projection_policy,s.game_day,s.slot_start,s.slot_end
+        r.attempt_count,r.outcome,f.*,s.content_hash,s.projection_policy,s.game_day,s.slot_start,s.slot_end,
+        json_extract(s.metadata_json,'$.conditionalStatementHash') conditional_hash
        FROM outcome_effects e JOIN outcome_facts f ON f.report_id=e.report_id
        JOIN outcome_results r ON r.report_id=e.report_id
        JOIN outcome_public_slots s ON s.slot_id=f.slot_id WHERE e.report_id=?`,
@@ -45,7 +47,7 @@ export class D1OutcomeStore {
       chosen_method: OutcomeRawFacts["chosenMethod"]; recommended_uses: number; wait_recommended: number;
       holdings_blue: number; holdings_purple: number; holdings_yellow: number;
       content_hash: string; projection_policy: OutcomeRawFacts["supplyReference"]["projectionPolicyVersion"];
-      game_day: string; slot_start: string; slot_end: string;
+      game_day: string; slot_start: string; slot_end: string; conditional_hash: string;
     }>();
     if (!row) return null;
     return {
@@ -54,8 +56,11 @@ export class D1OutcomeStore {
       legacySettlementDigest: row.legacy_settlement_digest,
       facts: {
         producerVersion: row.producer_version, producerCodeHash: row.producer_code_hash,
-        supplyReference: { publicationContentHash: row.content_hash, projectionPolicyVersion: row.projection_policy,
-          gameDay: row.game_day, slotStart: row.slot_start, slotEnd: row.slot_end },
+        supplyReference: { publicationContentHash: row.content_hash,
+          gameDay: row.game_day, slotStart: row.slot_start, slotEnd: row.slot_end,
+          ...(row.projection_policy === B_CONDITIONAL_PROJECTION_POLICY
+            ? { projectionPolicyVersion: row.projection_policy, conditionalStatementHash: row.conditional_hash }
+            : { projectionPolicyVersion: row.projection_policy }) },
         holdings: { blue: row.holdings_blue, purple: row.holdings_purple, yellow: row.holdings_yellow },
         recommendedCurrent: row.recommended_current, chosenMethod: row.chosen_method, recommendedUses: row.recommended_uses,
         waitRecommended: row.wait_recommended === 1, outcome: row.outcome, attemptCount: row.attempt_count,
@@ -93,8 +98,9 @@ export class D1OutcomeStore {
     };
   }
   async commit(
-    event: OutcomeCommit, initialDigest: string, publicCopy: PreparedOutcomePublication,
+    event: OutcomeCommit, initialDigest: string, publicCopy: OutcomeArchive,
     now: number, nonce: string, settlement: ValidatedKitResultEvent | null, settlementDigest: string | null,
+    audience?: KitAudience,
   ): Promise<boolean> {
     const id = event.reportId, data = extractOutcomeRawFacts(event);
     const legacy = settlement ? legacyInput(settlement, now) : null;
@@ -142,14 +148,20 @@ export class D1OutcomeStore {
       ).bind(data.producerVersion, data.producerCodeHash, data.recommendedCurrent, data.chosenMethod,
         Number(data.waitRecommended), great, 1 - great, known, data.attemptCount ?? 0, great * known, id, nonce),
     ];
-    if (legacy) statements.push(kitResultAggregateStatement(this.db, legacy, { reportId: id, nonce, phase: "initial" })!);
+    if (legacy) {
+      const claim = { reportId: id, nonce, phase: "initial" } as const;
+      statements.push(kitResultAggregateStatement(this.db, legacy, claim)!);
+      if (audience) statements.push(...kitAudienceStatements(this.db, legacy.dateKey, legacy.nowSeconds, audience, claim));
+    }
     statements.push(
       this.db.prepare(
         `UPDATE outcome_effects SET raw_admitted=CASE WHEN EXISTS(
-           SELECT 1 FROM outcome_controls WHERE report_id=? AND expires_at>${DB_NOW}) THEN 1 ELSE NULL END,
+           SELECT 1 FROM outcome_controls WHERE report_id=? AND expires_at>${DB_NOW})
+           ${"validUntil" in publicCopy ? `AND ?>${DB_NOW} AND EXISTS(SELECT 1 FROM sqlite_schema
+             WHERE type='trigger' AND name='outcome_reserved_event_id')` : ""} THEN 1 ELSE NULL END,
            attempt_applied=?,legacy_settled=?,legacy_settlement_digest=?
          WHERE report_id=? AND initial_claim=? AND raw_admitted=0 RETURNING report_id`,
-      ).bind(id, known, legacy ? 1 : 0, settlementDigest, id, nonce),
+      ).bind(id, ...("validUntil" in publicCopy ? [publicCopy.validUntil] : []), known, legacy ? 1 : 0, settlementDigest, id, nonce),
     );
     try {
       const results = await this.db.batch(statements);
@@ -165,6 +177,7 @@ export class D1OutcomeStore {
   async patch(
     reportId: string, attemptCount: number | null, previous: StoredOutcome,
     now: number, nonce: string, settlement: ValidatedKitResultEvent | null, settlementDigest: string | null,
+    audience?: KitAudience,
   ): Promise<boolean> {
     const data = previous.facts;
     const applyAttempt = data.attemptCount === null && attemptCount !== null;
@@ -192,6 +205,8 @@ export class D1OutcomeStore {
     );
     if (legacy) statements.push(
       kitResultAggregateStatement(this.db, legacy, { reportId, nonce, phase: "patch", revision: previous.patchRevision })!,
+      ...(audience ? kitAudienceStatements(this.db, legacy.dateKey, legacy.nowSeconds, audience,
+        { reportId, nonce, phase: "patch", revision: previous.patchRevision }) : []),
       this.db.prepare(`UPDATE outcome_controls SET legacy_attempt_count=? WHERE report_id=? AND ${winner}`)
         .bind(legacy.outcome === "great_success" ? legacy.successAttempt : legacy.recommendedUses, reportId, ...claim),
     );

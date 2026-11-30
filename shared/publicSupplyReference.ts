@@ -10,6 +10,24 @@ export type PublicSupplyReference = Readonly<{
   slotEnd: string;
 }>;
 
+/** The B solver consumes a separately signed conditional document, not the
+ * legacy candidate's event projection. These times belong to its public lease. */
+export const B_CONDITIONAL_PROJECTION_POLICY = "b-conditional-joint-v1" as const;
+export type BConditionalSupplyReference = Omit<PublicSupplyReference, "projectionPolicyVersion"> & {
+  readonly projectionPolicyVersion: typeof B_CONDITIONAL_PROJECTION_POLICY;
+  readonly conditionalStatementHash: string;
+};
+export function parseBConditionalSupplyReference(value: unknown): BConditionalSupplyReference {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("invalid_b_conditional_reference");
+  const { conditionalStatementHash, projectionPolicyVersion, ...rest } = value as Record<string, unknown>;
+  if (projectionPolicyVersion !== B_CONDITIONAL_PROJECTION_POLICY ||
+      typeof conditionalStatementHash !== "string" || !HASH.test(conditionalStatementHash))
+    throw new Error("invalid_b_conditional_reference");
+  const bounds = parsePublicSupplyReference({ ...rest, projectionPolicyVersion: PUBLIC_SUPPLY_PROJECTION_POLICY });
+  return { ...bounds, projectionPolicyVersion, conditionalStatementHash };
+}
+
 export const HASH = /^[a-f0-9]{64}$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?(?:Z|[+-]\d{2}:\d{2})$/;
 export const iso = (time: number) => new Date(time).toISOString();

@@ -1,3 +1,4 @@
+import { readBoundedJson } from "../../shared/boundedHttp";
 import { STATS_DELIVERY_EVENT_KINDS } from "../../shared/solverRecoveryContract";
 import { ignoreExpectedError } from "./errorHandling";
 import {
@@ -31,6 +32,7 @@ function turnstileContainer(kind: StatsSubmissionEvent["kind"]): HTMLElement {
 
 export async function loadTurnstileApi(): Promise<TurnstileApi> {
   const { loadTurnstileScriptApi } = await import("./turnstileScriptLoader");
+  if (!statsSubmissionConfig()) throw new StatsSubmissionError("Statistics submission is not configured.");
   return loadTurnstileScriptApi();
 }
 
@@ -62,6 +64,7 @@ async function postStatsEnvelope(
     return await fetch(`${config.endpoint}/api/events`, {
       method: "POST",
       credentials: "omit",
+      redirect: "error",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         version: 1,
@@ -94,19 +97,29 @@ export async function submitStatsEnvelope(
   provider: TurnstileTokenProvider,
 ): Promise<void> {
   const config = statsSubmissionConfig();
-  if (!config) return;
+  if (!config) throw new StatsSubmissionError("Statistics submission is not configured.");
+  // Loading the third-party API and issuing a token can both outlive this page scope.
+  const assertScope = () => {
+    const current = statsSubmissionConfig();
+    if (current?.endpoint !== config.endpoint || current.turnstileSiteKey !== config.turnstileSiteKey)
+      throw new StatsSubmissionError("Statistics submission scope changed.");
+  };
   try {
-    const turnstileToken = await provider.issueToken(envelope.event.kind);
+    const turnstileToken = await provider.issueToken(envelope.event.kind, assertScope);
+    assertScope();
     const response = await postStatsEnvelope(config, envelope, turnstileToken);
     if (!response.ok) throw await readStatsError(response);
+    const ack = await readBoundedJson(response, 1024, "stats_ack_invalid").catch(() => null);
+    if (!ack || typeof ack !== "object" || !("ok" in ack) || ack.ok !== true)
+      throw new StatsSubmissionError("Statistics acknowledgement was not received.", true);
   } finally {
     provider.reset(envelope.event.kind);
   }
 }
 
-export function makeStatsSubmissionEnvelope(event: StatsSubmissionEvent): StatsSubmissionEnvelope {
+export function makeStatsSubmissionEnvelope(event: StatsSubmissionEvent, reportId?: string): StatsSubmissionEnvelope {
   return {
-    eventId: makeStatsEventId(),
+    eventId: reportId ?? makeStatsEventId(),
     ...(event.kind === "kit_result" ? { sourceHost: statsSourceHost() } : {}),
     event,
   };

@@ -1,13 +1,15 @@
 import { MAX_STOCK_PIECES, type CollectionState, type Kit } from "./game.ts";
 import { canonicalPublicationJson } from "./canonicalPublicationJson.ts";
 import { publicationBytesHash } from "./publicationBytesHash.ts";
-import { parsePublicSupplyReference, type PublicSupplyReference } from "./publicSupplyReference.ts";
+import { B_CONDITIONAL_PROJECTION_POLICY, parseBConditionalSupplyReference, parsePublicSupplyReference,
+  type BConditionalSupplyReference, type PublicSupplyReference } from "./publicSupplyReference.ts";
 export type { PublicSupplyReference } from "./publicSupplyReference.ts";
 
 /** Separate protocol: existing M2/v3 pre-outcome/band semantics are not reinterpreted. */
 export const OUTCOME_ANALYTICS_VERSION = 4 as const;
 export const OUTCOME_ANALYTICS_KIND = "confirmed_outcome" as const;
 export const OUTCOME_ANALYTICS_ENDPOINT = "/api/decision-outcomes";
+export const B_OUTCOME_ENDPOINT = "/api/events?profile=b-outcome-v1";
 export const OUTCOME_TURNSTILE_ACTION = "decision_outcome_v4";
 export const OUTCOME_MAX_BODY_BYTES = 4096;
 /** Existing kit_result wire bound (cloudflare/src/schemas.ts), not a new production threshold. */
@@ -45,7 +47,7 @@ export type OutcomeLegacySettlement = {
 export type OutcomeRawFacts = {
   producerVersion: string;
   producerCodeHash: string;
-  supplyReference: PublicSupplyReference;
+  supplyReference: PublicSupplyReference | BConditionalSupplyReference;
   holdings: OutcomeHoldings;
   recommendedCurrent: OutcomeMethod;
   chosenMethod: OutcomeMethod;
@@ -175,8 +177,12 @@ function normalizeEvent(value: unknown): OutcomeEvent {
   const attemptCount = data["attemptCount"] === null ? null : integer(data["attemptCount"], 1, recommendedUses);
   if (recommendedUses * OUTCOME_PIECES_PER_USE > stock[chosenKit] ||
       (data["outcome"] === "no_great" && attemptCount !== null && attemptCount !== recommendedUses)) invalid();
-  let supplyReference: PublicSupplyReference;
-  try { supplyReference = parsePublicSupplyReference(data["supplyReference"]); } catch { invalid(); }
+  let supplyReference: OutcomeRawFacts["supplyReference"];
+  try {
+    const ref = data["supplyReference"];
+    supplyReference = ref && typeof ref === "object" && Reflect.get(ref, "projectionPolicyVersion") === B_CONDITIONAL_PROJECTION_POLICY
+      ? parseBConditionalSupplyReference(ref) : parsePublicSupplyReference(ref);
+  } catch { invalid(); }
   const event: OutcomeCommit = { ...common, operation: "commit", data: {
     producerVersion: data["producerVersion"], producerCodeHash: data["producerCodeHash"], supplyReference,
     holdings: stock,
@@ -187,7 +193,7 @@ function normalizeEvent(value: unknown): OutcomeEvent {
   if (event.data.legacySettlement) assertOutcomeSettlementBinding(event.data, event.data.legacySettlement);
   return event;
 }
-export function parseOutcomeEnvelope(value: unknown): { event: OutcomeEvent; token: string } {
+export function parseOutcomeEnvelope(value: unknown, bProfile = false): { event: OutcomeEvent; token: string } {
   exact(value, ["version", "kind", "operation", "reportId", "data", "turnstileToken"]);
   const token = value["turnstileToken"];
   if (typeof token !== "string" || token.length < 20 || token.length > 2048)
@@ -196,6 +202,8 @@ export function parseOutcomeEnvelope(value: unknown): { event: OutcomeEvent; tok
     version: value["version"], kind: value["kind"], operation: value["operation"],
     reportId: value["reportId"], data: value["data"],
   });
+  if (event.operation === "commit" &&
+      (event.data.supplyReference.projectionPolicyVersion === B_CONDITIONAL_PROJECTION_POLICY) !== bProfile) invalid();
   if (new TextEncoder().encode(JSON.stringify({ ...event, turnstileToken: token })).byteLength > OUTCOME_MAX_BODY_BYTES)
     throw new OutcomeAnalyticsError(413, "outcome_body_too_large");
   return { event, token };

@@ -8,7 +8,7 @@ import { useDialogFocusTrap } from "./useDialogFocusTrap";
 
 type ModalProps = {
   modal: SuccessAttemptModalState;
-  onSubmit: (successAttempt: number | null) => void;
+  onSubmit: (successAttempt: number | null, confirmUnknown?: boolean) => void;
 };
 type ModalModule = typeof import("./SuccessAttemptModal");
 let modalLoad: Promise<ModalModule> | null = null;

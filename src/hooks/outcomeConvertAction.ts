@@ -1,4 +1,5 @@
 import { type Dispatch, type RefObject, type SetStateAction, useCallback } from "react";
+import { carryOutcomeSettlement } from "../analytics/acceptedOutcome";
 import { message } from "../i18n/locale";
 import type { CollectionState, Stock } from "../types";
 import type { DetailView, ResultView, StateChangeFeedback, ValidationView } from "../ui-types";
@@ -52,7 +53,10 @@ export function useConvertAction({
       previousInput,
     );
     if (!plan) return null;
-    if (plan.pendingEvent) setPendingStatsEvent(plan.pendingEvent);
+    if (plan.pendingEvent) {
+      carryOutcomeSettlement(pendingStatsEventRef.current, plan.pendingEvent);
+      setPendingStatsEvent(plan.pendingEvent);
+    }
     recordStateFeedback(previousState, plan.nextState);
     setCollectionState(plan.nextState, { maxLevelRender: false });
     setManualStockEditRequired(plan.hasPendingGreatSuccess);

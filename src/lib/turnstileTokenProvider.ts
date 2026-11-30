@@ -32,11 +32,12 @@ export class TurnstileTokenProvider<Action extends TurnstileAction = StatsEventK
     private readonly timeoutMs = 12_000,
   ) {}
 
-  async issueToken(kind: Action): Promise<string> {
+  async issueToken(kind: Action, beforeChallenge?: () => void): Promise<string> {
     if (this.disposed) throw new Error("Turnstile token provider was disposed.");
     if (this.pending) throw new Error("A Turnstile token request is already pending.");
     const api = await this.getApi();
     if (this.disposed) throw new Error("Turnstile token provider was disposed.");
+    beforeChallenge?.();
     const widgetId = this.ensureWidget(api, kind);
     api.reset(widgetId);
 

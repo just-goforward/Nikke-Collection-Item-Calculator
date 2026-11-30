@@ -129,11 +129,11 @@ export function useStatsQuery(queryEnabled: boolean) {
   );
 
   const markSubmitted = useCallback(() => {
-    if (queryEnabled) {
-      refreshDelayed(500, true);
-      return;
-    }
+    // A pre-commit GET (or a tab switch before the debounce fires) may not clear
+    // this invalidation. Only a later, uncached aggregate response is authoritative.
+    cancelStatsRefresh(refreshTimerRef, refreshSequenceRef, activeRequestRef);
     dirtyRef.current = true;
+    if (queryEnabled) refreshDelayed(500, true);
   }, [queryEnabled, refreshDelayed]);
 
   const retryStats = useCallback(() => {
@@ -161,7 +161,7 @@ export function useStatsQuery(queryEnabled: boolean) {
     setStatsView((current) =>
       current.type === "stats" ? current : { type: "loading", message: message("stats.loading") },
     );
-    void refresh();
+    void refresh(dirtyRef.current);
   }, [queryEnabled, refresh]);
 
   useEffect(() => {

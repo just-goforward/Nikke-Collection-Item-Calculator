@@ -89,6 +89,22 @@ jobs:
         timeout-minutes: 10
         run: pnpm install --frozen-lockfile --ignore-scripts
 
+      - name: Verify atomic game-day and cumulative public statistics
+        timeout-minutes: 2
+        run: |
+          node cloudflare/backend-tests/run-outcome-tests.mjs
+          node --test scripts/root-stats-product.test.mjs
+
+      - name: Verify B diagnostics and consented outcome ingestion against isolated D1
+        timeout-minutes: 5
+        run: pnpm --dir cloudflare exec vitest run --config vitest.config.ts src/worker.b-calculation.test.ts src/worker.b-outcomes.test.ts
+
+      - name: Verify B recording and preview isolation in Chromium
+        timeout-minutes: 8
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          node --test e2e/b-confirmed-stats.test.mjs
+
       - name: Check operational source types
         timeout-minutes: 10
         run: pnpm run typecheck:operations

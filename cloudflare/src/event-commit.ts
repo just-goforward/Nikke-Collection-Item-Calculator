@@ -1,4 +1,5 @@
 import { type AppErrorCode, errorCode } from "../../shared/errorCodes";
+import type { StatsDeliveryEventKind } from "../../shared/solverRecoveryContract";
 import { clientEnvironment } from "./client-environment";
 import { kstGameDateKeyFromUnixSeconds } from "./date-key";
 import type { WorkerEnv } from "./env";
@@ -10,15 +11,13 @@ import type {
   ValidatedSubmission,
 } from "./event-validation-types";
 import { HttpError } from "./http-error";
-import { kitResultAggregateStatement } from "./kit-result-aggregate";
+import { kitAudienceStatements, kitResultAggregateStatement } from "./kit-result-aggregate";
 import { logError } from "./logger";
-
-type StatsEventKind = "kit_result" | "runtime_invariant" | "solver_diagnostic" | "solver_recovery";
 
 export type SubmissionRejection = {
   appRevision: string;
   eventId: string;
-  eventKind: StatsEventKind;
+  eventKind: StatsDeliveryEventKind;
   policyVersion: string;
   recoveryVersion: string;
   /** Persisted per rejected event and aggregated per game day: a registered code only. */
@@ -87,6 +86,21 @@ export async function commitSubmission(
   now: number,
 ) {
   const dateKey = kstGameDateKeyFromUnixSeconds(now);
+  if (normalized.event.kind === "b_calculation") {
+    const event = normalized.event;
+    const aggregate = env.DB.prepare(
+      `INSERT INTO b_calculation_aggregates_game_day
+        (date_key, locale, grade, level, recommended_kit, recommended_uses, engine_profile,
+         forecast_status, solve_ms_bucket, events, last_seen)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+       ON CONFLICT(date_key, locale, grade, level, recommended_kit, recommended_uses,
+         engine_profile, forecast_status, solve_ms_bucket)
+       DO UPDATE SET events = events + 1, last_seen = excluded.last_seen`,
+    ).bind(dateKey, event.locale, event.grade, event.level, event.kit ?? "none",
+      event.recommendedUses, event.engineProfile, event.forecastStatus, event.solveMsBucket, now);
+    return commitEvent(env, normalized.eventId, now, event.kind,
+      appendDeliveryHealthStatement(env, dateKey, normalized.deliveryHealth, now, [aggregate]));
+  }
   if (normalized.event.kind === "runtime_invariant") {
     const deviceType = clientEnvironment(request).deviceType;
     return commitEvent(
@@ -548,32 +562,7 @@ async function commitKitResultEvent(
     "kit_result",
     appendDeliveryHealthStatement(env, dateKey, deliveryHealth, now, [
       aggregate,
-      env.DB.prepare(
-        `INSERT INTO referrer_aggregates_game_day
-      (date_key, source_host, events, last_seen)
-     VALUES (?, ?, 1, ?)
-     ON CONFLICT(date_key, source_host)
-     DO UPDATE SET
-      events = events + 1,
-      last_seen = excluded.last_seen`,
-      ).bind(dateKey, sourceHost, now),
-      env.DB.prepare(
-        `INSERT INTO client_env_aggregates_game_day
-      (date_key, browser, browser_major, os, os_major, device_type, events, last_seen)
-     VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-     ON CONFLICT(date_key, browser, browser_major, os, os_major, device_type)
-     DO UPDATE SET
-      events = events + 1,
-      last_seen = excluded.last_seen`,
-      ).bind(
-        dateKey,
-        environment.browser,
-        environment.browserMajor,
-        environment.os,
-        environment.osMajor,
-        environment.deviceType,
-        now,
-      ),
+      ...kitAudienceStatements(env.DB, dateKey, now, { sourceHost, environment }),
     ]),
   );
 }
@@ -582,7 +571,7 @@ async function commitEvent(
   env: WorkerEnv,
   eventId: string,
   now: number,
-  eventKind: StatsEventKind,
+  eventKind: StatsDeliveryEventKind,
   aggregateStatements: D1PreparedStatement[],
 ): Promise<boolean> {
   try {

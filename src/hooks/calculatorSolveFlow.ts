@@ -3,12 +3,13 @@ import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef } fr
 import { message, useI18n } from "../i18n/locale";
 import type { LocalizedMessage } from "../i18n/messages.ko";
 import { ignoreExpectedError } from "../lib/errorHandling";
+import { productionBStats } from "../lib/statsRuntime";
 import type { StatsSubmissionEvent } from "../lib/statsSubmissionQueue";
 import { SUPPLY_UNAVAILABLE_MESSAGE } from "../lib/supplyForecastRuntime";
 import { PreviewSourceError } from "../lib/previewSourceError";
 import type { SolverInput } from "../types";
 import type { DetailView, LoadingView, RecommendationAction, ResultView } from "../ui-types";
-import { makeSolverDiagnosticEvent, makeSolverRecoveryEvent } from "./calculatorDiagnostics";
+import { makeBCalculationEvent, makeSolverDiagnosticEvent, makeSolverRecoveryEvent } from "./calculatorDiagnostics";
 import {
   DEFAULT_LOADING_TEXT,
   EMPTY_DETAIL,
@@ -320,6 +321,7 @@ export async function executeSolveAndRender(
     context.setDetailView(!rootCandidate && previousViews.detail.type === "metrics" ? previousViews.detail : LOADING_DETAIL);
   }
   let completedResult: SolverResult | null = null;
+  let completedNative: ServiceCertifiedSolveOutcome | null = null;
   let failureViews: { detail: DetailView; result: ResultView } | null = null;
   let restorePreviousViews = false;
   let skipUiCleanup = false;
@@ -338,6 +340,7 @@ export async function executeSolveAndRender(
       const result = outcome.result;
       completedResult = result;
       if (!("kind" in outcome)) queueOutcomeDiagnostics(context, outcome);
+      else if (productionBStats) completedNative = outcome;
     }
   } catch (error) {
     if (!owns()) {
@@ -400,6 +403,16 @@ export async function executeSolveAndRender(
         if (completedResult.certified?.interruption && options.failureContext) completedResult.certified.followUp = true;
         context.renderResult(completedResult, adaptiveShell ? null : options.previousAction);
         context.setRetainedReplacement?.(false);
+        // The native receipt is counted only after this execution still owns the UI
+        // across deferred loading cleanup. No checkpoint, cache replay, or error path.
+        if (productionBStats && completedNative) {
+          try {
+            const event = makeBCalculationEvent(completedNative, context.calculationLocale);
+            if (event) context.queueStatsEvent(event);
+          } catch (error) {
+            ignoreExpectedError("Optional B calculation statistics could not be queued.", error);
+          }
+        }
       } else if (failureViews) {
         context.setResultView(failureViews.result);
         context.setDetailView(failureViews.detail);

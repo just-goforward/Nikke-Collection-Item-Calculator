@@ -11,7 +11,7 @@ export function validatePayload(payload: EventSubmission): ValidatedSubmission {
     sourceHost: payload.sourceHost,
     deliveryHealth: payload.deliveryHealth,
   };
-  if (payload.event.kind === "runtime_invariant") {
+  if (payload.event.kind === "runtime_invariant" || payload.event.kind === "b_calculation") {
     return {
       eventId: payload.eventId,
       sourceHost: normalizeSourceHost(payload.sourceHost),

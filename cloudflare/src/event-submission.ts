@@ -4,6 +4,8 @@ import {
   SOLVER_RECOVERY_POLICY_VERSIONS,
   SOLVER_RECOVERY_SOLVER_VERSIONS,
   SOLVER_RECOVERY_VERSIONS,
+  STATS_DELIVERY_EVENT_KINDS,
+  type StatsDeliveryEventKind,
 } from "../../shared/solverRecoveryContract";
 import { trustedClientIp } from "./client-ip";
 import type { WorkerEnv } from "./env";
@@ -15,6 +17,13 @@ import { logWarn } from "./logger";
 import { assertQuotaAllows } from "./quota-guard";
 import { EventSubmissionSchema } from "./schemas";
 import { verifyTurnstile } from "./turnstile";
+import { DecisionAnalyticsError } from "../../shared/decisionAnalyticsV3.ts";
+import { OutcomeAnalyticsError } from "../../shared/decisionOutcomeV4.ts";
+import { B_CONDITIONAL_PROJECTION_POLICY } from "../../shared/publicSupplyReference.ts";
+import { applyOutcomePatch, bOutcomeConfig } from "./outcome-handler.ts";
+import { D1OutcomeStore } from "./outcome-store.ts";
+import { clientEnvironment } from "./client-environment.ts";
+import type { ValidatedKitResultEvent } from "./event-validation-types.ts";
 
 const MAX_BODY_BYTES = 4096;
 
@@ -72,23 +81,60 @@ export async function handleEvent(request: Request, env: WorkerEnv) {
     ).bind(normalized.eventId).first();
     if (claimed) return jsonResponse(request, env, { ok: true, duplicate: true });
   }
-  const duplicate = await commitSubmission(request, env, normalized, now);
+  let duplicate: boolean;
+  try {
+    duplicate = await commitSubmission(request, env, normalized, now);
+  } catch (error) {
+    // A permanent B reservation can outlive the ordinary 14-day event receipt.
+    // Only a positive durable lookup may reclassify this ambiguous error.
+    if (env.B_OUTCOME_PROFILE !== "b-outcome-v1" || normalized.event.kind !== "kit_result" ||
+        !(error instanceof HttpError) || error.message !== "storage_unavailable") throw error;
+    const resolved = await settleReservedKitResult(request, env, normalized.eventId, normalized.event, normalized.sourceHost);
+    if (!resolved) throw error;
+    return resolved;
+  }
+  if (duplicate && env.B_OUTCOME_PROFILE === "b-outcome-v1" && normalized.event.kind === "kit_result") {
+    const resolved = await settleReservedKitResult(request, env, normalized.eventId, normalized.event, normalized.sourceHost);
+    if (resolved) return resolved;
+  }
   return jsonResponse(request, env, duplicate ? { ok: true, duplicate: true } : { ok: true });
+}
+
+/** Ordinary kit validation, rate limit, siteverify and Guard have already run.
+ * Only B-reserved IDs use this path; legacy clients never need a new envelope. */
+async function settleReservedKitResult(request: Request, env: WorkerEnv, id: string,
+  event: ValidatedKitResultEvent, sourceHost: string): Promise<Response | null> {
+  const store = new D1OutcomeStore(env.DB.withSession("first-primary"));
+  if (!await store.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='outcome_reserved_event_id'").first())
+    return null;
+  const previous = await store.lookup(id);
+  if (!previous || previous.facts.supplyReference.projectionPolicyVersion !== B_CONDITIONAL_PROJECTION_POLICY) return null;
+  const config = bOutcomeConfig(env);
+  if (!config || previous.rawAdmitted !== 1)
+    return jsonResponse(request, env, { error: "outcome_not_ready", retryable: false }, 503);
+  try {
+    // V1 deliberately has loose stock objects. Never let client extensions
+    // enter the normalized settlement digest for a previously reserved B ID.
+    const stock = ({ blue, purple, yellow }: ValidatedKitResultEvent["stockBefore"]) => ({ blue, purple, yellow });
+    const settlement = { ...event, stockBefore: stock(event.stockBefore), stockAfter: stock(event.stockAfter) };
+    const duplicate = await applyOutcomePatch(store, previous, id, { attemptCount: null, legacySettlement: settlement }, config,
+      { now: Date.now, nonce: () => crypto.randomUUID() }, { sourceHost, environment: clientEnvironment(request) });
+    return jsonResponse(request, env, { ok: true, duplicate });
+  } catch (error) {
+    if (error instanceof OutcomeAnalyticsError || error instanceof DecisionAnalyticsError)
+      return jsonResponse(request, env, { error: error.message, retryable: error.retryable }, error.status);
+    throw error;
+  }
 }
 
 type SecurityEnvelope = {
   event: Record<string, unknown>;
   eventId: string;
-  eventKind: "kit_result" | "runtime_invariant" | "solver_diagnostic" | "solver_recovery";
+  eventKind: StatsDeliveryEventKind;
   turnstileToken: string;
 };
 
-const EVENT_KINDS = new Set<SecurityEnvelope["eventKind"]>([
-  "kit_result",
-  "runtime_invariant",
-  "solver_diagnostic",
-  "solver_recovery",
-]);
+const EVENT_KINDS = new Set<StatsDeliveryEventKind>(STATS_DELIVERY_EVENT_KINDS);
 
 function securityEnvelope(payload: unknown): SecurityEnvelope | null {
   if (!isRecord(payload) || payload["version"] !== 1) return null;
@@ -116,7 +162,8 @@ function securityEnvelope(payload: unknown): SecurityEnvelope | null {
 }
 
 function classifyRejectedPayload(envelope: SecurityEnvelope) {
-  const event = envelope.event;
+  // A malformed B event has no registered revision or recovery dimensions.
+  const event: Record<string, unknown> = envelope.eventKind === "b_calculation" ? {} : envelope.event;
   let code: AppErrorCode = "invalid_payload";
   if (envelope.eventKind === "solver_recovery") {
     if (!SOLVER_RECOVERY_VERSIONS.includes(event["recoveryVersion"] as never)) {

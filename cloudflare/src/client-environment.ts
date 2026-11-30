@@ -96,6 +96,9 @@ function deviceTypeFromHeaders(request: Request, userAgent: string) {
   return "unknown";
 }
 
+export type ClientEnvironment = {
+  browser: string; browserMajor: string; os: string; osMajor: string; deviceType: string;
+};
 export function clientEnvironment(request: Request) {
   const userAgent = request.headers.get("User-Agent") || "";
   const browser = browserFromUserAgent(userAgent) ||

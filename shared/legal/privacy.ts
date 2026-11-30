@@ -11,7 +11,7 @@ export const PRIVACY_POLICY = {
   ko: {
     title: "개인정보 처리방침",
     description: "NIKKE 소장품 레벨업 계산기의 개인정보 처리방침입니다.",
-    effective: ["시행일: 2026년 10월 21일"],
+    effective: ["시행일: 2026년 10월 21일", "선택적 상세 결과 기록에 관한 변경은 해당 기능을 제공하는 버전부터 적용됩니다."],
     intro: [
       {
         type: "paragraph",
@@ -37,6 +37,12 @@ export const PRIVACY_POLICY = {
                 "(이용자가 전송할 때) 사용 전후 키트 재고, 결과, 이벤트 ID, 언어, 브라우저·운영체제 종류·주요 버전, 기기 종류, 접속 출처",
                 "결과 검증, 공개 통계 집계",
                 "원본 전송값(원본 재고 포함)과 IP 주소는 집계에 반영한 뒤 저장하지 않으며, 집계값은 서비스 운영 기간 동안 보관",
+              ],
+              [
+                "선택 사항: B 상세 결과 기록",
+                "따로 동의한 결과에 한해 사용 직전의 파랑·보라·노랑 키트 수량, 당시 공개 수급 기준과 계산기 버전, 추천·선택한 키트와 횟수, 대기 추천 여부, 실제 O/X와 알려진 시도 차수를 무작위 보고 ID로 연결합니다.",
+                "당시 조건에서 추천과 실제 결과를 비교합니다. 동의하지 않아도 계산기와 일반 결과 통계는 사용할 수 있습니다.",
+                "상세 기록 및 공개 기준은 집계 후에도 자동 삭제되지 않습니다. 시도 차수 수정 기한은 24시간이며, 14일 영수증 정리는 상세 기록 삭제가 아닙니다. 이미 전송한 상세 기록은 이후 선택을 해제해도 남습니다.",
               ],
               [
                 "중복 방지 기록",
@@ -124,7 +130,7 @@ export const PRIVACY_POLICY = {
                 "사이트 호스팅·보안, 통계 서버·DB, 방문 통계(Web Analytics), 자동 요청 확인(Turnstile), 문의 메일 전달(Email Routing)",
                 "미국 및 Cloudflare 데이터센터 소재국",
                 "사이트 접속, 계산, 통계 전송, 문의 메일 수신 시 네트워크로 전송",
-                "1항의 접속 정보·계산 진단·결과 통계·중복 방지 기록·방문 통계, Turnstile 확인 정보(IP 주소, 브라우저·기기 정보), 문의 메일(발신자·수신자 주소, 제목, 내용)",
+                "1항의 접속 정보·계산 진단·결과 통계·선택한 상세 결과 보고·중복 방지 기록·방문 통계, Turnstile 확인 정보(IP 주소, 브라우저·기기 정보), 문의 메일(발신자·수신자 주소, 제목, 내용)",
                 "1항과 같음(방문 통계·Turnstile은 Cloudflare가 정한 기간). 문의 메일 전달 기록(발신자·수신자 주소, 제목 등)은 31일",
               ],
               [
@@ -172,7 +178,7 @@ export const PRIVACY_POLICY = {
         blocks: [
           {
             type: "paragraph",
-            text: "보관 기간이 지난 정보는 자동으로 또는 지체 없이 삭제합니다. 통계 DB에서 삭제한 기록은 복구 이력에 최대 30일 남을 수 있으며 그 뒤 자동으로 사라집니다. 중복 방지 기록이 삭제된 뒤에는 개인을 식별할 수 없는 집계값만 남습니다.",
+            text: "보관 기간이 지난 정보는 자동으로 또는 지체 없이 삭제합니다. 통계 DB에서 삭제한 기록은 복구 이력에 최대 30일 남을 수 있습니다. 1항의 선택적 상세 결과는 중복 방지 영수증이 삭제돼도 남습니다.",
           },
         ],
       },
@@ -205,7 +211,7 @@ export const PRIVACY_POLICY = {
             items: [
               "브라우저와 서비스 웹사이트·API 사이의 통신에 HTTPS를 적용합니다.",
               "서버·DB 관리 권한은 운영자 계정에만 최소한으로 부여하고, 관리용 인증 정보는 별도로 보호합니다.",
-              "필요한 최소한의 정보만 처리하고 통계는 집계값으로만 저장합니다.",
+              "일반 통계는 집계값으로 저장합니다. 선택한 상세 결과는 공개 통계 화면에 표시하지 않습니다.",
             ],
           },
         ],
@@ -234,7 +240,7 @@ export const PRIVACY_POLICY = {
   en: {
     title: "Privacy Policy",
     description: "Privacy policy of the NIKKE Collection Item Upgrade Calculator.",
-    effective: ["Effective date: October 21, 2026"],
+    effective: ["Effective date: October 21, 2026", "Changes concerning optional detailed result reports apply from the version that offers this feature."],
     intro: [
       {
         type: "paragraph",
@@ -260,6 +266,12 @@ export const PRIVACY_POLICY = {
                 "(When you submit) kit stock before and after use, outcome, event ID, language, browser and OS type and major version, device type, referring host",
                 "Validating results, compiling public statistics",
                 "Raw submitted values (including raw stock) and IP addresses are not stored after being added to aggregates; aggregates are kept for as long as the Service operates",
+              ],
+              [
+                "Optional detailed B result reports",
+                "If you opt in, a random report ID links the exact blue, purple and yellow kit counts before use, the public supply basis and calculator version, recommended and chosen kit and use count, whether waiting was recommended, the actual O/X outcome and the attempt number if known.",
+                "Compare recommendations with actual outcomes under the original conditions. You can use the calculator and ordinary result statistics without opting in.",
+                "Detailed reports and their public reference data do not expire after aggregation. The attempt correction window is 24 hours. Expiry of the 14-day receipt does not delete the report. Turning this option off does not remove previously submitted reports.",
               ],
               [
                 "Duplicate-prevention records",
@@ -347,7 +359,7 @@ export const PRIVACY_POLICY = {
                 "Site hosting and security, statistics server and DB, visit statistics (Web Analytics), automated-request checks (Turnstile), forwarding inquiry emails (Email Routing)",
                 "United States and countries where Cloudflare data centers are located",
                 "Network transmission when you access the site, calculate, submit statistics or send an inquiry email",
-                "Connection information, calculation diagnostics, result statistics, duplicate-prevention records and visit statistics in section 1; Turnstile check information (IP address, browser and device information); inquiry emails (sender and recipient addresses, subject, content)",
+                "Connection information, calculation diagnostics, result statistics, optional detailed result reports, duplicate-prevention records and visit statistics in section 1; Turnstile check information (IP address, browser and device information); inquiry emails (sender and recipient addresses, subject, content)",
                 "Same as section 1 (visit statistics and Turnstile: period set by Cloudflare). Inquiry email forwarding records (sender and recipient addresses, subject, etc.): 31 days",
               ],
               [
@@ -395,7 +407,7 @@ export const PRIVACY_POLICY = {
         blocks: [
           {
             type: "paragraph",
-            text: "Information past its retention period is deleted automatically or without delay. Records deleted from the statistics DB may remain in its recovery history for up to 30 days and then disappear automatically. Once duplicate-prevention records are deleted, only aggregates that cannot identify individuals remain.",
+            text: "Information past its retention period is deleted automatically or without delay. Deleted records may remain in database recovery history for up to 30 days. Optional detailed reports described in section 1 remain after deduplication receipts expire.",
           },
         ],
       },
@@ -428,7 +440,7 @@ export const PRIVACY_POLICY = {
             items: [
               "HTTPS is used between your browser and the Service's website and API.",
               "Server and DB administration privileges are granted minimally and only to the operator account, and administrative credentials are protected separately.",
-              "Only the minimum necessary information is processed, and statistics are stored only as aggregates.",
+              "Ordinary statistics are stored as aggregates. Optional detailed reports are not shown on the public statistics screen.",
             ],
           },
         ],
@@ -457,7 +469,7 @@ export const PRIVACY_POLICY = {
   ja: {
     title: "プライバシーポリシー",
     description: "NIKKE コレクション強化計算機のプライバシーポリシーです。",
-    effective: ["施行日: 2026年10月21日"],
+    effective: ["施行日: 2026年10月21日", "任意の詳細結果報告に関する変更は、この機能を提供するバージョンから適用されます。"],
     intro: [
       {
         type: "paragraph",
@@ -483,6 +495,12 @@ export const PRIVACY_POLICY = {
                 "(利用者が送信した場合)使用前後のキット在庫、結果、イベントID、言語、ブラウザ・OSの種類・メジャーバージョン、デバイスの種類、アクセス元",
                 "結果の検証、公開統計の集計",
                 "元の送信値(元の在庫を含む)とIPアドレスは集計に反映した後は保存せず、集計値はサービス運営期間中保管",
+              ],
+              [
+                "任意のB詳細結果レポート",
+                "別途同意した場合に限り、使用直前の青・紫・黄キットの正確な個数、当時の公開供給条件と計算機のバージョン、推奨・選択したキットと回数、待機の推奨の有無、実際のO/Xと判明している試行回数を、ランダムな報告IDで関連付けます。",
+                "当時の条件で推奨と実際の結果を比較します。同意しなくても計算機と通常の結果統計を利用できます。",
+                "詳細記録と参照する公開データは集計後も自動削除されません。試行回数の訂正期限は24時間です。14日間の受領記録が失効しても詳細記録は削除されず、後から設定を解除しても送信済みの記録は残ります。",
               ],
               [
                 "重複防止の記録",
@@ -570,7 +588,7 @@ export const PRIVACY_POLICY = {
                 "サイトのホスティング・セキュリティ、統計サーバー・DB、訪問統計(Web Analytics)、自動リクエストの確認(Turnstile)、お問い合わせメールの転送(Email Routing)",
                 "米国およびCloudflareのデータセンター所在国",
                 "サイトへのアクセス、計算、統計送信、お問い合わせメール受信時にネットワークで送信",
-                "第1項の接続情報・計算の診断・結果統計・重複防止の記録・訪問統計、Turnstileの確認情報(IPアドレス、ブラウザ・端末の情報)、お問い合わせメール(送信者・受信者のアドレス、件名、内容)",
+                "第1項の接続情報・計算の診断・結果統計・任意の詳細結果レポート・重複防止の記録・訪問統計、Turnstileの確認情報(IPアドレス、ブラウザ・端末の情報)、お問い合わせメール(送信者・受信者のアドレス、件名、内容)",
                 "第1項と同じ(訪問統計・TurnstileはCloudflareが定める期間)。お問い合わせメールの転送記録(送信者・受信者のアドレス、件名など)は31日",
               ],
               [
@@ -618,7 +636,7 @@ export const PRIVACY_POLICY = {
         blocks: [
           {
             type: "paragraph",
-            text: "保管期間を過ぎた情報は自動的に、または遅滞なく削除します。統計DBから削除した記録は復旧用の履歴に最大30日間残る場合があり、その後自動的に消去されます。重複防止の記録が削除された後は、個人を識別できない集計値のみが残ります。",
+            text: "保管期間を過ぎた情報は自動的に、または遅滞なく削除します。削除した記録は復旧履歴に最大30日間残る場合があります。1項の任意の詳細記録は重複防止の受領記録が失効しても残ります。",
           },
         ],
       },
@@ -651,7 +669,7 @@ export const PRIVACY_POLICY = {
             items: [
               "ブラウザと本サービスのWebサイト・APIとの間の通信にHTTPSを適用しています。",
               "サーバー・DBの管理権限は運営者のアカウントにのみ必要最小限で付与し、管理用の認証情報は別途保護しています。",
-              "必要最小限の情報のみを取り扱い、統計は集計値としてのみ保存します。",
+              "通常の統計は集計値として保存します。任意の詳細記録は公開統計画面には表示しません。",
             ],
           },
         ],

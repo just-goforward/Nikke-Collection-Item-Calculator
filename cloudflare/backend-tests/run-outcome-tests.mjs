@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
-const allowed = ["outcome-facts.test.mjs", "stats-public-read-models.test.mjs"];
+const allowed = ["outcome-facts.test.mjs", "b-outcomes.test.mjs", "stats-public-read-models.test.mjs"];
 const selected = process.argv.length > 2 ? process.argv.slice(2) : allowed;
 if (selected.some(file => !allowed.includes(file))) throw new Error("unknown_outcome_test");
 const workspace = mkdtempSync(path.join(tmpdir(), "outcome-"));
@@ -23,7 +23,7 @@ try {
     outExtension: { ".js": ".mjs" },
   });
   for (const name of ["schema.sql", "decision-analytics/0002_stats_public_read_models.proposed.sql",
-    "decision-analytics/0003_outcome_facts.proposed.sql"]) {
+    "decision-analytics/0003_outcome_facts.proposed.sql", "decision-analytics/0005_b_outcome_profile.proposed.sql"]) {
     const destination = path.join(workspace, "cloudflare", name);
     mkdirSync(path.dirname(destination), { recursive: true });
     copyFileSync(path.join(directory, "..", name), destination);

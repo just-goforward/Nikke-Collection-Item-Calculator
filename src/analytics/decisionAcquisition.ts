@@ -5,6 +5,8 @@ import type { SolverInput } from "../types";
 import { BANDS, type Bands } from "../../shared/decisionAnalyticsV3";
 import type { normalizePublishedSupplyReference, selectPublishedSupplyReference, PublicSupplyReference } from "../../shared/decisionSupplyReference";
 import type { SupplyForecastCandidate } from "../../shared/supplyForecastCandidate";
+import type { BConditionalSupplyReference } from "../../shared/publicSupplyReference";
+import { gameDayKey } from "../../shared/gameDay";
 
 export type PublicAcquisition = Readonly<{
   contentHash: string; runtimeSnapshotHash: string; asOf: string;
@@ -85,4 +87,26 @@ export function retainVerifiedAcquisition(
 }
 export function acquisitionForResult(result: SolverResult) {
   return acquisitions.get(result);
+}
+
+// Presentation may copy the surrounding result to add UI flags. The audited
+// Worker output, unlike a run ID or a timestamp, remains the same object.
+type NativeOutput = NonNullable<SolverResult["certified"]>["output"];
+const conditionalReferences = new WeakMap<NativeOutput, BConditionalSupplyReference>();
+export const verifiedConditionalReference = (output: NativeOutput) => conditionalReferences.get(output);
+
+/** Only called with the verified production joint used for this audited receipt. */
+export function retainVerifiedConditionalAcquisition(result: SolverResult, input: SolverInput, joint: {
+  snapshot: CertifiedSupplySnapshot; supplyReference?: BConditionalSupplyReference;
+}) {
+  const certified = result.certified;
+  const { snapshot, supplyReference: ref } = joint;
+  if (!requestedInputs.has(input) || !certified?.final || !certified.previewConditional || !ref) return;
+  const identity = certified.output.forecastIdentity;
+  if (identity.snapshotRevision !== snapshot.revision || identity.sourceHash !== snapshot.sourceHash ||
+      !/^production-conditional-[1-9]\d*$/.test(snapshot.revision) ||
+      snapshot.sourceHash !== ref.conditionalStatementHash ||
+      snapshot.provenance[0] !== "nikke.production.conditional-joint-supply.v2" ||
+      snapshot.provenance[1] !== ref.publicationContentHash || ref.gameDay !== gameDayKey(Date.parse(snapshot.asOf))) return;
+  conditionalReferences.set(certified.output, ref);
 }

@@ -3,12 +3,18 @@ import { canonicalPublicationJson, publicationHash } from "../../shared/forecast
 import { publicationBytesHash } from "../../shared/forecastPublicationBytes.ts";
 import type { OutcomePublication } from "./outcome-publication.ts";
 import { OutcomeAnalyticsError } from "../../shared/decisionOutcomeV4.ts";
+import type { BConditionalSupplyReference } from "../../shared/publicSupplyReference.ts";
 
 export type OutcomeDatabase = Pick<D1DatabaseSession, "prepare" | "batch">;
 export type PreparedOutcomePublication = {
   publication: OutcomePublication; normalized: NormalizedPublicSupply;
   slotId: string; normalizedDigest: string; lawsJson: string; releasesJson: string; linksJson: string;
 };
+export type PreparedBPublication = {
+  publication: Pick<OutcomePublication, "wire" | "contentHash">; reference: BConditionalSupplyReference;
+  slotId: string; normalizedDigest: string; statement: string; signature: string; validUntil: number;
+};
+export type OutcomeArchive = PreparedOutcomePublication | PreparedBPublication;
 export async function prepareOutcomePublication(
   publication: OutcomePublication, normalized: NormalizedPublicSupply,
   limits: { maxPublicRows: number; maxPublicBytes: number },
@@ -39,12 +45,39 @@ export async function prepareOutcomePublication(
 }
 
 export function outcomeArchiveStatements(
-  db: OutcomeDatabase, prepared: PreparedOutcomePublication, reportId: string, nonce: string,
+  db: OutcomeDatabase, prepared: OutcomeArchive, reportId: string, nonce: string,
 ): D1PreparedStatement[] {
-  const { publication, normalized: n, slotId, normalizedDigest, lawsJson, releasesJson, linksJson } = prepared;
+  const { publication, slotId, normalizedDigest } = prepared;
   const { artifact, pointer } = publication.wire;
   const authorization = JSON.parse(artifact.authorization.statement) as { keyId: string; environment: string };
   const winner = `EXISTS(SELECT 1 FROM outcome_effects WHERE report_id=? AND initial_claim=? AND raw_admitted=0)`;
+  const candidateId = JSON.parse(pointer.statement).candidateId as string;
+  const base = db.prepare(
+    `INSERT INTO outcome_public_artifacts
+     (content_hash,candidate_id,environment,key_id,pointer_statement,pointer_signature,
+      authorization_statement,authorization_signature,candidate_json)
+     SELECT ?,?,?,?,?,?,?,?,? WHERE ${winner} ON CONFLICT(content_hash) DO NOTHING`,
+  ).bind(publication.contentHash, candidateId, authorization.environment, authorization.keyId,
+    pointer.statement, pointer.signature, artifact.authorization.statement, artifact.authorization.signature,
+    artifact.candidate, reportId, nonce);
+  if ("reference" in prepared) {
+    const ref = prepared.reference;
+    // This slot is the public document's lease. It is NOT a release total for
+    // that interval. The actual 15-day conditional basis is the signed document.
+    return [base, db.prepare(
+      `INSERT INTO outcome_public_slots(slot_id,content_hash,normalized_digest,projection_policy,game_day,
+        slot_start,slot_end,scope,projection_status,unavailable_reason,metadata_json)
+       SELECT ?,?,?,?,?,?,?,'published_slot_releases','unavailable','conditional_document_not_release_projection',?
+       WHERE ${winner} ON CONFLICT(slot_id) DO NOTHING`,
+    ).bind(slotId, publication.contentHash, normalizedDigest, ref.projectionPolicyVersion, ref.gameDay,
+      ref.slotStart, ref.slotEnd, canonicalPublicationJson({ conditionalStatementHash: ref.conditionalStatementHash }), reportId, nonce),
+    db.prepare(
+      `INSERT INTO outcome_conditional_documents(slot_id,statement_hash,statement,signature,basis_pointer_statement,basis_pointer_signature)
+       SELECT ?,?,?,?,?,? WHERE ${winner} ON CONFLICT(slot_id) DO NOTHING`,
+    ).bind(slotId, ref.conditionalStatementHash, prepared.statement, prepared.signature,
+      pointer.statement, pointer.signature, reportId, nonce)];
+  }
+  const { normalized: n, lawsJson, releasesJson, linksJson } = prepared;
   const p = n.projection.status === "available" ? n.projection : null;
   const metadata = canonicalPublicationJson({
     candidateId: n.candidateId, forecastId: n.forecastId, rulesVersion: n.rulesVersion,
@@ -54,14 +87,7 @@ export function outcomeArchiveStatements(
     populationPolicy: p?.populationPolicy ?? null, cohortWeights: p?.cohortWeights ?? null,
   });
   return [
-    db.prepare(
-      `INSERT INTO outcome_public_artifacts
-       (content_hash,candidate_id,environment,key_id,pointer_statement,pointer_signature,
-        authorization_statement,authorization_signature,candidate_json)
-       SELECT ?,?,?,?,?,?,?,?,? WHERE ${winner} ON CONFLICT(content_hash) DO NOTHING`,
-    ).bind(publication.contentHash, n.candidateId, authorization.environment, authorization.keyId,
-      pointer.statement, pointer.signature, artifact.authorization.statement, artifact.authorization.signature,
-      artifact.candidate, reportId, nonce),
+    base,
     db.prepare(
       `INSERT INTO outcome_public_slots
        (slot_id,content_hash,normalized_digest,projection_policy,game_day,slot_start,slot_end,scope,

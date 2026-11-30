@@ -189,11 +189,11 @@ export function useStatsSubmission(onKitResultCommitted: () => void) {
   );
 
   const queueStatsEvent = useCallback(
-    (event: StatsSubmissionEvent): void => {
-      if (!statsSubmissionConfig()) return;
-      submitEnvelope(makeStatsSubmissionEnvelope(event), true);
+    (event: StatsSubmissionEvent, reportId?: string): void => {
+      if (!statsEndpoint || statsSubmissionConfig()?.endpoint !== statsEndpoint) return;
+      submitEnvelope(makeStatsSubmissionEnvelope(event, reportId), true);
     },
-    [submitEnvelope],
+    [statsEndpoint, submitEnvelope],
   );
 
   useStatsOutboxRetry(outbox, submitEnvelope, getDeliveryHealthStore);
