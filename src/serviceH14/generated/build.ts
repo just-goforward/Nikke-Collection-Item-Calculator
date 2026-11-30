@@ -3,7 +3,7 @@ export const SERVICE_H14_BUILD = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "7504661b353fbe8a76999cd671721a04a1deb50b7cdce779dffb747235b06e7f",
+  "codeHash": "f3cf404398dc1f32c8616851130b0a47effe46110fdb180fbf2215bb26dbb2f8",
   "nativeSourceHash": "d53899b40ec00ca49ac9eec0af46c149c0f0380eaabbea3e08c7ce20c18064b0",
   "exactWasmHash": "7e839b1c2651cf1aeda9afc9af9b8acaffce4928e368185978e34bfa8e3275a5",
   "sourceManifest": [
@@ -481,7 +481,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "scripts/build-root-candidate.mjs",
-      "sha256": "127c2e99e95e821335b38deee1c9a9b26266b9c8edb535623d7cc2128d4ac158"
+      "sha256": "b28d2d6287ee3c7b9cacb4651e7405aad022fe662845d177bbf652099b1db92c"
     },
     {
       "path": "scripts/build-service-h14.mjs",
@@ -529,7 +529,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "scripts/root-stats-product.mjs",
-      "sha256": "af7ea128b6a6d6e4a1509341fae8aa4c93687c8ff63e5003f10f85cc22736cd5"
+      "sha256": "24789c578dd07afc6668672bc53909fcb429458c20ba1af595ea5116f2cbc46a"
     },
     {
       "path": "scripts/root-stats.vite.config.ts",

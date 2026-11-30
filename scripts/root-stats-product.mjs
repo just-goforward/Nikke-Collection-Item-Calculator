@@ -4,6 +4,7 @@ import { hash } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { parse } from 'parse5';
+import { parseSync, Visitor } from 'oxc-parser';
 import { PRIVACY_POLICY } from '../shared/legal/privacy.ts';
 import { legalPageFile, renderLegalPage } from './legal-pages.ts';
 
@@ -20,7 +21,33 @@ const privacyFiles = Object.keys(detailedReportHeadings).map(locale => legalPage
 const replaced = new Set([...locales, ...privacyFiles].map(file => 'dist/' + file));
 const attr = (node, name) => node.attrs?.find(a => a.name === name)?.value;
 
-export async function assertRootStatsAssets(dist, manifest) {
+// The retry factory's computed imports are independently bound to its literal
+// fallback modules by service-h14-lazy-imports.ts; they introduce no other files.
+function emittedImports(file, code) {
+  const parsed = parseSync(file, code, { lang: 'js', sourceType: 'module' });
+  assert.equal(parsed.errors.length, 0, `invalid emitted JS: ${file}`);
+  const requests = new Set();
+  new Visitor({
+    ImportDeclaration: node => { requests.add(node.source.value); },
+    ExportAllDeclaration: node => { requests.add(node.source.value); },
+    ExportNamedDeclaration: node => { if (node.source) requests.add(node.source.value); },
+    ImportExpression(node) {
+      const s = node.source;
+      if (s.type === 'Literal' && typeof s.value === 'string') requests.add(s.value);
+      else if (s.type === 'TemplateLiteral' && !s.expressions.length) requests.add(s.quasis[0].value.cooked);
+      else assert(s.type === 'Identifier', `unexpected computed import: ${file}`);
+    },
+  }).visit(parsed.program);
+  return requests;
+}
+
+export async function assertRootStatsAssets(dist, manifest, provenOrphans = []) {
+  // The packager checked these exact emitted basenames against every retained
+  // executable/document before omitting them. Never exempt arbitrary missing files.
+  const omitted = new Set(provenOrphans.map(name => {
+    assert(/^(?:worker|previewCalendar|previewTimedSupplyReader)-[\w-]+\.js$/.test(name), 'unexpected orphan kind');
+    return 'assets/' + name;
+  }));
   const entry = manifest['index.html'];
   assert(entry?.isEntry, 'root stats module entry missing');
   for (const file of locales) {
@@ -43,16 +70,41 @@ export async function assertRootStatsAssets(dist, manifest) {
     assert.deepEqual(entries, ['/' + entry.file], file);
   }
 
-  // Follow the page's emitted manifest, not worker/orphan JS or retained bytes
-  // from the predecessor. This asserts inclusion, not the timing/semantics of O/X.
-  const missing = new Set(['/api/events', 'b-outcome-v1', 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit']);
-  const reachable = new Set(['index.html']);
-  for (const id of reachable) {
+  // Validate the manifest closure, but only the actual emitted ESM import graph
+  // can prove inclusion of the event endpoint, profile and loader in the page.
+  const markers = ['/api/events', 'b-outcome-v1', 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'];
+  const graph = new Map(), declared = new Set(['index.html']);
+  for (const id of declared) {
     const chunk = manifest[id];
     assert(chunk && /^assets\/[\w-]+\.js$/.test(chunk.file), `invalid root chunk: ${id}`);
     const code = await readFile(join(dist, chunk.file), 'utf8');
-    for (const marker of missing) if (code.includes(marker)) missing.delete(marker);
-    for (const child of [...(chunk.imports ?? []), ...(chunk.dynamicImports ?? [])]) reachable.add(child);
+    const children = new Map();
+    for (const [kind, deps] of [['static', chunk.imports], ['dynamic', chunk.dynamicImports]]) {
+      for (const dep of deps ?? []) {
+        const child = manifest[dep]?.file;
+        assert(child && /^assets\/[\w-]+\.js$/.test(child), `invalid manifest dependency: ${dep}`);
+        if (omitted.has(child)) {
+          assert(kind === 'dynamic' && !code.includes(child.slice('assets/'.length)), `reachable omitted chunk: ${child}`);
+        } else {
+          children.set(child, dep);
+          declared.add(dep);
+        }
+      }
+    }
+    const edges = [];
+    for (const specifier of emittedImports(chunk.file, code)) {
+      assert(/^(?:\.\/|\/assets\/)[\w-]+\.js$/.test(specifier), `unexpected import in ${chunk.file}: ${specifier}`);
+      const target = children.get(specifier.replace(/^(?:\.\/|\/assets\/)/, 'assets/'));
+      assert(target, `emitted import missing from manifest or package: ${specifier} in ${chunk.file}`);
+      edges.push(target);
+    }
+    graph.set(id, { edges, markers: markers.filter(value => code.includes(value)) });
+  }
+  const missing = new Set(markers), reachable = new Set(['index.html']);
+  for (const id of reachable) {
+    const chunk = graph.get(id);
+    for (const marker of chunk.markers) missing.delete(marker);
+    for (const child of chunk.edges) reachable.add(child);
   }
   assert.deepEqual([...missing], [], 'missing root stats transport in emitted page graph');
 }

@@ -101,8 +101,11 @@ jobs:
 
       - name: Verify B recording and preview isolation in Chromium
         timeout-minutes: 8
+        env:
+          B_STATS_BROWSER_CHANNEL: chrome
         run: |
-          pnpm exec playwright install --with-deps chromium
+          # The hosted Ubuntu image grants its packaged Chrome a sandbox profile.
+          google-chrome --version
           node --test e2e/b-confirmed-stats.test.mjs
 
       - name: Check operational source types

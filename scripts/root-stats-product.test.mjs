@@ -13,12 +13,21 @@ test('stats config must be active in each locale; transport in a retained orphan
   t.after(() => rm(dir, { recursive: true, force: true }));
   for (const sub of ['assets', 'en', 'ja']) await mkdir(join(dir, sub));
   for (const path of ['index.html', 'en/index.html', 'ja/index.html']) await writeFile(join(dir, path), page);
-  await writeFile(join(dir, 'assets/root.js'), '"/api/events";"/api/events?profile=b-outcome-v1";');
+  const transport = '"/api/events";"/api/events?profile=b-outcome-v1";';
+  const rootJs = join(dir, 'assets/root.js');
+  await writeFile(rootJs, transport + 'import(`./widget.js`);');
   await writeFile(join(dir, 'assets/widget.js'), '"https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";');
-  const root = { isEntry: true, file: 'assets/root.js', dynamicImports: ['widget'] };
-  const map = { 'index.html': root, widget: { file: 'assets/widget.js' } };
-  await assertRootStatsAssets(dir, map);
-  await assert.rejects(assertRootStatsAssets(dir, { ...map, 'index.html': { ...root, dynamicImports: [] } }), /missing root stats transport/);
+  const orphan = 'previewCalendar-00000000.js';
+  const root = { isEntry: true, file: 'assets/root.js', dynamicImports: ['widget', 'calendar'] };
+  const map = { 'index.html': root, widget: { file: 'assets/widget.js' }, calendar: { file: 'assets/' + orphan } };
+  await assertRootStatsAssets(dir, map, [orphan]);
+  await assert.rejects(assertRootStatsAssets(dir, map), { code: 'ENOENT' });
+  await writeFile(rootJs, transport + `import('./${orphan}');import('./widget.js');`);
+  await assert.rejects(assertRootStatsAssets(dir, map, [orphan]), /reachable omitted chunk/);
+  await writeFile(rootJs, transport + '/* import("./widget.js") */');
+  await assert.rejects(assertRootStatsAssets(dir, map, [orphan]), /missing root stats transport/);
+  await writeFile(rootJs, transport + 'export * from "./widget.js";');
+  await assertRootStatsAssets(dir, map, [orphan]);
   for (const invalid of [page.replace('https://nikkecollection.com', 'https://other.invalid'), page.replace('<script>', '<script type="application/json">'), page + '<meta http-equiv="Content-Security-Policy" content="script-src none">']) {
     await writeFile(join(dir, 'ja/index.html'), invalid);
     await assert.rejects(assertRootStatsAssets(dir, map), /ja\/index\.html/);

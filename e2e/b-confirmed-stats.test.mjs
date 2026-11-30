@@ -43,6 +43,7 @@ before(async () => {
     bundles.set(profile, outputFiles[0].text);
   }));
   browser = await chromium.launch({ chromiumSandbox: true,
+    ...(process.env.B_STATS_BROWSER_CHANNEL === 'chrome' ? { channel: 'chrome' } : {}),
     args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND'] });
 });
 after(() => browser?.close());

@@ -86,7 +86,7 @@ if(productionRoot){
   const js=await Promise.all(Object.keys(manifest).filter(p=>p.endsWith('.js')).map(p=>readFile(join(output,p),'utf8')));
   for(const required of [publicKey,target.domain,target.read,'production_root_origin_required'])assert(js.some(text=>text.includes(required)),required);
   if(stats){
-    await successor.assertRootStatsAssets(output,JSON.parse(await readFile(join(build,'.vite/manifest.json'))));
+    await successor.assertRootStatsAssets(output,JSON.parse(await readFile(join(build,'.vite/manifest.json'))),orphans);
     await successor.assertRootStatsPrivacy(output);
     await successor.finishStatsProduct({root,prior,source,identity,product,manifest,worker:graph.entryFile});
   }else await sealReleasePair({review,identity,root,run,output,evidence,manifest,archive:resolve(process.argv[8]),worker:graph.entryFile});
