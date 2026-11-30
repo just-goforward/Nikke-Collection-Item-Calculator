@@ -28,13 +28,13 @@ export const PRIVACY_POLICY = {
             rows: [
               [
                 "계산과 계산 진단",
-                "입력한 소장품 단계·키트 재고 구간값, 추천 결과 요약, 계산 엔진 진단 정보(소요 시간 구간, 버전, 언어 등), 이벤트 ID. 오류가 나면 오류 종류와 기기 종류, 브라우저·운영체제 종류·주요 버전도 포함. 계산이 완료되면 자동 전송(시험용 certified 모드는 보내지 않음)",
+                "운영 B는 계산이 완료되면 언어, 등급·단계, 추천 키트·횟수, 엔진 프로필, 예보 상태, 소요 시간 구간과 이벤트 ID를 자동 전송합니다. 키트 재고는 이 진단에 포함하지 않습니다. 기존 계산기는 재고 구간과 실행·복구 진단도 보낼 수 있습니다. 프리뷰에서는 보내지 않습니다.",
                 "계산 수행, 계산 엔진 품질 확인",
                 "원본 전송값은 구간별 집계에 반영한 뒤 저장하지 않으며, 집계값은 서비스 운영 기간 동안 보관(이벤트 ID는 중복 방지 기록에 따름)",
               ],
               [
                 "결과 통계 전송",
-                "(이용자가 전송할 때) 사용 전후 키트 재고, 결과, 이벤트 ID, 언어, 브라우저·운영체제 종류·주요 버전, 기기 종류, 접속 출처",
+                "O/X 결과를 확정하면 별도 전송 버튼 없이 사용 전후 키트 재고, 사용 키트·횟수, 결과 상태와 이벤트 ID를 전송합니다. 접속 출처와 브라우저·운영체제 종류·주요 버전, 기기 종류도 집계합니다.",
                 "결과 검증, 공개 통계 집계",
                 "원본 전송값(원본 재고 포함)과 IP 주소는 집계에 반영한 뒤 저장하지 않으며, 집계값은 서비스 운영 기간 동안 보관",
               ],
@@ -80,7 +80,7 @@ export const PRIVACY_POLICY = {
             type: "list",
             items: [
               "운영 로그는 통상 요청의 약 10%를 무작위로 기록하며, 도메인 이전 점검 기간(2026년 10월 28일 무렵 종료 예정)에는 일시적으로 모든 요청을 기록합니다.",
-              "결과 통계는 이용자가 전송한 경우에만 받으며, 계산 진단 정보는 계산이 완료되면 자동으로 전송됩니다(시험용 certified 모드 제외). 이용자 수는 세지 않고, 집계값에 이용자별 식별자를 연결하지 않습니다.",
+              "상세 기록을 선택하지 않아도 운영 B는 계산 완료 시 진단을, 집계 가능한 O/X 확정 시 일반 결과 통계를 보냅니다. 이용자 수는 세지 않고 집계에 이용자별 식별자를 연결하지 않습니다.",
             ],
           },
         ],
@@ -164,7 +164,7 @@ export const PRIVACY_POLICY = {
                 ").",
               ],
               '방문 통계에는 Cloudflare의 "EU 방문자 제외" 설정을 적용합니다(사이트 제공·보안에 필요한 처리에는 적용되지 않음).',
-              "이전을 원하지 않는 경우: 호스팅·보안을 위한 이전은 사이트 이용에 필요하므로 거부하면 서비스를 이용할 수 없습니다. 결과 통계는 전송하지 않으면 되고, 계산 진단 정보는 계산이 완료되면 자동으로 전송되므로(시험용 certified 모드 제외) 원하지 않으면 계산 기능을 이용하지 않아야 합니다. 방문 통계는 브라우저의 추적 차단 기능으로 막을 수 있으며 서비스 이용에는 영향이 없습니다. 문의 메일(Gmail)은 보내지 않으면 되지만, 다른 문의 창구가 없어 문의를 받거나 답변할 수 없습니다. 글꼴(jsDelivr)은 브라우저에서 cdn.jsdelivr.net을 차단하면 되며, 이 경우 페이지가 기본 시스템 글꼴로 표시될 뿐 다른 영향은 없습니다.",
+              "호스팅·보안을 위한 이전은 사이트 이용에 필요합니다. 운영 B의 일반 결과 통계를 보내지 않으려면 O/X를 확정하지 마세요. 계산 완료 진단을 보내지 않으려면 운영 계산 기능을 이용하지 않아야 합니다. 상세 기록은 별도 선택입니다. 방문 통계는 브라우저의 추적 차단 기능으로 막을 수 있습니다. 문의 메일을 보내지 않으면 Gmail을 통한 문의와 답변은 이용할 수 없습니다. cdn.jsdelivr.net을 차단하면 기본 시스템 글꼴로 표시됩니다.",
             ],
           },
           {
@@ -257,13 +257,13 @@ export const PRIVACY_POLICY = {
             rows: [
               [
                 "Calculation and calculation diagnostics",
-                "Entered collection item phase and kit stock ranges, recommendation summary, calculation-engine diagnostics (duration range, version, language, etc.), event ID. On errors, also the error type, device type, and browser and OS type and major version. Sent automatically when a calculation completes (not sent in the trial certified mode)",
+                "When a production B calculation completes, it automatically sends the language, grade and level, recommended kit and uses, engine profile, forecast status, duration range and event ID. This diagnostic does not include kit inventory. Older calculators can also send inventory ranges and execution or recovery diagnostics. Preview does not send these diagnostics.",
                 "Performing calculations, checking calculation-engine quality",
                 'Raw submitted values are not stored after being added to range-based aggregates; aggregates are kept for as long as the Service operates (event IDs follow "Duplicate-prevention records")',
               ],
               [
                 "Result statistics submission",
-                "(When you submit) kit stock before and after use, outcome, event ID, language, browser and OS type and major version, device type, referring host",
+                "Confirming an O/X result submits kit counts before and after use, the kit and uses, result state and event ID without a separate send button. Referring host, browser and OS type and major version, and device type are also aggregated.",
                 "Validating results, compiling public statistics",
                 "Raw submitted values (including raw stock) and IP addresses are not stored after being added to aggregates; aggregates are kept for as long as the Service operates",
               ],
@@ -309,7 +309,7 @@ export const PRIVACY_POLICY = {
             type: "list",
             items: [
               "Operational logs normally record a random sample of about 10% of requests; during the domain-migration check period (expected to end around October 28, 2026), all requests are temporarily recorded.",
-              "Result statistics are received only when you submit them; calculation diagnostics are sent automatically when a calculation completes (except in the trial certified mode). The number of users is not counted, and no per-user identifier is linked to the aggregates.",
+              "Even if detailed reports are off, production B sends diagnostics on calculation completion and ordinary result statistics when you confirm an eligible O/X result. We do not count users or link aggregates to a per-user identifier.",
             ],
           },
         ],
@@ -393,7 +393,7 @@ export const PRIVACY_POLICY = {
                 ").",
               ],
               'Cloudflare\'s "Exclude EU visitors" setting is applied to visit statistics (not to processing needed to provide and secure the site).',
-              "If you do not want the transfer: transfers for hosting and security are needed to use the site, so if you refuse them you cannot use the Service. You can simply not submit result statistics; calculation diagnostics are sent automatically when a calculation completes (except in the trial certified mode), so if you do not want them sent, do not use the calculator. Visit statistics can be blocked with your browser's tracking protection without affecting use of the Service. You can simply not send inquiry emails (Gmail), but as there is no other inquiry channel, your inquiry then cannot be received or answered. Fonts (jsDelivr) can be avoided by blocking cdn.jsdelivr.net in your browser; pages are then shown in system fonts with no other effect.",
+              "Hosting and security transfers are necessary to use the site. To avoid ordinary B result submissions, do not confirm O/X. To avoid automatic calculation diagnostics, do not use the production calculator. Detailed reports are optional. Browser tracking protection can block visit statistics. If you do not send inquiry emails, Gmail inquiries and replies are unavailable. Blocking cdn.jsdelivr.net uses system fonts instead.",
             ],
           },
           {
@@ -486,13 +486,13 @@ export const PRIVACY_POLICY = {
             rows: [
               [
                 "計算と計算の診断",
-                "入力したコレクションの段階・キット在庫の区間値、推奨結果の概要、計算エンジンの診断情報(所要時間の区間、バージョン、言語など)、イベントID。エラー時はエラーの種類、デバイスの種類、ブラウザ・OSの種類・メジャーバージョンも含む。計算が完了すると自動送信(試験用certifiedモードでは送信しない)",
+                "本番Bは計算完了時に、言語、等級・段階、推奨キットと回数、エンジンプロファイル、予報状態、所要時間の区間、イベントIDを自動送信します。この診断にキット在庫は含まれません。従来の計算機では在庫の区間値や実行・復旧の診断も送信することがあります。プレビューでは送信しません。",
                 "計算の実行、計算エンジンの品質確認",
                 "元の送信値は区間ごとの集計に反映した後は保存せず、集計値はサービス運営期間中保管(イベントIDは「重複防止の記録」に従う)",
               ],
               [
                 "結果統計の送信",
-                "(利用者が送信した場合)使用前後のキット在庫、結果、イベントID、言語、ブラウザ・OSの種類・メジャーバージョン、デバイスの種類、アクセス元",
+                "O/Xの結果を確定すると、別の送信ボタンを押さなくても使用前後のキット在庫、使用キット・回数、結果の状態、イベントIDを送信します。アクセス元ホスト、ブラウザ・OSの種類と主要バージョン、端末の種類も集計します。",
                 "結果の検証、公開統計の集計",
                 "元の送信値(元の在庫を含む)とIPアドレスは集計に反映した後は保存せず、集計値はサービス運営期間中保管",
               ],
@@ -538,7 +538,7 @@ export const PRIVACY_POLICY = {
             type: "list",
             items: [
               "運用ログは通常、リクエストの約10%を無作為に記録し、ドメイン移行の点検期間(2026年10月28日ごろ終了予定)中は一時的にすべてのリクエストを記録します。",
-              "結果統計は利用者が送信した場合にのみ受け取り、計算の診断情報は計算が完了すると自動で送信されます(試験用certifiedモードを除く)。利用者数は数えず、集計値に利用者ごとの識別子を結び付けません。",
+              "詳細記録を選択しなくても、本番Bは計算完了時に診断を、集計可能なO/Xの確定時に通常の結果統計を送信します。利用者数は数えず、集計値に利用者ごとの識別子を関連付けません。",
             ],
           },
         ],
@@ -622,7 +622,7 @@ export const PRIVACY_POLICY = {
                 ")。",
               ],
               "訪問統計にはCloudflareの「EU訪問者を除外」設定を適用しています(サイトの提供・セキュリティに必要な取り扱いには適用されません)。",
-              "移転を望まない場合: ホスティング・セキュリティのための移転はサイトの利用に必要なため、拒否するとサービスを利用できません。結果統計は送信しないことができ、計算の診断情報は計算が完了すると自動で送信されるため(試験用certifiedモードを除く)、望まない場合は計算機能を利用しないでください。訪問統計はブラウザのトラッキング防止機能でブロックでき、サービスの利用には影響しません。お問い合わせメール(Gmail)は送信しないことができますが、ほかにお問い合わせ窓口がないため、お問い合わせの受付・回答ができなくなります。フォント(jsDelivr)はブラウザでcdn.jsdelivr.netをブロックでき、その場合ページがシステムフォントで表示されるだけで、ほかに影響はありません。",
+              "ホスティングとセキュリティのための移転はサイトの利用に必要です。本番Bの通常の結果統計を送信したくない場合はO/Xを確定しないでください。計算完了時の自動診断を送信したくない場合は本番の計算機能を利用しないでください。詳細記録は任意です。訪問統計はブラウザの追跡防止機能でブロックできます。問い合わせメールを送らない場合、Gmailでの問い合わせと回答は利用できません。cdn.jsdelivr.netをブロックするとシステムフォントが使われます。",
             ],
           },
           {
