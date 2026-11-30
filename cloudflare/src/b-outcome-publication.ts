@@ -28,7 +28,7 @@ export async function resolveBOutcomePublication(ref: BConditionalSupplyReferenc
   try {
     const started = now(), monotonicStart = performance.now(), signal = AbortSignal.timeout(5000);
     const readPublic = async (path: string, max: number) => {
-      const response = await read(ORIGIN + path, { method: "GET", cache: "no-store", redirect: "error", signal });
+      const response = await read(ORIGIN + path, { method: "GET", cache: "no-store", redirect: "manual", signal });
       if (response.status !== 200 || response.headers.get("content-type")?.split(";")[0] !== "application/json") {
         await response.body?.cancel(); refused();
       }

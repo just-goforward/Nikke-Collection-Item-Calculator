@@ -18,7 +18,7 @@ async function fixture(t) {
   db.sqlite.prepare('UPDATE outcome_maintenance SET last_success_ms=?').run(NOW);
   const heads = { base: a.base, joint: a.joint }, calls = [];
   const read = async (url, init) => {
-    assert.equal(init.redirect, 'error'); assert.equal(init.headers, undefined);
+    assert.equal(init.redirect, 'manual'); assert.equal(init.headers, undefined);
     assert.equal(init.method, 'GET'); calls.push(url);
     if (url === 'https://nikkecollection.com/api/forecast') return Response.json(heads.base);
     assert.equal(url, 'https://nikkecollection.com/api/joint-supply/v2'); return Response.json(heads.joint);
