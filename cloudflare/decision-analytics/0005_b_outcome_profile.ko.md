@@ -14,7 +14,8 @@
 
 - 같은 reportId, 같은 원래 commit은 재인증 후 `200 {ok:true,duplicate:true}`; 내용 충돌 `409`. 응답 유실 후 독립 ID로 재전송하지 않는다. 신규 commit·patch는 기존 일일 쓰기시도·maintenance age/overdue/backlog 한도와 DB CAS를 거친다. 영구 ID는 14일 receipt 삭제로 재사용 가능해지지 않는다.
 - legacy game-state validator가 수락한 settlement만 public game-day 집계, **현 정산 요청**의 정규화 sourceHost, Worker의 실제 UA/CH 분류 집계, 한 번의 효과 표시를 같은 D1 batch에서 반영한다. host·UA 원문·device·client/서버 시각을 영구 raw 행에 추가하지 않는다. 오직 임시 control(24h)·receipt(14d)·budget(14d)만 기존 bounded maintenance가 정리한다. 영구 귀속/공개 서명 문서/익명 raw는 삭제·소급 생성하지 않는다.
-- 비동의/네트워크 전송 전 근거 없음 → V1 `kit_result`만 기존 방식으로 수집. 첫 시도에서 **확실히 미수락**된 경우만 동일 reportId를 eventId로 사용해 V1 정산 가능. 이미 전송 결과가 불명확하면 새 ID·별도 writer로 전환하지 않는다. 0005 trigger는 구 Worker로 되돌려도 이미 수락된 B ID가 event_ids 만료 뒤 다시 집계되지 않게 차단한다.
+- 비동의 또는 전송 전 근거 없음 → 기존 V1 `kit_result`. 상세 정산의 **모든 전송 시도가 확실히 쓰기 전에 거부**된 경우에만 같은 reportId로 공개 정산을 한 번 인계한다. 앞선 응답이 유실되면 나중에 명시적 거절을 받아도 별도 공개 요청을 보내지 않는다. 공개 경로에서도 새 Turnstile 토큰과 Guard 검사를 거치며 ACK 전에 성공으로 표시하지 않는다. 0005 trigger는 구 Worker로 되돌려도 이미 수락된 B ID의 중복 집계를 막는다.
+- 상세 또는 공개 경로의 B `rate_limited` 응답은 공개 정산도 최소 60초, 더 긴 `Retry-After`가 있으면 해당 시각까지 대기시킨다. 탭의 15분 RAM outbox가 만료되거나 탭을 닫으면 미전송 기록은 사라질 수 있다. 전체 통계 쓰기 중지와 영구적인 인증 거부를 우회하지 않는다.
 - raw-only 수락 후 철회하고 24h 내 실제 보정이 생기면, `/api/events`의 원래 V1 `kit_result` 인증·전이 검증 후 같은 ID의 B 효과에 **공개 정산만** 적용한다. `attempt_count`는 쓰지 않는다. 만료된 patch/settlement는 다시 열지 않는다. 이 처리는 B 프로필 호환 수신기가 있어야 하므로 미처리 중인 앱을 고려해 먼저 송신을 중지한다.
 
 ## 별도 적용·수용 절차
@@ -28,3 +29,5 @@
 5. DB → maintenance/Stats 호환 수신기 → 동의를 받는 Site 순서. staging 실제 서명 경로 + 정상 사용자 흐름으로 검토한 후 운영은 별도 승인한다. 운영에 테스트 POST/가짜 결과를 작성하지 않는다. 장애 시 먼저 Site 신규 송신을 중지하고 기존 control window/재전송을 고려하여 호환 수신기와 bounded cleanup을 유지한다. 기존 데이터·trigger·영구 ID를 제거하거나 배포 전 snapshot으로 운영 DB를 덮어쓰지 않는다.
 
 로컬 점검: `node cloudflare/backend-tests/run-outcome-tests.mjs b-outcomes.test.mjs outcome-facts.test.mjs` (실제 SQLite/두 독립 테스트 서명), `pnpm --dir cloudflare exec vitest run --config vitest.config.ts src/worker.b-outcomes.test.ts` (Site → 기본 STATS → local workerd/D1, 격리 verifier). 운영 CPU·인증·실사용 수신 증거가 아니다.
+
+`node --test cloudflare/backend-tests/b-publication-workerd.test.mjs`는 Stats의 호환 날짜로 실제 workerd `fetch`를 사용한다. 격리 서비스가 서명한 정상 원본 두 개와 각 원본에서 별도로 반환한 리디렉션을 검사하며, 리디렉션 목적지에는 요청이 도달하지 않아야 한다.

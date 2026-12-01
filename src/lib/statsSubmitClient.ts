@@ -1,8 +1,10 @@
 import { readBoundedJson } from "../../shared/boundedHttp";
 import { STATS_DELIVERY_EVENT_KINDS } from "../../shared/solverRecoveryContract";
 import { ignoreExpectedError } from "./errorHandling";
+import { bKitRateLimited, noteBKitRateLimit } from "./bKitRateLimit";
 import {
   makeStatsEventId,
+  productionBStats,
   type StatsSubmissionConfig,
   statsSourceHost,
   statsSubmissionConfig,
@@ -103,12 +105,17 @@ export async function submitStatsEnvelope(
     const current = statsSubmissionConfig();
     if (current?.endpoint !== config.endpoint || current.turnstileSiteKey !== config.turnstileSiteKey)
       throw new StatsSubmissionError("Statistics submission scope changed.");
+    if (bKitRateLimited(envelope.event.kind)) throw new StatsSubmissionError("rate_limited", true, "rate_limited");
   };
   try {
     const turnstileToken = await provider.issueToken(envelope.event.kind, assertScope);
     assertScope();
     const response = await postStatsEnvelope(config, envelope, turnstileToken);
-    if (!response.ok) throw await readStatsError(response);
+    if (!response.ok) {
+      if (productionBStats && envelope.event.kind === "kit_result" && response.status === 429)
+        noteBKitRateLimit(response.headers.get("Retry-After"));
+      throw await readStatsError(response);
+    }
     const ack = await readBoundedJson(response, 1024, "stats_ack_invalid").catch(() => null);
     if (!ack || typeof ack !== "object" || !("ok" in ack) || ack.ok !== true)
       throw new StatsSubmissionError("Statistics acknowledgement was not received.", true);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { statsSubmissionConfig } from "../lib/statsRuntime";
+import { bKitRateLimited } from "../lib/bKitRateLimit";
 import {
   type BrowserStatsOutbox,
   createMemoryStatsOutbox,
@@ -138,6 +139,7 @@ export function useStatsSubmission(onKitResultCommitted: () => void) {
     (envelope: StatsSubmissionEnvelope, persist: boolean): void => {
       if (activeEventIdsRef.current.has(envelope.eventId)) return;
       if (persist) outbox?.put(envelope);
+      if (bKitRateLimited(envelope.event.kind)) return; // Leave the original TTL in the RAM outbox.
       activeEventIdsRef.current.add(envelope.eventId);
       void queue
         .enqueue(envelope)

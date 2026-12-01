@@ -94,6 +94,7 @@ jobs:
         run: |
           node cloudflare/backend-tests/run-outcome-tests.mjs
           node --test scripts/root-stats-product.test.mjs
+          node --test cloudflare/backend-tests/b-publication-workerd.test.mjs
 
       - name: Verify B diagnostics and consented outcome ingestion against isolated D1
         timeout-minutes: 5

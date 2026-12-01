@@ -3,7 +3,7 @@ export const SERVICE_H14_BUILD = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "f3cf404398dc1f32c8616851130b0a47effe46110fdb180fbf2215bb26dbb2f8",
+  "codeHash": "07946d31f533e4a6ed155a30ebbf6d564094934eeaab0ccc25e87049c607bd21",
   "nativeSourceHash": "d53899b40ec00ca49ac9eec0af46c149c0f0380eaabbea3e08c7ce20c18064b0",
   "exactWasmHash": "7e839b1c2651cf1aeda9afc9af9b8acaffce4928e368185978e34bfa8e3275a5",
   "sourceManifest": [
@@ -809,11 +809,11 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/analytics/decisionTransport.ts",
-      "sha256": "f20b9eb098e491a4be5b1170efbb7a8eb338270bf67515c44cc1e56910e0bdc8"
+      "sha256": "e2a2ed4ee65f7c6034c94f5fc174a65bf4ba32cd8da1f1197d249c054afa548e"
     },
     {
       "path": "src/analytics/outcomeBridge.ts",
-      "sha256": "a47f9207e23cb4d97d440bab0c895aa663d07078b4a4f4a07325ca4b29a359f2"
+      "sha256": "d63ed0d25ad49b26e63296a7e5ca97b8abd0957248a47f26c1b97eaa570eb956"
     },
     {
       "path": "src/analytics/useBOutcomePort.ts",
@@ -1245,7 +1245,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/hooks/useStatsSubmission.ts",
-      "sha256": "ad7d0c7b6caf3823d4193fb63f3ee1d0ab8279dad8f5013e7070bf7ee75407a8"
+      "sha256": "c4b30ba815d53bec51ea31c2cb51ef03fc39b9135993d5c72f0937c22bf8e27d"
     },
     {
       "path": "src/hooks/useTheme.ts",
@@ -1274,6 +1274,10 @@ export const SERVICE_H14_BUILD = {
     {
       "path": "src/incidentTransport.ts",
       "sha256": "58f698ac8c55eb5139a4ea7c670100d91c71347c2d680b7c6703c73c8bd8185e"
+    },
+    {
+      "path": "src/lib/bKitRateLimit.ts",
+      "sha256": "afac18dd021c2897f3e441be9a66d431d340418409b9626b0c511cdc5e80894e"
     },
     {
       "path": "src/lib/certifiedForecast.ts",
@@ -1377,11 +1381,11 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/lib/statsSubmissionQueue.ts",
-      "sha256": "3fd08c85836537ae22b2264585178141e5b062bb4848b85a080305441bdcc204"
+      "sha256": "ba15bca5fbf94bfc5a6255ca269ce85dda0eec8b1ada2d5992cb5c8e08f49640"
     },
     {
       "path": "src/lib/statsSubmitClient.ts",
-      "sha256": "dfb4f094d71bd7680b5c18ffb34587daf68816c5c5529f8ccf1d7ee604f55146"
+      "sha256": "f653f481a176ab402d498504496f3313046589cf1ec19b41ce1c3adf339ed3a5"
     },
     {
       "path": "src/lib/statsView.ts",

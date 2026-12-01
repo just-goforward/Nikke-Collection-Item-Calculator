@@ -68,11 +68,13 @@ function statsResponse(updated) {
   };
 }
 
-async function withProfile(profile, scenario, { retry = false, respondToDetail = () => ({ json: { ok: true, duplicate: false } }) } = {}) {
+async function withProfile(profile, scenario, { retry = false, fixedTime, respondToSettlement,
+  respondToDetail = () => ({ json: { ok: true, duplicate: false } }) } = {}) {
   const context = await browser.newContext({ locale: 'en-US', serviceWorkers: 'block',
     reducedMotion: 'reduce', viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
   page.setDefaultTimeout(5_000);
+  if (fixedTime !== undefined) await page.clock.setFixedTime(new Date(fixedTime));
   const posts = [], settlements = [], calculations = [], details = [], reads = [], violations = [], errors = [];
   let updated = false, tokenScriptLoads = 0;
   page.on('pageerror', error => errors.push(error.message));
@@ -87,7 +89,8 @@ async function withProfile(profile, scenario, { retry = false, respondToDetail =
       const body = request.postDataJSON();
       posts.push(body);
       details.push(body);
-      return route.fulfill(respondToDetail(body, details.length));
+      const response = respondToDetail(body, details.length);
+      return response ? route.fulfill(response) : route.abort('connectionreset');
     }
     if (url.origin === origin && !url.search && !url.hash) {
       if (method === 'POST' && url.pathname === '/api/events') {
@@ -99,6 +102,11 @@ async function withProfile(profile, scenario, { retry = false, respondToDetail =
         }
         if (body?.event?.kind === 'kit_result') {
           settlements.push(body);
+          if (respondToSettlement) {
+            const response = respondToSettlement(body, settlements.length);
+            if ((response.status ?? 200) === 200 && response.json?.ok === true) updated = true;
+            return route.fulfill(response);
+          }
           if (retry && settlements.length === 1) return route.fulfill({ status: 503,
             json: { error: 'storage_unavailable', retryable: true } });
           if (retry && settlements.length === 2) return route.fulfill({ json: { ok: false } });
@@ -185,6 +193,7 @@ function expectedEvent(start, kit, count, attempt, stockBefore, stockAfter, resu
 function assertEnvelope(envelope, event) {
   assert.match(envelope.eventId, /^[a-zA-Z0-9-]{16,80}$/);
   assert.match(envelope.turnstileToken, /^local-b-stats-test-token-\d+:[\w-]+$/);
+  assert.ok(envelope.turnstileToken.endsWith(':' + event.kind), 'fresh token for the public event action');
   assert.deepEqual(envelope, { version: 1, eventId: envelope.eventId,
     ...(event.kind === 'kit_result' ? { sourceHost: 'direct' } : {}), turnstileToken: envelope.turnstileToken, event });
 }
@@ -438,36 +447,189 @@ for (const explicitlyConfirm of [false, true]) {
     });
 }
 
-for (const ambiguousFirst of [false, true]) {
-  test(`B typed detail refusal ${ambiguousFirst ? 'cannot fall back after an ambiguous attempt' : 'falls back once with the same identity'}`,
+const denied = (status, error, retryable = false) => ({ status, json: { error, retryable } });
+const authRetry = denied(403, 'turnstile_failed', true);
+const ambiguous = denied(503, 'outcome_unavailable', true);
+const detailAck = { status: 200, json: { ok: true, duplicate: true } };
+const unavailable = denied(404, 'feature_unavailable');
+const quota = denied(503, 'telemetry_budget_disabled');
+const actionMismatch = denied(403, 'turnstile_action_mismatch');
+const rateLimit = denied(429, 'rate_limited');
+
+async function confirmDetailedFailure(page) {
+  await detailConsent(page).check();
+  await calculate(page, batchStart, batchStock);
+  await stageOutcome(page, false);
+  await confirmation(page, false).evaluate(button => { button.click(); button.click(); });
+  await expect(page.locator('#blueStock')).toHaveValue('10');
+}
+
+for (const [label, responses, publicCount] of [
+  ['feature unavailable', [unavailable], 1],
+  ['nonretryable Turnstile refusal', [denied(403, 'turnstile_failed')], 1],
+  ['action mismatch', [actionMismatch], 1],
+  ['hostname mismatch', [denied(403, 'turnstile_hostname_mismatch')], 1],
+  ['usage guard', [quota], 1],
+  ['retryable auth recovers on detail', [authRetry, detailAck], 0],
+  ['only auth refusals before exhaustion', [authRetry, authRetry, authRetry], 1],
+  ['ambiguous then unavailable', [ambiguous, unavailable], 0],
+  ['lost ACK between definite refusals', [authRetry, null, actionMismatch], 0],
+  ['lost ACK then authenticated duplicate', [null, detailAck], 0],
+  ['wrong status is not evidence', [denied(503, 'turnstile_failed')], 0],
+  ['wrong retry flag is not evidence', [denied(403, 'turnstile_action_mismatch', true), actionMismatch], 0],
+]) {
+  test(`B detail ownership: ${label}`, { timeout: 20_000 }, async () => {
+    await withProfile(profiles.public, async ({ page, details, settlements, calculations }) => {
+      await confirmDetailedFailure(page);
+      await expectCalculations(page, calculations, [0, 'blue', 4], [0, 'blue', 1]);
+      await expect.poll(() => details.length).toBe(responses.length);
+      const commit = expectBatchCommit(details[0], 'no_great', batchFailure);
+      for (const post of details.slice(1)) assert.deepEqual(detailPayload(post), commit);
+      assert.equal(new Set(details.map(post => post.turnstileToken)).size, responses.length);
+      if (publicCount) {
+        await expect.poll(() => settlements.length).toBe(1);
+        assertEnvelope(settlements[0], batchFailure);
+        assert.equal(settlements[0].eventId, commit.reportId);
+      }
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await expectPostCount(page, details, responses.length);
+      await expectPostCount(page, settlements, publicCount);
+    }, { respondToDetail: (_body, n) => n <= responses.length ? responses[n - 1] : detailAck });
+  });
+}
+
+for (const [label, commitResponse, patchResponses, publicCount] of [
+  ['rejected raw-only commit', quota, [], 1],
+  ['confirmed raw-only commit and refused patch', detailAck, [authRetry, actionMismatch], 1],
+  ['uncertain settlement patch followed by auth refusal', detailAck, [ambiguous, actionMismatch], 0],
+]) {
+  test(`B stock correction: ${label}`, { timeout: 20_000 }, async () => {
+    await withProfile(profiles.public, async ({ page, details, settlements, calculations }) => {
+      await detailConsent(page).check();
+      await calculate(page, batchStart, batchStock);
+      await stageOutcome(page, true);
+      await confirmation(page, true).click();
+      await Promise.all([waitForDetailResponse(page, commitResponse.status), modal(page).getByTestId('b-attempt-unknown').click()]);
+      const { reportId } = expectBatchCommit(details[0], 'great', null);
+      await expectPostCount(page, settlements, 0);
+      const stock = page.locator('#blueStock');
+      await stock.fill('30');
+      await stock.blur();
+      await page.locator('#calculateButton').click();
+      await expectCalculations(page, calculations, [0, 'blue', 4], [5, 'blue', 1]);
+      await expect.poll(() => details.length).toBe(1 + patchResponses.length);
+      for (const request of details.slice(1)) {
+        const patch = detailPayload(request);
+        assert.equal(patch.reportId, reportId);
+        assert.equal(patch.operation, 'attempt_patch');
+        assert.deepEqual(patch.data, { attemptCount: null, legacySettlement: batchSuccess });
+      }
+      assert.equal(new Set(details.map(request => request.turnstileToken)).size, details.length);
+      if (publicCount) {
+        await expect.poll(() => settlements.length).toBe(1);
+        assertEnvelope(settlements[0], batchSuccess);
+        assert.equal(settlements[0].eventId, reportId);
+      }
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await expectPostCount(page, settlements, publicCount);
+    }, { respondToDetail: (_body, n) => n === 1 ? commitResponse : patchResponses[n - 2] ?? detailAck });
+  });
+}
+
+const baselineStats = '5 attempts / 2 result records · 1 Super Successes';
+async function primeStats(page) {
+  await page.locator('#desktop-tab-stats').click();
+  await expect(page.locator('#globalStatsPanel')).toContainText(baselineStats);
+  await page.locator('#desktop-tab-calc').click();
+}
+const wakeOutbox = page => page.evaluate(() => {
+  window.dispatchEvent(new Event('online'));
+  document.dispatchEvent(new Event('visibilitychange'));
+});
+
+for (const refusal of [quota, actionMismatch]) {
+  test(`B public ${refusal.json.error} denial is final and does not acknowledge a result`, { timeout: 20_000 }, async () => {
+    await withProfile(profiles.public, async ({ page, details, settlements, reads }) => {
+      await primeStats(page);
+      const rejected = page.waitForEvent('console', { predicate: message =>
+        message.type() === 'warning' && message.text().startsWith('Statistics event was not submitted.') });
+      await confirmDetailedFailure(page);
+      await rejected;
+      assertEnvelope(settlements[0], batchFailure);
+      assert.equal(settlements[0].eventId, details[0].reportId);
+      await wakeOutbox(page);
+      await page.locator('#desktop-tab-stats').click();
+      await expect(page.locator('#globalStatsPanel')).toContainText(baselineStats);
+      await expectPostCount(page, reads, 1);
+      await expectPostCount(page, settlements, 1);
+    }, { respondToDetail: () => refusal, respondToSettlement: () => refusal });
+  });
+}
+
+test('B public fallback renews a retryable Turnstile token without changing the report ID', { timeout: 20_000 }, async () => {
+  await withProfile(profiles.public, async ({ page, details, settlements, reads }) => {
+    await primeStats(page);
+    await confirmDetailedFailure(page);
+    await expect.poll(() => settlements.length).toBe(2);
+    await page.locator('#desktop-tab-stats').click();
+    await expect(page.locator('#globalStatsPanel')).toContainText('9 attempts / 3 result records · 1 Super Successes');
+    await wakeOutbox(page);
+    await expectPostCount(page, reads, 2);
+    await expectPostCount(page, settlements, 2);
+    for (const post of settlements) {
+      assertEnvelope(post, batchFailure);
+      assert.equal(post.eventId, details[0].reportId);
+    }
+    assert.notEqual(settlements[0].turnstileToken, settlements[1].turnstileToken);
+  }, { respondToDetail: () => actionMismatch, respondToSettlement: (_body, n) => n === 1 ? authRetry : { json: { ok: true } } });
+});
+
+for (const expire of [false, true]) {
+  test(`B rate-limited public settlement ${expire ? 'expires in RAM without a POST' : 'waits for both limiter windows and acknowledges once'}`,
     { timeout: 20_000 }, async () => {
-      await withProfile(profiles.public, async ({ page, details, settlements, calculations }) => {
-        await detailConsent(page).check();
-        await calculate(page, batchStart, batchStock);
-        await stageOutcome(page, false);
-        await Promise.all([
-          waitForDetailResponse(page, 404),
-          confirmation(page, false).evaluate(button => { button.click(); button.click(); }),
-        ]);
-        await expect(page.locator('#blueStock')).toHaveValue('10');
+      const start = Date.UTC(2030, 0, 1);
+      await withProfile(profiles.public, async ({ page, details, settlements, calculations, reads }) => {
+        const wakeAt = async ms => {
+          await page.clock.setFixedTime(new Date(start + ms));
+          await wakeOutbox(page);
+        };
+        await primeStats(page);
+        await Promise.all([waitForDetailResponse(page, 429).then(response => response.finished()), confirmDetailedFailure(page)]);
         await expectCalculations(page, calculations, [0, 'blue', 4], [0, 'blue', 1]);
-        const expectedRequests = ambiguousFirst ? 2 : 1;
-        await expect.poll(() => details.length).toBe(expectedRequests);
-        const commit = expectBatchCommit(details[0], 'no_great', batchFailure);
-        if (ambiguousFirst) {
-          assert.deepEqual(detailPayload(details[1]), commit);
-          assert.notEqual(details[0].turnstileToken, details[1].turnstileToken);
-        } else {
-          await expect.poll(() => settlements.length).toBe(1);
-          assertEnvelope(settlements[0], batchFailure);
-          assert.equal(settlements[0].eventId, commit.reportId);
+        const { reportId } = expectBatchCommit(details[0], 'no_great', batchFailure);
+        await page.locator('#desktop-tab-stats').click();
+        await wakeAt(59_999);
+        await expectPostCount(page, settlements, 0);
+        await expectPostCount(page, reads, 1);
+        if (expire) {
+          await wakeAt(14 * 60_000); // detail Retry-After extends beyond the original TTL
+          await expectPostCount(page, settlements, 0);
+          await wakeAt(15 * 60_000);
+          await wakeAt(21 * 60_000);
+          await expectPostCount(page, settlements, 0);
+          await expectPostCount(page, reads, 1);
+          return;
         }
-        await page.evaluate(() => window.dispatchEvent(new Event('online')));
-        await expectPostCount(page, details, expectedRequests);
-        await expectPostCount(page, settlements, ambiguousFirst ? 0 : 1);
-      }, { respondToDetail: (_body, count) => ambiguousFirst && count === 1
-        ? { status: 503, json: { error: 'outcome_unavailable', retryable: true } }
-        : { status: 404, json: { error: 'feature_unavailable', retryable: false } } });
+        const limited = page.waitForEvent('console', { predicate: message =>
+          message.type() === 'warning' && message.text().startsWith('Statistics event was not submitted.') });
+        await wakeAt(60_000);
+        await limited;
+        await wakeAt(149_999); // public Retry-After: 90, not the default minute
+        await expectPostCount(page, settlements, 1);
+        await expectPostCount(page, reads, 1);
+        await expect(page.locator('#globalStatsPanel')).toContainText(baselineStats);
+        await wakeAt(150_000);
+        await expect(page.locator('#globalStatsPanel')).toContainText('9 attempts / 3 result records · 1 Super Successes');
+        assert.equal(reads.length, 2);
+        await wakeOutbox(page);
+        await expectPostCount(page, settlements, 2);
+        for (const post of settlements) {
+          assert.equal(post.eventId, reportId);
+          assertEnvelope(post, batchFailure);
+        }
+        assert.notEqual(settlements[0].turnstileToken, settlements[1].turnstileToken);
+      }, { fixedTime: start, respondToDetail: () => expire ? { ...rateLimit, headers: { 'Retry-After': '1200' } } : rateLimit,
+        respondToSettlement: (_body, n) => n === 1 ? { ...rateLimit, headers: { 'Retry-After': '90' } } : { json: { ok: true } } });
     });
 }
 

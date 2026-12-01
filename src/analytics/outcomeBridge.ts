@@ -32,7 +32,7 @@ type Owner = {
   legacySettlement?: StatsSubmissionEvent;
   settlementSent?: boolean;
 };
-type Entry = { owner: Owner; event: OutcomeEvent; attempts: number; expires: number };
+type Entry = { owner: Owner; event: OutcomeEvent; attempts: number; expires: number; ambiguous?: boolean };
 const method = (kit: AcceptedOutcomeContext["action"]): OutcomeMethod =>
   kit === "blue" ? "use_blue" : kit === "purple" ? "use_purple" : "use_yellow";
 
@@ -63,11 +63,13 @@ export function createOutcomeBridge(options: Options) {
         const entry = queue[0]!;
         const report = entry.owner;
         if (report.fallback || report.refused || !consented(report) || entry.expires <= options.now() || entry.attempts >= 3) {
-          if (!report.refused) fallback(report, entry.event.data.legacySettlement ?? undefined);
+          if (entry.ambiguous) report.refused = true;
+          else fallback(report, entry.event.data.legacySettlement ?? undefined);
           queue.shift(); continue;
         }
         active = new AbortController();
         entry.attempts++;
+        const alreadyDispatched = report.settlementDispatched;
         let response: TransportResult;
         try {
           response = await options.send(entry.event, active.signal, () => {
@@ -81,10 +83,14 @@ export function createOutcomeBridge(options: Options) {
         if ("ok" in response && entry.event.data.legacySettlement) {
           options.conditional?.acknowledged();
         } else if ("error" in response && options.conditional) {
-          if (response.definitelyUnowned && entry.attempts === 1) {
-            if (entry.event.data.legacySettlement) report.settlementDispatched = false;
-            fallback(report, entry.event.data.legacySettlement ?? undefined);
-          } else if (!response.retryable || entry.attempts >= 3) report.refused = true;
+          if (response.definitelyUnowned) {
+            // Undo only this send's provisional claim, never an earlier uncertain one.
+            if (!alreadyDispatched) delete report.settlementDispatched;
+          } else entry.ambiguous = true;
+          if (!response.retryable || entry.attempts >= 3) {
+            if (entry.ambiguous) report.refused = true;
+            else fallback(report, entry.event.data.legacySettlement ?? undefined);
+          }
         }
         if ("ok" in response || !response.retryable || entry.attempts >= 3) queue.shift();
       }

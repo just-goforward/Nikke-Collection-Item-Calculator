@@ -1,3 +1,4 @@
+import { bKitRateLimited } from "./bKitRateLimit";
 import type {
   DeliveryFailureClass,
   StatsDeliveryEventKind,
@@ -65,7 +66,7 @@ export class StatsSubmissionQueue {
         ? { attempts: 1, lastFailureClass: null }
         : undefined;
     } catch (error) {
-      if (!(error instanceof StatsSubmissionError) || !error.retryable) throw error;
+      if (!(error instanceof StatsSubmissionError) || !error.retryable || bKitRateLimited(envelope.event.kind)) throw error;
       try {
         await this.submitAttempt(envelope);
         return __STATS_DELIVERY_HEALTH_EMIT_ENABLED__

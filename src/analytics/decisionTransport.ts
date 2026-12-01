@@ -5,13 +5,16 @@ import type { DecisionEvent, DecisionResponse } from "../../shared/decisionAnaly
 import { B_OUTCOME_ENDPOINT, OUTCOME_ANALYTICS_ENDPOINT, OUTCOME_TURNSTILE_ACTION, parseOutcomeEnvelope, type OutcomeEvent } from "../../shared/decisionOutcomeV4";
 import { statsSourceHost } from "../lib/statsRuntime";
 import { readBoundedJson } from "../../shared/boundedHttp";
+import { noteBKitRateLimit } from "../lib/bKitRateLimit";
 
-// The B handler guarantees these exact, nonretryable first-attempt responses
-// precede admission. Never infer nonownership from an HTTP class or error text alone.
+// Exact B response contracts preceding admission of this commit or patch.
+// Retry eligibility is separate from whether this particular POST wrote anything.
 const preAdmissionStatus: Readonly<Record<string, number>> = {
   feature_unavailable: 404, outcome_not_ready: 503, b_supply_basis_unverified: 409,
   invalid_payload: 400, unsupported_producer: 400, analytics_maintenance_unavailable: 503,
   publication_work_budget_exceeded: 503, outcome_budget_exhausted: 429,
+  rate_limited: 429, turnstile_failed: 403, turnstile_action_mismatch: 403,
+  turnstile_hostname_mismatch: 403, telemetry_budget_disabled: 503,
 };
 
 type Options = {
@@ -22,7 +25,7 @@ type Options = {
   fetch: (url: string, init: RequestInit) => Promise<Pick<Response, "status" | "json">>;
 };
 
-/** Local evidence only. A later refusal cannot disprove ownership of a lost POST. */
+/** Evidence for this send only. A later refusal cannot disprove ownership of a lost POST. */
 export type TransportResult = DecisionResponse & { definitelyUnowned?: true };
 
 /** A separate transport: no legacy envelope, sourceHost, persistent queue or credentials. */
@@ -73,15 +76,19 @@ function createAnalyticsTransport<E>(options: Options, endpoint: string, action:
         return { ok: true, duplicate: value.duplicate };
       if (value && typeof value === "object" && "error" in value && "retryable" in value &&
           typeof value.error === "string" && typeof value.retryable === "boolean" &&
-          (!extra || (response.status >= 400 && response.status < 600 && Object.keys(value).length === 2)))
+          (!extra || (response.status >= 400 && response.status < 600 && Object.keys(value).length === 2))) {
+        const definitelyUnowned = extra && preAdmissionStatus[value.error] === response.status &&
+          (!value.retryable || value.error === "turnstile_failed");
+        if (definitelyUnowned && value.error === "rate_limited")
+          noteBKitRateLimit(response instanceof Response ? response.headers.get("Retry-After") : null);
         return {
           error: value.error,
-          ...(extra && !value.retryable && preAdmissionStatus[value.error] === response.status
-            ? { definitelyUnowned: true as const } : {}),
+          ...(definitelyUnowned ? { definitelyUnowned: true as const } : {}),
           retryable: !signal.aborted && value.retryable &&
             response.status !== 404 && response.status !== 410 &&
             value.error !== "analytics_maintenance_unavailable",
         };
+      }
       return { error: "analytics_unavailable", retryable: !!extra && !signal.aborted };
     } catch {
       return { error: "analytics_unavailable", retryable: !signal.aborted,

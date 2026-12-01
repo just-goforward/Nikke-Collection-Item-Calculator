@@ -72,4 +72,25 @@ it('accepts only the versioned B profile on default STATS and settles a withdraw
   expect((await send('/api/decision-outcomes',commit)).status).toBe(404);
   expect((await gateway.fetch(new Request('https://test.example/api/outcome-summary'),{STATS,ASSETS})).status).toBe(404);
   expect(ASSETS.fetch).not.toHaveBeenCalled();
+
+  // The signed-forecast guard can reject detail while ordinary statistics are
+  // still allowed. Recovery must satisfy the independent public write gate.
+  const refusedId = '00000000-0000-4000-8000-000000000010';
+  await harness.setGuardAction('disable_forecast_production');
+  harness.mockSiteverify({body:{success:true,action:'decision_outcome_v4'}});
+  const refused = await send(B_OUTCOME_ENDPOINT,{...commit,reportId:refusedId,
+    data:{...commit.data,attemptCount:1,legacySettlement:kit.event}});
+  expect(refused.status).toBe(503);
+  expect(await refused.json()).toEqual({error:'telemetry_budget_disabled',retryable:false});
+  expect(await db.prepare('SELECT report_id FROM outcome_effects WHERE report_id=?').bind(refusedId).first()).toBeNull();
+  harness.mockSiteverify({body:{success:true,action:'kit_result'}});
+  const publicResult = {...kit,eventId:refusedId};
+  await harness.setGuardAction('disable_statistics_writes');
+  expect((await send('/api/events',publicResult)).status).toBe(503);
+  expect(await db.prepare('SELECT id FROM event_ids WHERE id=?').bind(refusedId).first()).toBeNull();
+  await harness.setGuardAction('disable_forecast_production');
+  expect(await (await send('/api/events',publicResult)).json()).toEqual({ok:true});
+  expect(await (await send('/api/events',publicResult)).json()).toEqual({ok:true,duplicate:true});
+  expect(await db.prepare('SELECT events,attempts,great_successes FROM stats_public_totals').first())
+    .toEqual({events:2,attempts:2,great_successes:2});
 });
