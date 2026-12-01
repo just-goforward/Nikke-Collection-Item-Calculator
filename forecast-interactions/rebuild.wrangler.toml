@@ -1,4 +1,4 @@
-name = "collection-kit-forecast-interactions-v2"
+name = "collection-kit-forecast-interactions-v2-staging"
 main = "src/worker.ts"
 compatibility_date = "2026-08-22"
 compatibility_flags = ["nodejs_compat"]

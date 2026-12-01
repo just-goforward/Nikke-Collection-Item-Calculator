@@ -2,6 +2,8 @@ import {
   type DecisionInput,
   decisionIdentity,
   hash,
+  type PendingDecision,
+  readPendingDecision,
   refreshRevisionDecision,
   requestDecision,
 } from "./decisions";
@@ -11,14 +13,6 @@ import { decisionPeriod, resumeWindow, truncateSeason } from "./schedule-writes"
 import { soloRound } from "./solo-identity";
 import { applySourceFencedBatch, rejectStaleSource } from "./source-fence";
 
-type PendingResult = {
-  decision_id: string;
-  event_id: string | null;
-  expected_calendar_revision: number;
-  payload_json: string;
-  result_json: string;
-  type: DecisionInput["type"];
-};
 type Payload = {
   env: DecisionInput["environment"];
   sourceHash: string;
@@ -40,15 +34,10 @@ type Head = {
 };
 
 /** Applies one immutable result per bounded invocation. */
-export async function applyScheduleDecision(db: D1Database, now: string): Promise<boolean> {
-  const row = await db
-    .prepare(`SELECT r.decision_id,q.event_id,q.expected_calendar_revision,
-    q.payload_json,r.result_json,q.type FROM forecast_v2_decision_results r
-    JOIN forecast_v2_decision_requests q ON q.decision_id=r.decision_id
-    WHERE q.status='resolved' AND q.type IN ('solo_review','maintenance','collaboration')
-    AND NOT EXISTS(SELECT 1 FROM forecast_v2_admin_commands c WHERE c.decision_id=r.decision_id)
-    ORDER BY r.created_at,r.decision_id LIMIT 1`)
-    .first<PendingResult>();
+export async function applyScheduleDecision(
+  db: D1Database, now: string, selected?: PendingDecision,
+): Promise<boolean> {
+  const row = selected ? { ...selected } : await readPendingDecision(db, now, "schedule");
   if (!row) return false;
   const payload = JSON.parse(row.payload_json) as Payload;
   if (await rejectStaleSource(db, row.decision_id, payload)) return false;
@@ -71,7 +60,7 @@ export async function applyScheduleDecision(db: D1Database, now: string): Promis
   return commitDecision(db, row, payload, result, head, now);
 }
 
-function selectMaintenanceTarget(row: PendingResult, payload: Payload) {
+function selectMaintenanceTarget(row: PendingDecision, payload: Payload) {
   if (row.type !== "maintenance") return;
   const result = JSON.parse(row.result_json) as { action: string; optionId?: string };
   if (result.action !== "opt") return;
@@ -83,7 +72,7 @@ function selectMaintenanceTarget(row: PendingResult, payload: Payload) {
 
 async function supersedeDecision(
   db: D1Database,
-  row: PendingResult,
+  row: PendingDecision,
   payload: Payload,
   head: Head | null,
   now: string,
@@ -114,7 +103,7 @@ async function supersedeDecision(
     .run();
 }
 
-function resolveOption(row: PendingResult, payload: Payload, result: Result) {
+function resolveOption(row: PendingDecision, payload: Payload, result: Result) {
   if (result.action === "opt") {
     const selected = JSON.parse(row.result_json) as { optionId: string };
     const option = payload.options.find((option) => option.id === selected.optionId);
@@ -134,7 +123,7 @@ function resolveOption(row: PendingResult, payload: Payload, result: Result) {
 
 async function commitDecision(
   db: D1Database,
-  row: PendingResult,
+  row: PendingDecision,
   payload: Payload,
   result: Result,
   head: Head | null,
@@ -197,7 +186,7 @@ async function commitDecision(
 
 async function acceptedSchedule(
   db: D1Database,
-  row: PendingResult,
+  row: PendingDecision,
   payload: Payload,
   result: Result,
   head: Head | null,

@@ -9,6 +9,12 @@ import {
 } from "../../shared/discordInteraction.ts";
 import { errorCode, isD1TriggerAbort } from "../../shared/errorCodes.ts";
 import {
+  publicationActionLabel as ACTION_KO,
+  publicationButton,
+  publicationProcessingRecord,
+  publicationReviewDetails,
+} from "../../shared/forecast-publication/messageFormat.ts";
+import {
   applyPublicationCommand,
   bindDirectReviewMessage,
   type CommandInput,
@@ -22,7 +28,6 @@ import {
 } from "../../shared/forecast-publication/store.ts";
 import { importPublicationSigningKey } from "../../shared/forecastPublication.ts";
 import { kstLabel } from "../../shared/kst.ts";
-import { publicNoticeUrl } from "../../shared/forecastV2Messages.ts";
 import { assertUsageAllowed, UsageGuardError } from "../../shared/usageGuard.ts";
 import type { InteractionRouterEnv } from "./types.ts";
 import { handleV2Interaction } from "./v2-interactions.ts";
@@ -104,7 +109,8 @@ export const createInteractionWorker = (
           : env.STAGING_PUBLICATION_MODE !== "enabled"
       )
         return ephemeral(`${environment} publication is disabled. No changes were made.`);
-      if (!(await publicationKeyAvailable(env)))
+      const signingKey = await loadPublicationKey(env);
+      if (!signingKey)
         return ephemeral(
           `${environment} publication is disabled: publication_signing_key_unavailable (missing or invalid key/key ID). No changes were made.`,
         );
@@ -118,7 +124,7 @@ export const createInteractionWorker = (
       };
       // Edit the clicked review, never create a completion message.
       const originalContent = Reflect.get(message, "content");
-      context.waitUntil(complete(env, db, input, interaction.token, coverage,
+      context.waitUntil(complete(env, db, input, interaction.token, coverage, signingKey,
         typeof originalContent === "string" && originalContent.length <= 2000 ? originalContent : ""));
       return reply({ type: 6 });
     },
@@ -131,6 +137,7 @@ async function complete(
   input: CommandInput,
   token: string,
   coverage: readonly CertifiedEvidenceCoverage[],
+  signingKey: CryptoKey,
   originalContent: string,
 ) {
   let message: PublicationResponse;
@@ -141,26 +148,19 @@ async function complete(
     // durable outcome before expiry/CAS checks; never treat it as a new mutation.
     const previous = await appliedReviewOperation(db, input);
     if (previous) input = { ...input, interactionId: previous.operation_id };
-    message = await publicationResponse(env, db, input, review, coverage);
+    message = await publicationResponse(env, db, input, review, coverage, signingKey);
     try {
       const applied = await db
         .prepare("SELECT applied_at FROM forecast_runtime_activation_history WHERE operation_id=?")
         .bind(input.interactionId)
         .first<{ applied_at: number }>();
       if (applied) {
-        const record = `\n처리 기록: ${new Date(applied.applied_at + 9 * 60 * 60 * 1000).toISOString().slice(0, 19).replace("T", " ")} KST\n검토: ${review.review_id} · 대상: ${review.candidate_id ?? "끄기"}`;
+        const record = `\n${publicationProcessingRecord(applied.applied_at)}\n검토: ${review.review_id} · 대상: ${review.candidate_id ?? "끄기"}`;
         message.content = message.content.slice(0, 2000 - record.length) + record;
       }
       if (applied) message.components ??= [];
       if (applied && originalContent) {
-        const start = originalContent.search(/^📌 반영하면 바뀌는 것(?:[ (:])/m);
-        const end = originalContent.indexOf("📊 지금 반영된 것:", start);
-        const details = start >= 0 && end > start
-          ? originalContent.slice(start, end).split(/\n(?=🕔|👉|\*\*다음 행동\*\*)/)[0]!.replace("📌 반영하면 바뀌는 것", "📌 요청한 변경 내용")
-          : "";
-        const sources = originalContent.split("\n").filter((line) => line.startsWith("🔗 근거 공지:"))
-          .map((line) => line.replace(/https:\/\/[^\s<>]+/g, publicNoticeUrl)).join("\n");
-        for (const block of [details.trim(), sources]) {
+        for (const block of publicationReviewDetails(originalContent)) {
           if (block && message.content.length + block.length + 2 <= 2000)
             message.content += `\n\n${block}`;
         }
@@ -192,6 +192,7 @@ async function publicationResponse(
   input: CommandInput,
   review: ReviewRow,
   coverage: readonly CertifiedEvidenceCoverage[],
+  signingKey: CryptoKey,
 ): Promise<PublicationResponse> {
   const now = Date.now();
   let result: { sequence: number; duplicate: boolean };
@@ -202,7 +203,7 @@ async function publicationResponse(
       db,
       input,
       {
-        privateKey: env.FORECAST_PUBLICATION_SIGNING_KEY ?? "",
+        privateKey: signingKey,
         keyId: env.FORECAST_PUBLICATION_KEY_ID,
       },
       now,
@@ -236,7 +237,7 @@ async function publicationResponse(
     const winner = await appliedReviewOperation(db, input);
     if (winner && winner.operation_id !== input.interactionId) {
       input.interactionId = winner.operation_id;
-      return publicationResponse(env, db, input, review, coverage);
+      return publicationResponse(env, db, input, review, coverage, signingKey);
     }
     if (review.action === "approve")
       return {
@@ -309,9 +310,6 @@ async function publicationResponse(
   }
   return { content };
 }
-
-/** Korean action names; branch logic and routing stay on the raw action value. */
-const ACTION_KO = { approve: "승인", rollback: "롤백", off: "끄기" } as const;
 
 function publicationFailedContent(code: string, action?: ReviewRow["action"]) {
   let label = "";
@@ -391,12 +389,7 @@ async function emergencyConfirmation(
         `\n· 대상 후보: ${review.candidate_id ?? "없음(끄기)"}${hash ? `\n${hash}` : ""}` +
         `\n· 만료: ${kstLabel(new Date(review.expires_at).toISOString())} KST (누르지 않으면 추가 변경 없음)`,
     );
-    buttons.push({
-      type: 2,
-      style: 4,
-      label: `${ACTION_KO[review.action]} 확인 (${review.environment})`,
-      custom_id: `forecast_publish:${review.environment}:${reviewId}`,
-    });
+    buttons.push(publicationButton(review, true));
   }
   return {
     directReviewIds: reviewIds,
@@ -487,18 +480,17 @@ function ephemeral(content: string) {
 
 /** Expected configuration check, not a hidden failure: a missing or unusable key makes every
  * caller report `publication_signing_key_unavailable` and keep publication disabled, so the
- * unusable outcome is a deliberate `false` rather than a swallowed error. */
-async function publicationKeyAvailable(env: InteractionRouterEnv) {
+ * unusable outcome is deliberate rather than a swallowed error. */
+async function loadPublicationKey(env: InteractionRouterEnv) {
   if (
     !env.FORECAST_PUBLICATION_SIGNING_KEY ||
     !/^[A-Za-z0-9_-]{1,64}$/.test(env.FORECAST_PUBLICATION_KEY_ID)
   )
-    return false;
+    return null;
   try {
-    await importPublicationSigningKey(env.FORECAST_PUBLICATION_SIGNING_KEY);
-    return true;
+    return await importPublicationSigningKey(env.FORECAST_PUBLICATION_SIGNING_KEY);
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -519,10 +511,10 @@ async function health(env: InteractionRouterEnv) {
   const productionDb =
     env.FORECAST_ENVIRONMENT === "staging" ? undefined : env.PRODUCTION_FORECAST_DB;
   const [staging, production] = await Promise.all([
-    healthRow(env.STAGING_FORECAST_DB),
+    env.STAGING_FORECAST_DB ? healthRow(env.STAGING_FORECAST_DB) : undefined,
     productionDb ? healthRow(productionDb) : undefined,
   ]);
-  const keyAvailable = await publicationKeyAvailable(env);
+  const keyAvailable = !!(await loadPublicationKey(env));
   return reply({
     status: "ok",
     deploymentSha: env.DEPLOY_SHA,

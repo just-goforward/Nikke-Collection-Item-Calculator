@@ -33,8 +33,6 @@ it.each([
     DISCORD_GUILD_ID: "222222222",
     DISCORD_FORECAST_APPROVER_USER_ID: "987654321",
     DISCORD_APPROVAL_CHANNEL_ID: "333333333",
-    DISCORD_ALERT_CHANNEL_ID: "444444444",
-    DISCORD_ACTIVITY_CHANNEL_ID: "555555555",
     DEPLOY_SHA: "cpu-test",
     STAGING_PUBLICATION_MODE: "off",
     PRODUCTION_PUBLICATION_MODE: "enabled",
@@ -64,6 +62,9 @@ it.each([
     },
     props: {},
     abort() {
+      throw new Error("unused");
+    },
+    mapVirtualHost() {
       throw new Error("unused");
     },
     passThroughOnException() {

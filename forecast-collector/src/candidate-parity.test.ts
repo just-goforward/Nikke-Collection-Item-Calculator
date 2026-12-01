@@ -1,14 +1,13 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { assertForecastCandidateInvariants } from "../../shared/supplyForecastCandidate";
-import { executeTestSql } from "../../shared/testD1Sql";
 import { buildForecastCandidate, resolveSoloSchedule } from "./candidate";
 import { processSourceQueue } from "./candidate-persistence";
 import { fixedPolicyEnvelope } from "./candidate-policy-test-helper";
 import { sha256Hex, stableJson } from "./crypto";
 import { sourceItemAndEventStatements } from "./db";
-import schema from "./test-schema";
+import applyForecastTestSchema from "./test-schema";
 import type { NormalizedSourceItem, ScheduleEvent } from "./types";
 
 const sourceItem: NormalizedSourceItem = {
@@ -108,7 +107,7 @@ const v4Hashes: Record<string, string> = {
 
 beforeEach(async () => {
   await reset();
-  await executeTestSql(env.FORECAST_DB, schema, applyD1Migrations);
+  await applyForecastTestSchema(env.FORECAST_DB);
 });
 
 describe("candidate payload-6 / snapshot-v5 migration from historical byte identities", () => {

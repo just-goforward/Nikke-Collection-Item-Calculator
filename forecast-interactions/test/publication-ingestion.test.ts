@@ -128,7 +128,7 @@ it.each([true, false])("historical ingestion with median cadence=%s", async (med
   // D1 enforces ingestion leases with its real SQL clock. Only candidate construction
   // uses the historical notice date; do not fake the lease/signature/guard clocks.
   vi.useRealTimers();
-  const testEnv = { ...env } as unknown as InteractionRouterEnv;
+  const testEnv = { ...env } as unknown as InteractionRouterEnv & { STAGING_FORECAST_DB: D1Database };
   const db = testEnv.STAGING_FORECAST_DB;
   // Use the collector's complete schema, not the publication-only v1 table subset.
   await executeTestSql(db, collectorSchema, applyD1Migrations);

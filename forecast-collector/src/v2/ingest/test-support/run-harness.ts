@@ -1,8 +1,7 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, expect, vi } from "vitest";
-import { executeTestSql } from "../../../../../shared/testD1Sql";
-import schemaSql from "../../../test-schema";
+import applyForecastTestSchema from "../../../test-schema";
 import type { RulesPort } from "../rules-port";
 import { runV2Invocation, type V2Env } from "../run";
 import type { Stream } from "../schedule";
@@ -56,7 +55,7 @@ export let guard: ReturnType<typeof vi.fn<() => Promise<void>>>;
 /** Fresh schema and fakes; also usable inside a test to start over. */
 export async function resetHarness() {
   await reset();
-  await executeTestSql(db, schemaSql, applyD1Migrations);
+  await applyForecastTestSchema(db);
   naver = new FakeNaver();
   rules = rulesPort();
   guard = vi.fn(async () => {});

@@ -13,7 +13,7 @@ import {
   streams,
   v2Mode,
 } from "./schedule";
-import { type Lease, MonitorStore } from "./store";
+import { type Lease, MonitorStore, pendingBody } from "./store";
 import { advanceScan, type Scan, startScan } from "./traversal";
 
 export type V2Env = CollectorEnv & {
@@ -34,13 +34,6 @@ type Run = {
   status: string;
   started_at: string;
 };
-// Terminal dispositions apply to the observed version, not future edits. Keep the
-// evidence row; a refreshed updatedDate is eligible for a fresh bounded attempt set.
-const pendingBody = `NOT EXISTS(SELECT 1 FROM forecast_v2_post_versions v
-  WHERE v.feed_id=h.feed_id AND v.updated_date=h.updated_date)
-  AND NOT EXISTS(SELECT 1 FROM forecast_v2_search_hits terminal
-    WHERE terminal.feed_id=h.feed_id AND terminal.updated_date=h.updated_date
-      AND json_extract(terminal.metadata_json,'$.bodyDisposition') IS NOT NULL)`;
 type Invocation = {
   env: V2Env;
   now: number;
@@ -102,6 +95,7 @@ async function calendarUnit({ env, now, db, store, guard, rules }: Invocation) {
   if (!calendarLease) return { outcome: "held", reason: "lease" };
   try {
     await guard();
+    await store.pruneHistory(now);
     return { outcome: "calendar", ...(await rules.rebuildCalendar(db, now)) };
   } finally {
     await store.release(calendarLease);

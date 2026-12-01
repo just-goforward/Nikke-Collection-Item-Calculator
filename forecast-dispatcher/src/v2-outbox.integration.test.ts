@@ -25,12 +25,12 @@ beforeEach(async () => {
   // Match fixtureDDL's historical v10 route: 0027 requires its positional layout,
   // not the amended bootstrap. Stage 0005 for 0012; 0004/0006 are staging-only.
   await executeTestSql(db, historicalCore, applyD1Migrations);
-  for (const version of [3, 7, 8, 9, 10, 5, ...Array.from({ length: 24 }, (_, i) => i + 11)]) {
+  for (const version of [3, 7, 8, 9, 10, 5, ...Array.from({ length: 25 }, (_, i) => i + 11)]) {
     await executeTestSql(db, migrations.get(version)!, applyD1Migrations);
   }
   expect(
     (await db.prepare("SELECT version FROM schema_migrations ORDER BY version").all()).results,
-  ).toEqual([1, 2, 3, 5, ...Array.from({ length: 28 }, (_, i) => i + 7)]
+  ).toEqual([1, 2, 3, 5, ...Array.from({ length: 29 }, (_, i) => i + 7)]
     .map((version) => ({ version })));
   const payload = JSON.stringify({ decisionRequestId: "one" });
   const hash = await sha256Hex(payload);
@@ -83,6 +83,9 @@ it("marks invalid rendering terminal without sending and logs an alert", async (
     expect(await drainV2Outbox(testEnv)).toBe(0);
     expect(await db.prepare("SELECT state FROM forecast_v2_notification_outbox").first()).toEqual({
       state: "dead",
+    });
+    expect(await db.prepare("SELECT state FROM forecast_ops_alerts").first()).toEqual({
+      state: "open",
     });
     expect(await drainV2Outbox(testEnv)).toBe(0);
     expect(outbound).not.toHaveBeenCalled();

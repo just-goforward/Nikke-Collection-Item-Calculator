@@ -1,8 +1,7 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, it } from "vitest";
-import { executeTestSql } from "../../../../shared/testD1Sql";
-import schema from "../../test-schema";
+import applyForecastTestSchema from "../../test-schema";
 import { collectorTestEnv } from "../ingest/test-support/env";
 import { now, seed } from "./fixture";
 import { runV2CandidateUnit } from "./index";
@@ -11,7 +10,7 @@ const db = env.FORECAST_DB;
 const configuration = { ...collectorTestEnv, FORECAST_V2_MODE: "on" as const };
 beforeEach(async () => {
   await reset();
-  await executeTestSql(db, schema, applyD1Migrations);
+  await applyForecastTestSchema(db);
   await seed(db);
 });
 

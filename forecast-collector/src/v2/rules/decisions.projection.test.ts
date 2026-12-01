@@ -1,10 +1,9 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, it } from "vitest";
 import { readActiveCalendar } from "../../../../forecast-admin/src/calendar";
-import { executeTestSql } from "../../../../shared/testD1Sql";
 import maintenanceFixture from "../../../fixtures/forecast-v2/details/4899747.json?raw";
-import schema from "../../test-schema";
+import applyForecastTestSchema from "../../test-schema";
 import { applyScheduleDecision } from "./apply-decisions";
 import { requestDecision } from "./decisions";
 import { configureRules, processPostVersion, rebuildCalendar } from "./index";
@@ -13,7 +12,7 @@ import { persistCalendar } from "./snapshot-store";
 
 beforeEach(async () => {
   await reset();
-  await executeTestSql(env.FORECAST_DB, schema, applyD1Migrations);
+  await applyForecastTestSchema(env.FORECAST_DB);
 });
 
 it("applies an immutable edited schedule only once", async () => {

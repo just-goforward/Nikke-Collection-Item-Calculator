@@ -1,12 +1,10 @@
 import {
-  applyD1Migrations,
   createExecutionContext,
   reset,
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { executeTestSql } from "../../../../shared/testD1Sql";
-import schemaSql from "../../test-schema";
+import applyForecastTestSchema from "../../test-schema";
 import { seedNormalUsageGuard } from "../../test-usage-guard";
 import type { CollectorEnv } from "../../types";
 import worker from "../../worker";
@@ -29,7 +27,7 @@ const v2Tables = [
 
 async function scheduled(mode: string | undefined, skip?: "collection_disabled" | "usage_guard") {
   await reset();
-  await executeTestSql(base.FORECAST_DB, schemaSql, applyD1Migrations);
+  await applyForecastTestSchema(base.FORECAST_DB);
   await seedNormalUsageGuard(base.USAGE_GUARD_DB, scheduledTime);
   if (skip === "usage_guard")
     await base.USAGE_GUARD_DB?.prepare("UPDATE usage_guard_state SET action = 'hard_stop'").run();

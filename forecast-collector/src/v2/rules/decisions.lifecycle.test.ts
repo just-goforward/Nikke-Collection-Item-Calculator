@@ -1,8 +1,7 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, it } from "vitest";
-import { executeTestSql } from "../../../../shared/testD1Sql";
-import schema from "../../test-schema";
+import applyForecastTestSchema from "../../test-schema";
 import {
   dueEFollowUps,
   maintainDecisions,
@@ -14,7 +13,7 @@ import { rejectStaleSource } from "./source-fence";
 
 beforeEach(async () => {
   await reset();
-  await executeTestSql(env.FORECAST_DB, schema, applyD1Migrations);
+  await applyForecastTestSchema(env.FORECAST_DB);
 });
 
 it("replays request and lifecycle units without duplicate notifications or extended expiry", async () => {

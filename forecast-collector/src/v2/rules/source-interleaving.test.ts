@@ -1,15 +1,14 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, it, vi } from "vitest";
-import { executeTestSql } from "../../../../shared/testD1Sql";
-import schema from "../../test-schema";
+import applyForecastTestSchema from "../../test-schema";
 import { applyScheduleDecision } from "./apply-decisions";
 import { applyGrantDecision } from "./apply-grants";
 import { requestDecision } from "./decisions";
 
 beforeEach(async () => {
   await reset();
-  await executeTestSql(env.FORECAST_DB, schema, applyD1Migrations);
+  await applyForecastTestSchema(env.FORECAST_DB);
 });
 
 it.each(["grant_date", "maintenance"] as const)("fences an interleaved %s result", async (type) => {

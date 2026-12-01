@@ -1,14 +1,13 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
-import { executeTestSql } from "../../../../shared/testD1Sql";
-import schema from "../../test-schema";
+import applyForecastTestSchema from "../../test-schema";
 import { persistCalendar } from "./snapshot-store";
 
-it("bounds retention at ten and preserves active, recent and unsent-referenced snapshots", async () => {
+it("prunes only on change without letting dead deliveries pin snapshots", async () => {
   await reset();
   const db = env.FORECAST_DB;
-  await executeTestSql(db, schema, applyD1Migrations);
+  await applyForecastTestSchema(db);
   const days = [{ gameDay: "2026-01-01", events: [], grants: [], ii: 0, box: 0 }];
   const active = await persistCalendar(db, days, [], null, "2026-01-01T00:00:00.000Z");
   await db
@@ -40,11 +39,11 @@ it("bounds retention at ten and preserves active, recent and unsent-referenced s
       db
         .prepare(`INSERT INTO forecast_v2_calendar_event_links VALUES(?,'2026-01-01','e',1)`)
         .bind(id),
-      db
-        .prepare(`INSERT INTO forecast_v2_calendar_diffs VALUES(?,?,?,'[]')`)
-        .bind(active.snapshotId, id, id),
     ]);
   }
+  await db.prepare(`INSERT INTO forecast_v2_calendar_diffs
+    SELECT 'recent',snapshot_id,snapshot_id,'[]' FROM forecast_v2_calendar_snapshots
+    WHERE snapshot_id<>'recent'`).run();
   for (const state of ["pending", "sending", "dead", "sent"]) {
     await db
       .prepare(`INSERT INTO forecast_v2_notification_outbox
@@ -65,43 +64,47 @@ it("bounds retention at ten and preserves active, recent and unsent-referenced s
   expect((await persistCalendar(db, days, [], previous, "2026-03-03T00:00:00.000Z")).changed).toBe(
     false,
   );
+  expect(await db.prepare("SELECT COUNT(*) n FROM forecast_v2_calendar_snapshots").first("n")).toBe(18);
+  const changed = await persistCalendar(db, [{ ...days[0]!, ii: 1 }], [], previous, "2026-03-03T00:00:00.000Z");
   expect(
     await db
       .prepare(
         "SELECT COUNT(*) n FROM forecast_v2_calendar_snapshots WHERE snapshot_id LIKE 'old_%'",
       )
       .first("n"),
-  ).toBe(2);
+  ).toBe(4);
   expect(
     await db
       .prepare("SELECT COUNT(*) n FROM forecast_v2_calendar_days WHERE snapshot_id LIKE 'old_%'")
       .first("n"),
-  ).toBe(2);
+  ).toBe(4);
   expect(
     await db
       .prepare(
         "SELECT COUNT(*) n FROM forecast_v2_calendar_event_links WHERE snapshot_id LIKE 'old_%'",
       )
       .first("n"),
-  ).toBe(2);
+  ).toBe(4);
   expect(
     await db
       .prepare(
         "SELECT COUNT(*) n FROM forecast_v2_calendar_diffs WHERE previous_snapshot_id LIKE 'old_%'",
       )
       .first("n"),
-  ).toBe(2);
+  ).toBe(4);
   expect(
     await db
       .prepare("SELECT COUNT(*) n FROM forecast_v2_notification_outbox WHERE state='sent'")
       .first("n"),
   ).toBe(0);
-  await persistCalendar(db, days, [], previous, "2026-03-03T00:00:00.000Z");
+  const latest = await persistCalendar(db, [{ ...days[0]!, ii: 2 }], [], {
+    snapshotId: changed.snapshotId, version: 2,
+  }, "2026-03-03T00:00:00.000Z");
   const remaining = await db
     .prepare("SELECT snapshot_id FROM forecast_v2_calendar_snapshots ORDER BY snapshot_id")
     .all<{ snapshot_id: string }>();
   expect(remaining.results.map((row) => row.snapshot_id).sort()).toEqual(
-    [active.snapshotId, "pending", "sending", "dead", "boundary", "recent"].sort(),
+    [changed.snapshotId, latest.snapshotId, "pending", "sending", "boundary", "recent"].sort(),
   );
   expect((await db.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
 });

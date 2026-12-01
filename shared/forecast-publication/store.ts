@@ -266,7 +266,7 @@ export async function readReview(db: PublicationDatabase, input: CommandInput): 
 export async function applyPublicationCommand(
   db: PublicationDatabase,
   input: CommandInput,
-  signing: { privateKey: string; keyId: string },
+  signing: { privateKey: string | CryptoKey; keyId: string },
   now = Date.now(),
   authorizeApprove?: () => Promise<unknown>,
   coverage: readonly CertifiedEvidenceCoverage[] = CERTIFIED_EVIDENCE_COVERAGE,
@@ -305,7 +305,9 @@ export async function applyPublicationCommand(
     )
       throw new Error("publication_review_stale");
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(signing.keyId)) throw new Error("publication_key_id");
-    const key = await importPublicationSigningKey(signing.privateKey);
+    const key = typeof signing.privateKey === "string"
+      ? await importPublicationSigningKey(signing.privateKey)
+      : signing.privateKey;
     const statements: PublicationStatement[] = [];
     const approval = await prepareArtifactApproval(
       db,

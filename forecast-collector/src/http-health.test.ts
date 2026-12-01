@@ -6,7 +6,7 @@ import schema10Sql from "../fixtures/schema-v10.sql?raw";
 import { readHealth } from "./db";
 import { handleHttpRequest } from "./http";
 import { readOperationsHealth } from "./ops";
-import schemaSql from "./test-schema";
+import applyForecastTestSchema from "./test-schema";
 import { seedNormalUsageGuard } from "./test-usage-guard";
 import type { CollectorEnv } from "./types";
 
@@ -23,7 +23,7 @@ const timestamp = "2026-10-01T00:00:00.000Z";
 
 beforeEach(async () => {
   await reset();
-  await executeTestSql(testEnv.FORECAST_DB, schemaSql, applyD1Migrations);
+  await applyForecastTestSchema(testEnv.FORECAST_DB);
   await seedNormalUsageGuard(testEnv.USAGE_GUARD_DB);
 });
 
@@ -100,12 +100,11 @@ async function expectReview(payload: unknown, sourceReview: PublicReview) {
 
 describe("staging public advisory health", () => {
   it("runs against the canonical staging schema27", async () => {
-    // The canonical staging fixture includes 0034's v5 publication tuple.
     expect(
       await testEnv.FORECAST_DB.prepare(
         "SELECT MAX(version) AS version FROM schema_migrations",
       ).first(),
-    ).toEqual({ version: 34 });
+    ).toEqual({ version: 35 });
     expect((await health()).status).toBe(200);
   });
 

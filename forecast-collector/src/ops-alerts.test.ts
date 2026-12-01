@@ -1,7 +1,6 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, it } from "vitest";
-import { executeTestSql } from "../../shared/testD1Sql";
 import {
   resolveBudgetIncidentsBeforeStatement,
   resolveOpsAlertsByPrefix,
@@ -9,11 +8,11 @@ import {
   upsertOpsAlert,
   upsertOpsAlertStatement,
 } from "./ops";
-import schemaSql from "./test-schema";
+import applyForecastTestSchema from "./test-schema";
 
 beforeEach(async () => {
   await reset();
-  await executeTestSql(env.FORECAST_DB, schemaSql, applyD1Migrations);
+  await applyForecastTestSchema(env.FORECAST_DB);
 });
 
 it("preserves open delivery state and resets it only when reopening with a monotonic identity", async () => {

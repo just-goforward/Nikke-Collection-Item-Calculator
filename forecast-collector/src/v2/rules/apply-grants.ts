@@ -1,21 +1,12 @@
-import { hash } from "./decisions";
+import { hash, type PendingDecision, readPendingDecision } from "./decisions";
 import { gameDay } from "./game-day";
 import { previousGrantOccurrences, unlinkPreviousGrant } from "./grant-correction";
 import { applySourceFencedBatch, rejectStaleSource } from "./source-fence";
 
-export async function applyGrantDecision(db: D1Database, now: string): Promise<boolean> {
-  const row = await db
-    .prepare(`SELECT q.decision_id,q.type,q.payload_json,r.result_json
-    FROM forecast_v2_decision_requests q JOIN forecast_v2_decision_results r ON r.decision_id=q.decision_id
-    WHERE q.status='resolved' AND q.type IN ('grant_date','grant_quantity')
-    AND NOT EXISTS(SELECT 1 FROM forecast_v2_admin_commands c WHERE c.decision_id=q.decision_id)
-    ORDER BY r.created_at,r.decision_id LIMIT 1`)
-    .first<{
-      decision_id: string;
-      type: string;
-      payload_json: string;
-      result_json: string;
-    }>();
+export async function applyGrantDecision(
+  db: D1Database, now: string, selected?: PendingDecision,
+): Promise<boolean> {
+  const row = selected ?? await readPendingDecision(db, now, "grant");
   if (!row) return false;
   const payload = JSON.parse(row.payload_json) as {
     feedIds: number[];

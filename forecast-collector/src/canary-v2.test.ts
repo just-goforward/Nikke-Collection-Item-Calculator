@@ -1,8 +1,7 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, it } from "vitest";
 import { FORECAST_CANARY_POLICY_ID } from "../../shared/forecastCanaryRuntime";
-import { executeTestSql } from "../../shared/testD1Sql";
 import { readCanaryReport, readCanaryWindow, startCanaryDeployment } from "./canary";
 import {
   CANARY_ID,
@@ -15,7 +14,7 @@ import {
   SHA,
   START,
 } from "./test-canary-v2-fixture";
-import schema from "./test-schema";
+import applyForecastTestSchema from "./test-schema";
 
 function startInput() {
   return {
@@ -33,7 +32,7 @@ function startInput() {
 
 beforeEach(async () => {
   await reset();
-  await executeTestSql(env.FORECAST_DB, schema, applyD1Migrations);
+  await applyForecastTestSchema(env.FORECAST_DB);
   await startCanaryDeployment(env.FORECAST_DB, startInput());
   await env.FORECAST_DB.prepare(`INSERT INTO forecast_v2_monitor_runs
     (run_id,stream_id,generation,kind,status,started_at,finished_at)

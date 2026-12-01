@@ -1,15 +1,14 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, it } from "vitest";
-import { executeTestSql } from "../../shared/testD1Sql";
 import { listManualReviews, listSourceQueue } from "./source-history";
-import schema from "./test-schema";
+import applyForecastTestSchema from "./test-schema";
 
 const reviewId = `mr-${"a".repeat(32)}`;
 
 beforeEach(async () => {
   await reset();
-  await executeTestSql(env.FORECAST_DB, schema, applyD1Migrations);
+  await applyForecastTestSchema(env.FORECAST_DB);
   await env.FORECAST_DB.prepare(`INSERT INTO source_queue
     (source,item_id,url,title,published_at,official,status,attempts,first_seen_at,updated_at)
     VALUES('naver-board-48','100','https://game.naver.com/lounge/nikke/board/detail/100',

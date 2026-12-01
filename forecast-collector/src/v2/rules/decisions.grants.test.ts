@@ -1,8 +1,7 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, it } from "vitest";
-import { executeTestSql } from "../../../../shared/testD1Sql";
-import schema from "../../test-schema";
+import applyForecastTestSchema from "../../test-schema";
 import { applyScheduleDecision } from "./apply-decisions";
 import { applyGrantDecision } from "./apply-grants";
 import { requestDecision } from "./decisions";
@@ -12,7 +11,7 @@ import { applyPendingDecisions } from "./pending-decisions";
 
 beforeEach(async () => {
   await reset();
-  await executeTestSql(env.FORECAST_DB, schema, applyD1Migrations);
+  await applyForecastTestSchema(env.FORECAST_DB);
 });
 
 it("moves the same feed's occurrence when an edited grant date is confirmed", async () => {

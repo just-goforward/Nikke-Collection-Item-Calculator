@@ -6,7 +6,7 @@ import {
   renderForecastV2Notification,
 } from "../../shared/forecastV2Notifications.ts";
 import { sha256Hex } from "./crypto.ts";
-import { raiseOpsAlert } from "./db.ts";
+import { deadLetterDelivery } from "./db.ts";
 import {
   DiscordMessageError,
   discordAmbiguous,
@@ -55,14 +55,11 @@ export async function drainV2Outbox(env: DispatcherEnv) {
         .bind(retryAt, row.outbox_id, row.attempts, MAX_TOTAL_ATTEMPTS, now, now)
         .run();
       if (cleanup.meta.changes !== 1) continue;
-      await alertReconciliationExhausted(env, row.outbox_id, now);
-      await db
-        .prepare(`UPDATE forecast_v2_notification_outbox
-        SET state='dead',error_code='v2_reconciliation_exhausted',lease_token=NULL,lease_until=NULL
-        WHERE outbox_id=? AND attempts=? AND attempts>=? AND next_attempt_at=?
-          AND (state='pending' OR (state='sending' AND lease_until<=?))`)
-        .bind(row.outbox_id, row.attempts, MAX_TOTAL_ATTEMPTS, retryAt, now)
-        .run();
+      await deadLetterDelivery(db, "forecast_v2_notification_outbox", env.ENVIRONMENT,
+        "v2_reconciliation_exhausted", now, retryAt,
+        `outbox_id=? AND attempts=? AND next_attempt_at=?
+          AND (state='pending' OR (state='sending' AND lease_until<=?))`,
+        [row.outbox_id, row.attempts, retryAt, now]);
       continue;
     }
     const lease = crypto.randomUUID();
@@ -148,24 +145,23 @@ async function recordDeliveryFailure(
   const retry = phase !== "render" && (discordRetryable(error) || discordAmbiguous(error));
   const reconcile = phase === "commit" || (phase === "delivery" && discordAmbiguous(error));
   const exhausted = row.attempts + 1 >= MAX_TOTAL_ATTEMPTS;
-  if (exhausted) await alertReconciliationExhausted(env, row.outbox_id, now);
+  const pending = !exhausted && (reconcile || (retry && row.attempts < 4));
+  const next = now + Math.max(60000, error instanceof DiscordMessageError ? (error.retryAfterMs ?? 0) : 0);
+  const code = exhausted ? "v2_reconciliation_exhausted" : deliveryErrorCode(error);
   if (phase === "render")
     console.error(JSON.stringify({ event: "v2_notification_invalid", outboxId: row.outbox_id }));
-  const recorded = await db
+  const predicate = "outbox_id=? AND state='sending' AND lease_token=?";
+  const recorded = pending ? (await db
     .prepare(
-      `UPDATE forecast_v2_notification_outbox SET state=?,next_attempt_at=?,error_code=?,lease_token=NULL,lease_until=NULL WHERE outbox_id=? AND lease_token=?`,
+      `UPDATE forecast_v2_notification_outbox SET state='pending',next_attempt_at=?,error_code=?,
+        lease_token=NULL,lease_until=NULL WHERE ${predicate}`,
     )
-    .bind(
-      !exhausted && (reconcile || (retry && row.attempts < 4)) ? "pending" : "dead",
-      now + Math.max(60000, error instanceof DiscordMessageError ? (error.retryAfterMs ?? 0) : 0),
-      exhausted ? "v2_reconciliation_exhausted" : deliveryErrorCode(error),
-      row.outbox_id,
-      lease,
-    )
-    .run();
+    .bind(next, code, row.outbox_id, lease)
+    .run()).meta.changes : await deadLetterDelivery(db, "forecast_v2_notification_outbox",
+      env.ENVIRONMENT, code, now, next, predicate, [row.outbox_id, lease]);
   // Losing the lease means another drain owns the row now; say so instead of
   // assuming this failure was persisted.
-  if (recorded.meta.changes !== 1)
+  if (recorded !== 1)
     console.warn(
       JSON.stringify({
         event: "v2_delivery_failure_not_recorded",
@@ -180,18 +176,6 @@ function deliveryErrorCode(error: unknown) {
   // (or the fixed v2 delivery fallback) reaches D1 instead of a driver message or a
   // runtime error name.
   return persistedErrorCode(error, "v2_delivery");
-}
-
-async function alertReconciliationExhausted(env: DispatcherEnv, outboxId: string, now: number) {
-  await raiseOpsAlert(env.FORECAST_DB, {
-    alertKey: `v2-reconciliation:${outboxId}`,
-    environment: env.ENVIRONMENT,
-    severity: "critical",
-    component: "forecast-dispatcher",
-    errorCode: "v2_reconciliation_exhausted",
-    context: { outboxId },
-    nowMs: now,
-  });
 }
 
 async function findDeliveredMessage(

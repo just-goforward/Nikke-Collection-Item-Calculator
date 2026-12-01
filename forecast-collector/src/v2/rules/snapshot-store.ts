@@ -21,7 +21,6 @@ export async function persistCalendar(
   const snapshotId = `calendar_${await hash(`${first.gameDay}:${last.gameDay}:${contentHash}`)}`;
   if (previous?.snapshotId === snapshotId) {
     await updateCoverage(db, first, snapshotId);
-    await retainCalendar(db, now);
     return { snapshotId, changed: false };
   }
   const writes: D1PreparedStatement[] = [
@@ -143,43 +142,38 @@ function dayNotes(day: ProjectedDay) {
   return [...(day.pending ?? []), ...(day.coverage ?? [])];
 }
 
-/**
- * At most ten expired snapshots per invocation, including no-change rebuilds.
- * A single atomic batch repeats the same victim set until the final DELETE.
- * Unsent means pending/sending/dead; sent receipts must be removed too because
- * their non-null calendar FK otherwise prevents deletion. Shared diffs pointing
- * back at a victim are removed, never calendar event/grant evidence.
- */
 async function retainCalendar(db: D1Database, now: string) {
+  const cutoff = new Date(Date.parse(now) - 30 * 86_400_000).toISOString();
+  // Only live deliveries protect snapshots, so removing receipts leaves the victim set unchanged.
   const victims = `WITH expired AS (
     SELECT s.snapshot_id FROM forecast_v2_calendar_snapshots s
-    WHERE julianday(s.created_at)<julianday(?,'-30 days')
+    WHERE s.created_at<?
     AND NOT EXISTS (SELECT 1 FROM forecast_v2_calendar_active a WHERE a.snapshot_id=s.snapshot_id)
     AND NOT EXISTS (SELECT 1 FROM forecast_v2_notification_outbox o
-      WHERE o.snapshot_id=s.snapshot_id AND o.state<>'sent')
+      WHERE o.snapshot_id=s.snapshot_id AND o.state IN ('pending','sending'))
     ORDER BY s.created_at,s.snapshot_id LIMIT 10
   )`;
   await db.batch([
     db
       .prepare(`${victims} DELETE FROM forecast_v2_calendar_event_links
       WHERE snapshot_id IN (SELECT snapshot_id FROM expired)`)
-      .bind(now),
+      .bind(cutoff),
     db
       .prepare(`${victims} DELETE FROM forecast_v2_calendar_days
       WHERE snapshot_id IN (SELECT snapshot_id FROM expired)`)
-      .bind(now),
+      .bind(cutoff),
     db
       .prepare(`${victims} DELETE FROM forecast_v2_calendar_diffs
       WHERE snapshot_id IN (SELECT snapshot_id FROM expired)
       OR previous_snapshot_id IN (SELECT snapshot_id FROM expired)`)
-      .bind(now),
+      .bind(cutoff),
     db
       .prepare(`${victims} DELETE FROM forecast_v2_notification_outbox
-      WHERE state='sent' AND snapshot_id IN (SELECT snapshot_id FROM expired)`)
-      .bind(now),
+      WHERE state IN ('sent','dead') AND snapshot_id IN (SELECT snapshot_id FROM expired)`)
+      .bind(cutoff),
     db
       .prepare(`${victims} DELETE FROM forecast_v2_calendar_snapshots
       WHERE snapshot_id IN (SELECT snapshot_id FROM expired)`)
-      .bind(now),
+      .bind(cutoff),
   ]);
 }

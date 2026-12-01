@@ -31,7 +31,7 @@ export const v2Migrations = Object.entries(migrations)
   .sort()
   .filter(([path]) => {
     const version = Number(/\/(\d+)_/.exec(path)?.[1]);
-    return version >= 2 && version <= 33;
+    return (version >= 2 && version <= 33) || version === 35;
   })
   .map(([, sql]) => sql);
 

@@ -22,6 +22,9 @@ async function fixture(attempts = 0, commitFailure = false, calendarChanged = fa
   };
   let done = false;
   const db = {
+    async batch(statements: { run(): Promise<unknown> }[]) {
+      return Promise.all(statements.map((statement) => statement.run()));
+    },
     prepare(sql: string) {
       return {
         bind() {

@@ -25,7 +25,11 @@ import deployedWorker, { createInteractionWorker } from "./worker.ts";
 
 const worker = createInteractionWorker(TEST_PUBLICATION_COVERAGE);
 
-type SharedRouterTestEnv = InteractionRouterEnv & { PRODUCTION_FORECAST_DB: D1Database };
+type SharedRouterTestEnv = InteractionRouterEnv & {
+  STAGING_FORECAST_DB: D1Database;
+  PRODUCTION_FORECAST_DB: D1Database;
+  DISCORD_ALERT_CHANNEL_ID: string;
+};
 let testEnv: SharedRouterTestEnv;
 let discordKey: CryptoKeyPair;
 let webhook: ReturnType<typeof vi.fn>;
@@ -275,7 +279,7 @@ describe("new publication Router", () => {
 });
 
 describe("isolated staging Router", () => {
-  let stagingEnv: InteractionRouterEnv;
+  let stagingEnv: SharedRouterTestEnv;
   beforeEach(() => {
     stagingEnv = { ...testEnv, FORECAST_ENVIRONMENT: "staging" };
     Object.defineProperty(stagingEnv, "PRODUCTION_FORECAST_DB", {

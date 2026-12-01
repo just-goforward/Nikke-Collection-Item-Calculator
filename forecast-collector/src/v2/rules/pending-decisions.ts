@@ -1,40 +1,93 @@
+import { errorCode } from "../../../../shared/errorCodes";
+import { type OpsEnvironment, upsertOpsAlertStatement } from "../../ops";
 import { applyScheduleDecision } from "./apply-decisions";
 import { applyGrantDecision } from "./apply-grants";
-import { type DecisionInput, decisionIdentity, hash, requestDecision } from "./decisions";
+import {
+  type DecisionInput, decisionIdentity, hash, type PendingDecision, readPendingDecision, requestDecision,
+} from "./decisions";
 
 const terminalErrors = new Set([
   "decision_schedule_missing",
   "grant_correction_target_ambiguous",
+  "grant_decision_date_missing",
   "grant_decision_observation_missing",
   "grant_decision_option_invalid",
   "schedule_decision_option_invalid",
   "schedule_decision_option_unsupported",
 ]);
 
-/** One result per invocation; unexpected infrastructure failures remain retryable. */
-export async function applyPendingDecisions(db: D1Database, clock: number) {
+export async function applyPendingDecisions(
+  db: D1Database, clock: number, environment: OpsEnvironment = "staging",
+) {
   const now = new Date(clock).toISOString();
-  const row = await db
-    .prepare(`SELECT q.decision_id,q.type,q.event_id,q.payload_json,r.result_json
-    FROM forecast_v2_decision_requests q JOIN forecast_v2_decision_results r USING(decision_id)
-    WHERE q.status='resolved' AND NOT EXISTS(
-      SELECT 1 FROM forecast_v2_admin_commands c WHERE c.decision_id=q.decision_id)
-    ORDER BY r.created_at,r.decision_id LIMIT 1`)
-    .first<{
-      decision_id: string;
-      type: DecisionInput["type"];
-      event_id: string | null;
-      payload_json: string;
-      result_json: string;
-    }>();
+  const row = await readPendingDecision(db, now);
   if (!row) return { applied: false };
   try {
-    const applied = row.type.startsWith("grant_")
-      ? await applyGrantDecision(db, now)
-      : await applyScheduleDecision(db, now);
-    return { applied };
+    try {
+      const applied = row.type.startsWith("grant_")
+        ? await applyGrantDecision(db, now, row)
+        : await applyScheduleDecision(db, now, row);
+      return { applied };
+    } catch (error) {
+      if (!(error instanceof Error) || !terminalErrors.has(error.message)) throw error;
+      await retireFailedOption(db, row, error.message, now);
+      return { applied: false, failure: error.message };
+    }
   } catch (error) {
-    if (!(error instanceof Error) || !terminalErrors.has(error.message)) throw error;
+    try {
+      await recordApplicationFailure(db, row, error, clock, environment);
+    } catch (recordError) {
+      console.error("forecast_v2_decision_failure_record_error", recordError);
+    }
+    throw error;
+  }
+}
+
+async function recordApplicationFailure(
+  db: D1Database, row: PendingDecision, error: unknown, clock: number, environment: OpsEnvironment,
+) {
+  const attempts = row.attempts + 1;
+  const dead = attempts === 3;
+  const nextAttempt = dead ? null : new Date(clock + (attempts === 1 ? 15 : 60) * 60_000).toISOString();
+  const code = errorCode(error);
+  const record = db.prepare(`INSERT INTO forecast_v2_decision_application_failures
+    (decision_id,attempts,next_attempt_at,error_code)
+    SELECT q.decision_id,?,?,? FROM forecast_v2_decision_requests q
+    WHERE q.decision_id=? AND q.status='resolved'
+      AND NOT EXISTS(SELECT 1 FROM forecast_v2_admin_commands c WHERE c.decision_id=q.decision_id)
+    ON CONFLICT(decision_id) DO UPDATE SET attempts=excluded.attempts,
+      next_attempt_at=excluded.next_attempt_at,error_code=excluded.error_code
+    WHERE forecast_v2_decision_application_failures.attempts=?`)
+    .bind(attempts, nextAttempt, code, row.decision_id, row.attempts);
+  if (!dead) {
+    await record.run();
+    return;
+  }
+  const exhausted = `status='resolved' AND decision_id IN (
+    SELECT decision_id FROM forecast_v2_decision_application_failures WHERE decision_id=? AND attempts=3)
+    AND NOT EXISTS(SELECT 1 FROM forecast_v2_admin_commands c
+      WHERE c.decision_id=forecast_v2_decision_requests.decision_id)`;
+  await db.batch([
+    record,
+    upsertOpsAlertStatement(db, {
+      alertKey: `forecast-v2-decision:${row.decision_id}`,
+      environment,
+      severity: "critical",
+      component: "forecast_v2_rules",
+      errorCode: "decision_application_exhausted",
+      context: { decisionId: row.decision_id, code },
+      nowMs: clock,
+      guard: {
+        sql: `EXISTS(SELECT 1 FROM forecast_v2_decision_requests WHERE ${exhausted})`,
+        bindings: [row.decision_id],
+      },
+    }),
+    db.prepare(`UPDATE forecast_v2_decision_requests SET status='stale' WHERE ${exhausted}`)
+      .bind(row.decision_id),
+  ]);
+}
+
+async function retireFailedOption(db: D1Database, row: PendingDecision, failure: string, now: string) {
     const payload = JSON.parse(row.payload_json) as {
       env: DecisionInput["environment"];
       sourceHash: string;
@@ -59,7 +112,7 @@ export async function applyPendingDecisions(db: D1Database, clock: number) {
           sourceHash: payload.sourceHash,
           feedIds: payload.feedIds,
           ...(payload.sourceVersion ? { sourceVersion: payload.sourceVersion } : {}),
-          title: `${payload.title} (${error.message})`,
+          title: `${payload.title} (${failure})`,
           url: payload.url,
           options,
           ...(payload.extracted && options.length ? { extracted: payload.extracted } : {}),
@@ -80,7 +133,7 @@ export async function applyPendingDecisions(db: D1Database, clock: number) {
                 JSON.stringify({
                   decisionId: row.decision_id,
                   type: row.type,
-                  failure: error.message,
+                  failure,
                   feedIds: payload.feedIds,
                   sourceVersion: payload.sourceVersion,
                 }),
@@ -105,6 +158,4 @@ export async function applyPendingDecisions(db: D1Database, clock: number) {
         .prepare("UPDATE forecast_v2_decision_requests SET status='stale' WHERE decision_id=?")
         .bind(row.decision_id),
     ]);
-    return { applied: false, failure: error.message };
-  }
 }

@@ -1,7 +1,6 @@
-import { applyD1Migrations, createExecutionContext, reset } from "cloudflare:test";
+import { createExecutionContext, reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { executeTestSql } from "../../shared/testD1Sql";
 import { buildForecastCandidate, resolveSoloSchedule } from "./candidate";
 import { sha256Hex } from "./crypto";
 import {
@@ -19,7 +18,7 @@ import {
   completeInvocation as finishInvocation,
   seedInvocation as startInvocation,
 } from "./test-invocation-history";
-import schemaSql from "./test-schema";
+import applyForecastTestSchema from "./test-schema";
 import { seedNormalUsageGuard } from "./test-usage-guard";
 import type { CollectorEnv, NormalizedSourceItem, ScheduleEvent } from "./types";
 import worker from "./worker";
@@ -52,7 +51,7 @@ beforeEach(async () => {
   deniedFetch.mockClear();
   vi.stubGlobal("fetch", deniedFetch);
   await reset();
-  await executeTestSql(testEnv.FORECAST_DB, schemaSql, applyD1Migrations);
+  await applyForecastTestSchema(testEnv.FORECAST_DB);
   await seedNormalUsageGuard(testEnv.USAGE_GUARD_DB);
 });
 

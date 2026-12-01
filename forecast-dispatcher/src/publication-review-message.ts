@@ -1,3 +1,4 @@
+import { publicationButton, publicationReviewMarkers } from "../../shared/forecast-publication/messageFormat.ts";
 import type {
   ActiveRow,
   PublicationAction,
@@ -23,16 +24,6 @@ const LAW_KO: Readonly<Record<string, { label: string; unit: string }>> = {
   "box-ii-v1": { label: "상자 II", unit: "개" },
   "dispatch-board-v1": { label: "파견 보상", unit: "회" },
   "deterministic:10,10,0": { label: "고정 구성(10·10·0)", unit: "개" },
-};
-
-/**
- * Operator-facing Korean labels. Nothing parses a button label: interactions route on the
- * `forecast_publish:<env>:<review_id>` custom_id and read severity from `forecast_runtime_reviews`.
- */
-const ACTION_LABEL: Record<PublicationAction, string> = {
-  approve: "승인",
-  rollback: "롤백",
-  off: "끄기",
 };
 
 /** Body-text action names: plain words, never the button's parenthesized style. */
@@ -118,11 +109,6 @@ type ReviewMessageInput = {
   now: number;
 };
 
-/** Korean button label; the custom_id (the only parsed field) is unchanged. */
-export function publicationButtonLabel(action: PublicationAction, environment: string) {
-  return `${ACTION_LABEL[action]} (${environment})`;
-}
-
 export function translateCandidateWarning(warning: string) {
   return WARNING_KO[warning] ?? oneLine(warning, 300);
 }
@@ -172,14 +158,7 @@ export function publicationReviewPayload(input: ReviewMessageInput) {
     components: [
       {
         type: 1,
-        components: [
-          {
-            type: 2,
-            style: input.review.action === "approve" ? 3 : 4,
-            label: publicationButtonLabel(input.review.action, input.review.environment),
-            custom_id: `forecast_publish:${input.review.environment}:${input.review.review_id}`,
-          },
-        ],
+        components: [publicationButton(input.review)],
       },
     ],
   };
@@ -192,8 +171,8 @@ export function publicationReviewContent(input: ReviewMessageInput) {
     `**요약**\n${WHAT[review.action].replace("{env}", review.environment)}`,
     changesBlock(input),
     activeBlock(input.active, input.activeCandidate),
-    `🕔 그대로 두면: ${kstLabel(new Date(review.expires_at).toISOString())} KST에 만료되고, 만료되면 아무것도 바뀌지 않습니다.`,
-    `**다음 행동**\n${TODO[review.action]}`,
+    `${publicationReviewMarkers.expiry} ${kstLabel(new Date(review.expires_at).toISOString())} KST에 만료되고, 만료되면 아무것도 바뀌지 않습니다.`,
+    `${publicationReviewMarkers.next}\n${TODO[review.action]}`,
   ];
   const optional = [
     siblingBlock(review, input.competition, input.now),
@@ -211,12 +190,12 @@ export function publicationReviewContent(input: ReviewMessageInput) {
 function changesBlock({ review, active, candidate, activeCandidate, now }: ReviewMessageInput) {
   const coverageDay = candidate?.certifiedSnapshot?.coverage.currentDay;
   if (review.action !== "approve") {
-    const lines = [`📌 반영하면 바뀌는 것: ${CHANGES[review.action]}`];
+    const lines = [`${publicationReviewMarkers.changes}: ${CHANGES[review.action]}`];
     if (coverageDay) lines.push(coverageNote(coverageDay, now));
     return lines.join("\n");
   }
-  if (!candidate) return "📌 반영하면 바뀌는 것: 확인할 후보 내용이 없습니다.";
-  const heading = `📌 반영하면 바뀌는 것${coverageDay ? ` (기준 게임일 ${coverageDay}${coverageLabel(coverageDay, now)})` : ""}:`;
+  if (!candidate) return `${publicationReviewMarkers.changes}: 확인할 후보 내용이 없습니다.`;
+  const heading = `${publicationReviewMarkers.changes}${coverageDay ? ` (기준 게임일 ${coverageDay}${coverageLabel(coverageDay, now)})` : ""}:`;
   if (!active.candidate_id)
     return [
       heading,
@@ -657,9 +636,9 @@ function siblingBlock(review: ReviewRow, competition: ReviewCompetition, now: nu
 }
 
 function activeBlock(active: ActiveRow, activeCandidate: ReviewCandidateView | null) {
-  if (!active.candidate_id) return "📊 지금 반영된 것: 없음(끄기 상태)";
+  if (!active.candidate_id) return `${publicationReviewMarkers.active} 없음(끄기 상태)`;
   const coverage = activeCandidate?.certifiedSnapshot?.coverage.currentDay;
-  return `📊 지금 반영된 것: 후보 ${active.candidate_id}${coverage ? ` (기준 게임일 ${coverage})` : ""}`;
+  return `${publicationReviewMarkers.active} 후보 ${active.candidate_id}${coverage ? ` (기준 게임일 ${coverage})` : ""}`;
 }
 
 function sourceBlock(candidate: ReviewCandidateView | null) {
@@ -668,7 +647,7 @@ function sourceBlock(candidate: ReviewCandidateView | null) {
     .slice(0, MAX_SOURCES)
     .map(
       (source) =>
-        `🔗 근거 공지: ${oneLine(source.source, 40)}/${oneLine(source.itemId, 80)} · ${publicNoticeUrl(source.url)}`,
+        `${publicationReviewMarkers.source} ${oneLine(source.source, 40)}/${oneLine(source.itemId, 80)} · ${publicNoticeUrl(source.url)}`,
     );
   return lines.length ? lines.join("\n") : null;
 }

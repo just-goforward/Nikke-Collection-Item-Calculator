@@ -25,8 +25,8 @@ import { persistCalendar } from "./snapshot-store";
 export function configureRules(configuration: Parameters<typeof setRulesConfiguration>[0]) {
   return setRulesConfiguration(configuration);
 }
-export function applyPendingDecisions(db: D1Database, now: number) {
-  return applyDecisionStep(db, now);
+export function applyPendingDecisions(...args: Parameters<typeof applyDecisionStep>) {
+  return applyDecisionStep(...args);
 }
 export const processPostVersion: RulesPort["processPostVersion"] = (db, input, now) =>
   processStoredVersion(db, input, now);

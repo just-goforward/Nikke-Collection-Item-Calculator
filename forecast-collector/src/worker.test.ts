@@ -1,10 +1,9 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isAppErrorCode } from "../../shared/errorCodes.ts";
-import { executeTestSql } from "../../shared/testD1Sql";
 import { upsertOpsAlert } from "./ops";
-import schemaSql from "./test-schema";
+import applyForecastTestSchema from "./test-schema";
 import { seedNormalUsageGuard } from "./test-usage-guard";
 import type { CollectorEnv } from "./types";
 import worker from "./worker";
@@ -13,7 +12,7 @@ const testEnv = env as unknown as CollectorEnv;
 
 beforeEach(async () => {
   await reset();
-  await executeTestSql(testEnv.FORECAST_DB, schemaSql, applyD1Migrations);
+  await applyForecastTestSchema(testEnv.FORECAST_DB);
   await seedNormalUsageGuard(testEnv.USAGE_GUARD_DB);
 });
 
@@ -32,6 +31,31 @@ describe("forecast collector runtime switch", () => {
       "SELECT COUNT(*) AS count FROM collector_invocations",
     ).first<{ count: number }>();
     expect(count?.count).toBe(0);
+  });
+  it("records an ops alert when a scheduled decision task rejects", async () => {
+    const db = testEnv.FORECAST_DB;
+    const prepare = db.prepare.bind(db);
+    const fault = vi.spyOn(db, "prepare").mockImplementation((sql) => {
+      if (sql.includes("FROM forecast_v2_decision_results r")) throw new Error("storage failure");
+      return prepare(sql);
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    let task: Promise<unknown> | undefined;
+    try {
+      await worker.scheduled(
+        { scheduledTime: Date.parse("2026-10-18T03:54:00.000Z") } as ScheduledController,
+        { ...testEnv, COLLECT_ENABLED: "true", FORECAST_V2_MODE: "on" },
+        { waitUntil(promise: Promise<unknown>) { task = promise; } } as ExecutionContext,
+      );
+      expect(task).toBeDefined();
+      await task;
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("forecast_v2_scheduled_failed"));
+      expect(await db.prepare("SELECT state,error_code FROM forecast_ops_alerts").first())
+        .toEqual({ state: "open", error_code: "forecast_v2_scheduled_failed" });
+    } finally {
+      fault.mockRestore();
+      log.mockRestore();
+    }
   });
 });
 

@@ -1,16 +1,15 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
 import { readActiveCalendar } from "../../../../forecast-admin/src/calendar";
-import { executeTestSql } from "../../../../shared/testD1Sql";
-import schema from "../../test-schema";
+import applyForecastTestSchema from "../../test-schema";
 import { requestDecision } from "./decisions";
 import { rebuildCalendar } from "./index";
 
 it("reuses predicted-round identities and revises an overdue prediction", async () => {
   await reset();
   const db = env.FORECAST_DB;
-  await executeTestSql(db, schema, applyD1Migrations);
+  await applyForecastTestSchema(db);
   await db.batch([
     db.prepare(`INSERT INTO forecast_v2_calendar_revisions
       (event_id,revision,kind,status,starts_at,ends_at,start_game_day,end_game_day,

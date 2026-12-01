@@ -10,6 +10,7 @@ export default defineConfig({
         compatibilityDate: "2026-08-22",
         compatibilityFlags: ["nodejs_compat"],
         bindings: {
+          FORECAST_ENVIRONMENT: "production",
           DISCORD_PUBLIC_KEY: "unset",
           DISCORD_APPLICATION_ID: "123456789",
           DISCORD_GUILD_ID: "222222222",

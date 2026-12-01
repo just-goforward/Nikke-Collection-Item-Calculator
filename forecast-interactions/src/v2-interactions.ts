@@ -1,7 +1,8 @@
 import { errorCode } from "../../shared/errorCodes.ts";
+import { kstTimestamp } from "../../shared/forecast-publication/messageFormat.ts";
 import { publicNoticeUrl } from "../../shared/forecastV2Messages.ts";
 import { publicationBytesHash as sha256Hex } from "../../shared/forecastPublicationBytes.ts";
-import { assertUsageAllowed } from "../../shared/usageGuard.ts";
+import { assertUsageAllowed, UsageGuardError } from "../../shared/usageGuard.ts";
 import type { InteractionRouterEnv } from "./types.ts";
 
 type DecisionPayload = {
@@ -300,14 +301,11 @@ function outcomeResponse(
         : result.action === "bok"
           ? "추출 일정 확정"
           : "관련 없음";
-  const decidedAtKst = new Date(Date.parse(result.decidedAt) + 9 * 60 * 60 * 1000)
-    .toISOString()
-    .replace("T", " ")
-    .slice(0, 19);
+  const decidedAtKst = kstTimestamp(Date.parse(result.decidedAt));
   const title = payload.title.slice(0, 300).replace(/([\\`*_~|<>[\]])/g, "\\$1").replace(/[\r\n]/g, " ");
   const url = publicNoticeUrl(payload.url);
   const source = url.length <= 500 ? `\n${url}` : "";
-  const content = `${outcome}\n관리자 결정이 기록되었습니다. 다음 처리에서 반영됩니다.\n결정 기록: ${decidedAtKst} KST\n요청: ${title}${source}`;
+  const content = `${outcome}\n관리자 결정이 기록되었습니다. 다음 처리에서 반영됩니다.\n결정 기록: ${decidedAtKst}\n요청: ${title}${source}`;
   if (!modal) return reply(7, { content, embeds: [], components: [] });
   context.waitUntil(
     fetch(
@@ -347,6 +345,7 @@ export async function handleV2Interaction(
     authorizeIdentity(interaction, env);
     authorizeType(interaction, action.modal);
     const db = env.STAGING_FORECAST_DB;
+    if (!db) return denied();
     const { request, payload } = await readDecision(db, action);
     // Read-only repair of a resolved decision is not another decision. Keep the
     // original actor, source/version, revision and sent-message binding fences.
@@ -371,6 +370,11 @@ export async function handleV2Interaction(
     if (!result) return editModal(action, payload);
     return outcomeResponse(result, payload, action.modal, interaction, env, context);
   } catch (error) {
+    if (error instanceof UsageGuardError)
+      return reply(4, {
+        content: "Usage Guard가 결정을 일시 중지했습니다. 변경사항은 없으며, 제한 해제 후 다시 시도해 주세요.",
+        flags: 64,
+      });
     if (error instanceof Error && error.message === "source_changed")
       return reply(4, {
         content: "공지가 수정되어 이 결정은 더 이상 유효하지 않습니다",

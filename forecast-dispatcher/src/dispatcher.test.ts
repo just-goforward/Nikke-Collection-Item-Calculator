@@ -473,6 +473,24 @@ describe("D1 publication Discord dispatcher", () => {
         "SELECT state,error_code FROM forecast_runtime_outbox",
       ).first(),
     ).toEqual({ state: "dead", error_code: "publication_delivery_exhausted" });
+    expect(await testEnv.FORECAST_DB.prepare("SELECT state,error_code FROM forecast_ops_alerts").first())
+      .toEqual({ state: "open", error_code: "publication_delivery_exhausted" });
+  });
+  it("delivers a review after transient preparation failure on its first claim", async () => {
+    const db = testEnv.FORECAST_DB;
+    await seedCandidate(db);
+    const prepare = db.prepare.bind(db);
+    const outage = vi.spyOn(db, "prepare").mockImplementation((sql) => {
+      if (sql.includes("SELECT r.* FROM forecast_runtime_reviews")) {
+        outage.mockRestore();
+        throw new Error("temporary storage failure");
+      }
+      return prepare(sql);
+    });
+    expect((await runDispatcher(testEnv)).sent).toBe(0);
+    vi.setSystemTime(TEST_NOW + 5 * 60_000);
+    expect((await runDispatcher(testEnv)).sent).toBe(1);
+    expect(outbound).toHaveBeenCalledTimes(1);
   });
   it("disables only publication when its mode is off and rejects cross-environment DB reuse", async () => {
     expect(await runDispatcher({ ...testEnv, PUBLICATION_MODE: "off" })).toEqual({

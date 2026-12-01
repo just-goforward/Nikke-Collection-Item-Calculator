@@ -1,8 +1,7 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, it } from "vitest";
-import { executeTestSql } from "../../../../shared/testD1Sql";
-import schema from "../../test-schema";
+import applyForecastTestSchema from "../../test-schema";
 import { applyScheduleDecision } from "./apply-decisions";
 import { requestDecision } from "./decisions";
 import { postDependencies } from "./post-dependencies";
@@ -10,7 +9,7 @@ import { maintenanceConflictOptions } from "./schedule-options";
 
 beforeEach(async () => {
   await reset();
-  await executeTestSql(env.FORECAST_DB, schema, applyD1Migrations);
+  await applyForecastTestSchema(env.FORECAST_DB);
 });
 const now = "2026-06-25T08:00:00.000Z";
 async function event(id: string, kind: string, start: string, end: string) {

@@ -1,8 +1,7 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { executeTestSql } from "../../../../shared/testD1Sql";
-import schemaSql from "../../test-schema";
+import applyForecastTestSchema from "../../test-schema";
 import type { Metadata } from "./client";
 import { IngestFailure } from "./client";
 import { MonitorStore } from "./store";
@@ -38,9 +37,40 @@ async function insertRun(runId: string, stream = "A") {
 
 beforeEach(async () => {
   await reset();
-  await executeTestSql(db, schemaSql, applyD1Migrations);
+  await applyForecastTestSchema(db);
 });
 afterEach(() => vi.restoreAllMocks());
+
+it("prunes old completed monitor history in batches without dropping unfinished work", async () => {
+  const old = at(-31 * 86_400_000);
+  const runs = Array.from({ length: 52 }, (_, index) => `old-${index}`);
+  for (const [generation, id] of [...runs, "latest", "running"].entries()) {
+    const started = id === "latest" ? at(0) : old;
+    const running = id === "running";
+    await db.batch([
+      db.prepare(`INSERT INTO forecast_v2_monitor_runs
+        (run_id,stream_id,generation,kind,status,started_at,finished_at) VALUES(?,'A',?,'new',?,?,?)`)
+        .bind(id, generation, running ? "running" : "completed", started, running ? null : started),
+      db.prepare(`INSERT INTO forecast_v2_fetch_attempts
+        (attempt_id,run_id,kind,game_day,attempted_at,outcome) VALUES(?,?,'metadata','2026-09-17',?,'success')`)
+        .bind(id, id, started),
+    ]);
+  }
+  await db.prepare("INSERT INTO forecast_v2_search_hits VALUES('old-0','1',?,?,'{}')")
+    .bind(old, old).run();
+  const history = async () =>
+    (await db.prepare("SELECT run_id FROM forecast_v2_monitor_runs ORDER BY run_id").all()).results
+      .map((record) => record["run_id"]);
+  const store = new MonitorStore(db);
+  await store.pruneHistory(now);
+  expect(await history()).toHaveLength(4);
+  await store.pruneHistory(now);
+  expect(await history()).toEqual(["latest", "old-0", "running"]);
+  expect(await db.prepare("SELECT attempt_id FROM forecast_v2_fetch_attempts ORDER BY attempt_id")
+    .all().then(({ results }) => results.map((record) => record["attempt_id"])))
+    .toEqual(["latest", "old-0", "running"]);
+  expect((await db.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
+});
 
 describe("T03 leases", () => {
   it("grants one of two concurrent acquisitions", async () => {

@@ -17,9 +17,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-let testEnv: InteractionRouterEnv;
+type StagingEnv = InteractionRouterEnv & { STAGING_FORECAST_DB: D1Database };
+let testEnv: StagingEnv;
 let db: D1Database;
-function assertRouterBindings(value: object): asserts value is InteractionRouterEnv {
+function assertRouterBindings(value: object): asserts value is StagingEnv {
   for (const key of ["STAGING_FORECAST_DB", "USAGE_GUARD_DB"]) {
     const binding = Reflect.get(value, key);
     if (!binding || typeof binding.prepare !== "function" || typeof binding.batch !== "function")
@@ -154,7 +155,7 @@ it("reports the latest v2 decision click in staging health", async () => {
     return ((await response.json()) as { databases: { staging: Record<string, unknown> } })
       .databases.staging;
   };
-  expect(await health()).toMatchObject({ schemaVersion: 33, latestV2Interaction: null });
+  expect(await health()).toMatchObject({ schemaVersion: 35, latestV2Interaction: null });
   await seed();
   await click("fv2:s:bno:d:0");
   const consumed = await db
@@ -269,6 +270,15 @@ it.each(["false", "missing"])("rejects bok with %s completeness", async (complet
   expect(await db.prepare("SELECT COUNT(*) n FROM forecast_v2_decision_results").first()).toEqual({
     n: 0,
   });
+});
+it("explains a Usage Guard stop without consuming the decision", async () => {
+  await seed();
+  await testEnv.USAGE_GUARD_DB.prepare("UPDATE usage_guard_state SET action='hard_stop'").run();
+  expect(await click("fv2:s:bok:d:0")).toMatchObject({
+    type: 4,
+    data: { content: expect.stringContaining("Usage Guard"), flags: 64 },
+  });
+  expect(await db.prepare("SELECT status FROM forecast_v2_decision_requests").first("status")).toBe("pending");
 });
 it.each(["expired", "resolved", "stale"])("rejects %s requests without writes", async (status) => {
   await seed();

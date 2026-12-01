@@ -1,11 +1,13 @@
+import { errorCode } from "../../shared/errorCodes.ts";
 import { assertUsageAllowed, UsageGuardError } from "../../shared/usageGuard.ts";
 import { handleHttpRequest } from "./http";
 import { automationOperation, opsEnvironment, requireGuardDb } from "./http-shared";
+import { upsertOpsAlert } from "./ops";
 import type { CollectorEnv } from "./types";
 import { runV2CandidateUnit } from "./v2/candidate";
 import { runV2Invocation } from "./v2/ingest/run";
 import { v2Mode } from "./v2/ingest/schedule";
-import { configureRules, rulesPort } from "./v2/rules";
+import { applyPendingDecisions, configureRules, rulesPort } from "./v2/rules";
 
 export default {
   async scheduled(event, env, context) {
@@ -56,7 +58,25 @@ export default {
       throw error;
     }
     marker("admitted");
-    context.waitUntil(runV2Scheduled(env, event.scheduledTime));
+    context.waitUntil(runV2Scheduled(env, event.scheduledTime).catch(async (error: unknown) => {
+      const environment = opsEnvironment(env);
+      const code = errorCode(error);
+      console.error(JSON.stringify({ event: "forecast_v2_scheduled_failed", environment, code }));
+      try {
+        await upsertOpsAlert(env.FORECAST_DB, {
+          alertKey: `forecast-v2-scheduled:${environment}`,
+          environment,
+          severity: "warning",
+          component: "collector",
+          errorCode: "forecast_v2_scheduled_failed",
+          context: { code, mode },
+        });
+      } catch (alertError) {
+        console.error(JSON.stringify({
+          event: "forecast_v2_scheduled_alert_failed", environment, code: errorCode(alertError),
+        }));
+      }
+    }));
   },
 
   fetch(request, env, context) {
@@ -66,9 +86,13 @@ export default {
 
 function runV2Scheduled(env: CollectorEnv, scheduledTime: number) {
   if (v2Mode(env) === "on") {
-    configureRules({ environment: opsEnvironment(env) });
+    const environment = opsEnvironment(env);
+    configureRules({ environment });
     return runV2Invocation(env, scheduledTime, {
-      rules: rulesPort,
+      rules: {
+        ...rulesPort,
+        applyPendingDecisions: (db, now) => applyPendingDecisions(db, now, environment),
+      },
       candidate: runV2CandidateUnit,
     });
   }

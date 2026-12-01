@@ -1,14 +1,39 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
+import { reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, it } from "vitest";
-import { executeTestSql } from "../../../../shared/testD1Sql";
-import schema from "../../test-schema";
+import applyForecastTestSchema from "../../test-schema";
 import { requestDecision } from "./decisions";
 import { applyPendingDecisions } from "./pending-decisions";
 
 beforeEach(async () => {
   await reset();
-  await executeTestSql(env.FORECAST_DB, schema, applyD1Migrations);
+  await applyForecastTestSchema(env.FORECAST_DB);
+});
+
+it("backs off a malformed decision, processes the next, then dead-letters the poison row", async () => {
+  const db = env.FORECAST_DB;
+  const now = Date.parse("2026-06-25T08:00:00.000Z");
+  const at = new Date(now).toISOString();
+  const hash = "a".repeat(64);
+  for (const [id, payload] of [["a", "null"], ["b", JSON.stringify({ feedIds: [2], sourceHash: hash })]]) {
+    await db.batch([
+      db.prepare(`INSERT INTO forecast_v2_decision_requests
+        (decision_id,type,payload_json,payload_hash,expected_calendar_revision,expires_at,status,created_at)
+        VALUES(?,'solo_review',?,?,0,?,'resolved',?)`).bind(id, payload, hash, at, at),
+      db.prepare("INSERT INTO forecast_v2_consumed_interactions VALUES(?,?,?)").bind(id, id, at),
+      db.prepare(`INSERT INTO forecast_v2_decision_results VALUES(?,?,'{"action":"bno"}',?)`)
+        .bind(id, id, at),
+    ]);
+  }
+  await expect(applyPendingDecisions(db, now)).rejects.toThrow(TypeError);
+  expect(await applyPendingDecisions(db, now + 60_000)).toEqual({ applied: false });
+  expect(await db.prepare("SELECT decision_id FROM forecast_v2_admin_commands").first("decision_id")).toBe("b");
+  await expect(applyPendingDecisions(db, now + 15 * 60_000)).rejects.toThrow(TypeError);
+  await expect(applyPendingDecisions(db, now + 75 * 60_000)).rejects.toThrow(TypeError);
+  expect(await applyPendingDecisions(db, now + 120 * 60_000)).toEqual({ applied: false });
+  expect(await db.prepare("SELECT status FROM forecast_v2_decision_requests WHERE decision_id='a'")
+    .first("status")).toBe("stale");
+  expect(await db.prepare("SELECT state FROM forecast_ops_alerts").first("state")).toBe("open");
 });
 
 it.each([

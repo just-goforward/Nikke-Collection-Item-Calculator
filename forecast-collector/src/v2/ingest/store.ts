@@ -15,6 +15,12 @@ import { budgetGameDay, type Stream } from "./schedule";
 import { nextBoundary, type Scan } from "./traversal";
 
 export type Lease = { stream: Stream; owner: string; expiresAt: string };
+// Terminal dispositions apply only to the observed version, not future edits.
+export const pendingBody = `NOT EXISTS(SELECT 1 FROM forecast_v2_post_versions v
+  WHERE v.feed_id=h.feed_id AND v.updated_date=h.updated_date)
+  AND NOT EXISTS(SELECT 1 FROM forecast_v2_search_hits terminal
+    WHERE terminal.feed_id=h.feed_id AND terminal.updated_date=h.updated_date
+      AND json_extract(terminal.metadata_json,'$.bodyDisposition') IS NOT NULL)`;
 type BudgetRow = {
   metadata_used: number;
   metadata_limit: number;
@@ -30,6 +36,38 @@ export class MonitorStore {
 
   private leaseTime(now: number) {
     return this.clock?.() ?? new Date(now).toISOString();
+  }
+
+  async pruneHistory(now: number) {
+    const cutoff = new Date(now - 30 * 86_400_000).toISOString();
+    // Keep each stream's latest generation for canary evidence and generation allocation.
+    const retired = `r.status<>'running' AND r.finished_at<?
+      AND EXISTS(SELECT 1 FROM forecast_v2_monitor_runs newer
+        WHERE newer.stream_id=r.stream_id AND newer.generation>r.generation)`;
+    const noAttempts = `NOT EXISTS(SELECT 1 FROM forecast_v2_fetch_attempts a WHERE a.run_id=r.run_id)`;
+    await this.db.batch([
+      this.db.prepare(`DELETE FROM forecast_v2_fetch_attempts WHERE attempt_id IN (
+        SELECT a.attempt_id FROM forecast_v2_fetch_attempts a JOIN forecast_v2_monitor_runs r USING(run_id)
+        WHERE a.attempted_at<? AND ${retired}
+          AND NOT EXISTS(SELECT 1 FROM forecast_v2_search_hits h WHERE h.run_id=r.run_id AND ${pendingBody})
+        ORDER BY a.attempted_at,a.attempt_id LIMIT 100
+      )`).bind(cutoff, cutoff),
+      // Unfetched dispositions and unfinished rule work still depend on the hit metadata.
+      this.db.prepare(`DELETE FROM forecast_v2_search_hits WHERE (run_id,feed_id) IN (
+        SELECT h.run_id,h.feed_id FROM forecast_v2_monitor_runs r JOIN forecast_v2_search_hits h USING(run_id)
+        WHERE ${retired} AND ${noAttempts}
+          AND EXISTS(SELECT 1 FROM forecast_v2_post_versions v
+            WHERE v.feed_id=h.feed_id AND v.updated_date=h.updated_date)
+          AND NOT EXISTS(SELECT 1 FROM forecast_v2_post_versions v JOIN forecast_v2_rules_queue q USING(version_id)
+            WHERE v.feed_id=h.feed_id AND v.updated_date=h.updated_date AND q.status<>'done')
+        ORDER BY r.finished_at,r.run_id,h.feed_id LIMIT 100
+      )`).bind(cutoff),
+      this.db.prepare(`DELETE FROM forecast_v2_monitor_runs WHERE run_id IN (
+        SELECT r.run_id FROM forecast_v2_monitor_runs r WHERE ${retired} AND ${noAttempts}
+          AND NOT EXISTS(SELECT 1 FROM forecast_v2_search_hits h WHERE h.run_id=r.run_id)
+        ORDER BY r.finished_at,r.run_id LIMIT 50
+      )`).bind(cutoff),
+    ]);
   }
 
   async alert(stream: Stream, reason: string, now: number) {

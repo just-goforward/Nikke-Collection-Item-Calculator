@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { ActiveRow, ReviewRow } from "../../shared/forecast-publication/store.ts";
 import { fixtureCandidate, snapshot } from "./publication-review-fixtures.ts";
 import {
-  publicationButtonLabel,
   publicationResultContent,
   publicationReviewContent,
   publicationReviewPayload,
@@ -73,7 +72,8 @@ describe("publication review payload", () => {
         }),
       ).components[0]?.components[0]?.style,
     ).toBe(4);
-    expect(publicationButtonLabel("rollback", "staging")).toBe("롤백 (staging)");
+    expect(publicationReviewPayload(input({ review: review({ action: "rollback" }) }))
+      .components[0]?.components[0]?.label).toBe("롤백 (staging)");
   });
 
   it("keeps the action and consequence lines while truncating long detail", () => {

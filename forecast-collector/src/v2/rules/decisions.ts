@@ -77,6 +77,31 @@ export type DecisionInput = {
   evidence?: ForecastV2DecisionEvidence;
 };
 
+export async function readPendingDecision(db: D1Database, now: string, family?: "grant" | "schedule") {
+  const typeFilter = family === "grant" ? "AND q.type IN ('grant_date','grant_quantity')"
+    : family === "schedule" ? "AND q.type IN ('solo_review','maintenance','collaboration')" : "";
+  return db
+    .prepare(`SELECT q.decision_id,q.type,q.event_id,q.expected_calendar_revision,
+      q.payload_json,r.result_json,COALESCE(f.attempts,0) AS attempts
+    FROM forecast_v2_decision_results r JOIN forecast_v2_decision_requests q USING(decision_id)
+    LEFT JOIN forecast_v2_decision_application_failures f USING(decision_id)
+    WHERE q.status='resolved' ${typeFilter} AND (f.attempts IS NULL OR f.next_attempt_at<=?)
+    AND NOT EXISTS(SELECT 1 FROM forecast_v2_admin_commands c WHERE c.decision_id=q.decision_id)
+    ORDER BY r.created_at,r.decision_id LIMIT 1`)
+    .bind(now)
+    .first<{
+      decision_id: string;
+      type: DecisionInput["type"];
+      event_id: string | null;
+      expected_calendar_revision: number;
+      payload_json: string;
+      result_json: string;
+      attempts: number;
+    }>();
+}
+
+export type PendingDecision = NonNullable<Awaited<ReturnType<typeof readPendingDecision>>>;
+
 const clamp = (value: string, limit: number) =>
   value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
 /** Producers clamp to the payload caps so a queued row can never fail validation. */

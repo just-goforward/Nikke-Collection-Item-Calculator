@@ -114,6 +114,33 @@ export async function raiseOpsAlert(
     .run();
 }
 
+export async function deadLetterDelivery(
+  db: D1Database,
+  table: "forecast_runtime_outbox" | "forecast_v2_notification_outbox",
+  environment: DispatcherEnvironment,
+  code: string,
+  nowMs: number,
+  next: number,
+  predicate: string,
+  bindings: (string | number)[],
+) {
+  const now = new Date(nowMs).toISOString();
+  const prefix = code === "v2_reconciliation_exhausted" ? "v2-reconciliation"
+    : table === "forecast_runtime_outbox" ? "publication-delivery" : "v2-delivery";
+  const [, updated] = await db.batch([
+    db.prepare(`INSERT INTO forecast_ops_alerts
+      (alert_key,environment,severity,component,error_code,state,context_json,first_seen_at,last_seen_at,next_send_at)
+      SELECT ? || ':' || outbox_id,?,'critical','forecast-dispatcher',?,'open',
+        json_object('outboxId',outbox_id),?,?,? FROM ${table} WHERE ${predicate}
+      ON CONFLICT(alert_key) DO NOTHING`)
+      .bind(prefix, environment, code, now, now, now, ...bindings),
+    db.prepare(`UPDATE ${table} SET state='dead',error_code=?,next_attempt_at=?,
+      lease_token=NULL,lease_until=NULL WHERE ${predicate}`)
+      .bind(code, next, ...bindings),
+  ]);
+  return updated?.meta.changes;
+}
+
 export async function resolveOpsAlert(db: D1Database, alertKey: string, nowMs: number) {
   const now = new Date(nowMs).toISOString();
   await db

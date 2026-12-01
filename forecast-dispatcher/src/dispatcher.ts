@@ -3,6 +3,7 @@ import {
   type CertifiedEvidenceCoverage,
 } from "../../shared/certifiedEvidenceCoverage.ts";
 import { errorCode, persistedErrorCode } from "../../shared/errorCodes.ts";
+import { publicationButton, publicationProcessingRecord } from "../../shared/forecast-publication/messageFormat.ts";
 import {
   createPreviousRollbackReview,
   createReview,
@@ -14,6 +15,7 @@ import {
 import { publicationHash } from "../../shared/forecastPublication.ts";
 import { readBoundedText } from "../../shared/boundedHttp.ts";
 import { admitCandidates } from "./admission.ts";
+import { deadLetterDelivery } from "./db.ts";
 import { DiscordMessageError, discordRetryable, resolveDiscordChannelId, sendDiscordMessage } from "./discord.ts";
 import { flushOperations } from "./operations.ts";
 import {
@@ -32,7 +34,6 @@ type OutboxRow = {
   outbox_id: string;
   kind: "review" | "result";
   review_id: string;
-  operation_id: string | null;
   attempts: number;
   channel_id: string | null;
 };
@@ -88,18 +89,17 @@ export async function runDispatcher(
     );
   }
   const due = await db
-    .prepare(`SELECT outbox_id,kind,review_id,operation_id,attempts,channel_id FROM forecast_runtime_outbox
+    .prepare(`SELECT outbox_id,kind,review_id,attempts,channel_id FROM forecast_runtime_outbox
     WHERE environment=? AND attempts<? AND next_attempt_at<=?
       AND (state='pending' OR (state='sending' AND lease_until<=?))
     ORDER BY next_attempt_at,outbox_id LIMIT ?`)
     .bind(env.ENVIRONMENT, MAX_ATTEMPTS, now, now, BATCH_SIZE)
     .all<OutboxRow>();
   // An interrupted final attempt must not remain leased forever.
-  await db
-    .prepare(`UPDATE forecast_runtime_outbox SET state='dead',error_code='publication_delivery_exhausted',
-    lease_token=NULL,lease_until=NULL WHERE environment=? AND state='sending' AND lease_until<=? AND attempts>=?`)
-    .bind(env.ENVIRONMENT, now, MAX_ATTEMPTS)
-    .run();
+  await deadLetterDelivery(db, "forecast_runtime_outbox", env.ENVIRONMENT,
+    "publication_delivery_exhausted", now, now,
+    "environment=? AND state='sending' AND lease_until<=? AND attempts>=?",
+    [env.ENVIRONMENT, now, MAX_ATTEMPTS]);
   let sent = operationsSent;
   for (const row of due.results) {
     const lease = crypto.randomUUID();
@@ -113,41 +113,32 @@ export async function runDispatcher(
     try {
       // Human publication results belong on the original interaction message.
       // A failed interaction PATCH leaves a bounded original-message repair job,
-      // never a second activity notification. Automatic events are unaffected.
+      // never a second activity notification.
       if (row.kind === "result") {
-        const human = await db
-          .prepare("SELECT interaction_id FROM forecast_runtime_commands WHERE interaction_id=? AND state='applied'")
-          .bind(row.operation_id)
-          .first();
-        if (human) {
-          await repairPublicationMessage(db, env, row, now);
-          const consumed = await db
-            .prepare(`UPDATE forecast_runtime_outbox SET state='sent',lease_token=NULL,lease_until=NULL,error_code=NULL
-              WHERE outbox_id=? AND state='sending' AND lease_token=?`)
-            .bind(row.outbox_id, lease)
-            .run();
-          if (consumed.meta.changes !== 1) throw new Error("publication_delivery_lease_lost");
-          continue;
-        }
-      }
-      const message = await outboxMessage(db, row, now);
-      if (!message) {
-        await finishDelivery(db, row.outbox_id, lease, "dead", "publication_review_stale", now);
+        await repairPublicationMessage(db, env, row, now);
+        const consumed = await db
+          .prepare(`UPDATE forecast_runtime_outbox SET state='sent',lease_token=NULL,lease_until=NULL,error_code=NULL
+            WHERE outbox_id=? AND state='sending' AND lease_token=?`)
+          .bind(row.outbox_id, lease)
+          .run();
+        if (consumed.meta.changes !== 1) throw new Error("publication_delivery_lease_lost");
         continue;
       }
-      const nonce = (await publicationHash(row.outbox_id)).slice(0, 24);
-      // Legacy result attempts have no pre-send channel binding or reconciliation
-      // marker. Fail closed instead of potentially duplicating them across channels.
-      const channelKind = row.kind === "review" ? "approval" : "activity";
-      const channelId = resolveDiscordChannelId(env, channelKind);
-      if (row.attempts > 0 && row.channel_id !== channelId)
+      const channelId = resolveDiscordChannelId(env, "approval");
+      if (row.channel_id !== null && row.channel_id !== channelId)
         throw new DiscordMessageError("publication_delivery_exhausted", false);
       const bound = await db
         .prepare("UPDATE forecast_runtime_outbox SET channel_id=? WHERE outbox_id=? AND lease_token=?")
         .bind(channelId, row.outbox_id, lease)
         .run();
       if (bound.meta.changes !== 1) throw new Error("publication_delivery_lease_lost");
-      const result = await sendDiscordMessage(env, channelKind, {
+      const message = await reviewMessage(db, row.review_id, now);
+      if (!message) {
+        await finishDelivery(env, row.outbox_id, lease, "dead", "publication_review_stale", now, now);
+        continue;
+      }
+      const nonce = (await publicationHash(row.outbox_id)).slice(0, 24);
+      const result = await sendDiscordMessage(env, "approval", {
         ...message,
         nonce,
         enforce_nonce: true,
@@ -165,13 +156,14 @@ export async function runDispatcher(
       const retryAfter =
         error instanceof DiscordMessageError ? (error.retryAfterMs ?? RETRY_MS) : RETRY_MS;
       await finishDelivery(
-        db,
+        env,
         row.outbox_id,
         lease,
         retryable && row.attempts + 1 < MAX_ATTEMPTS ? "pending" : "dead",
         // Persisted on the row and later rendered in an ops alert: a registered code or
         // the fixed publication fallback, never a driver message or a runtime error name.
         persistedErrorCode(error, "publication"),
+        now,
         now + Math.max(RETRY_MS, retryAfter),
       );
     }
@@ -207,17 +199,15 @@ async function repairPublicationMessage(db: D1Database, env: DispatcherEnv, row:
     ORDER BY r.review_id LIMIT 5`)
     .bind(binding.message_id, channelId, env.ENVIRONMENT, now)
     .all<{ review_id: string; action: "approve" | "rollback" | "off" }>();
-  const timestamp = `\n처리 기록: ${new Date(applied.applied_at + 9 * 60 * 60 * 1000).toISOString().slice(0, 19).replace("T", " ")} KST`;
+  const timestamp = `\n${publicationProcessingRecord(applied.applied_at)}`;
   const content = publicationResultContent({ ...applied, operationId: applied.operation_id });
   const response = await fetch(`https://discord.com/api/v10/channels/${channelId}/messages/${binding.message_id}`, {
     method: "PATCH",
     headers: { authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, "content-type": "application/json" },
     body: JSON.stringify({
       content: content.slice(0, 2000 - timestamp.length) + timestamp,
-      components: controls.results.length ? [{ type: 1, components: controls.results.map((review) => ({
-        type: 2, style: 4, label: `${{ approve: "승인", rollback: "롤백", off: "끄기" }[review.action]} 확인 (${env.ENVIRONMENT})`,
-        custom_id: `forecast_publish:${env.ENVIRONMENT}:${review.review_id}`,
-      })) }] : [],
+      components: controls.results.length ? [{ type: 1, components: controls.results.map((review) =>
+        publicationButton({ ...review, environment: env.ENVIRONMENT }, true)) }] : [],
       allowed_mentions: { parse: [] },
     }),
     signal: AbortSignal.timeout(8000),
@@ -230,44 +220,32 @@ async function repairPublicationMessage(db: D1Database, env: DispatcherEnv, row:
 }
 
 async function finishDelivery(
-  db: D1Database,
+  env: DispatcherEnv,
   id: string,
   lease: string,
   state: "pending" | "dead",
   code: string,
+  now: number,
   next: number,
 ) {
-  const changed = await db
-    .prepare(`UPDATE forecast_runtime_outbox SET state=?,error_code=?,next_attempt_at=?,
-    lease_token=NULL,lease_until=NULL WHERE outbox_id=? AND state='sending' AND lease_token=?`)
-    .bind(state, code, next, id, lease)
-    .run();
-  if (changed.meta.changes !== 1) throw new Error("publication_delivery_lease_lost");
+  const db = env.FORECAST_DB;
+  const predicate = "outbox_id=? AND state='sending' AND lease_token=?";
+  const changed = state === "dead"
+    ? await deadLetterDelivery(db, "forecast_runtime_outbox", env.ENVIRONMENT,
+      code, now, next, predicate, [id, lease])
+    : (await db.prepare(`UPDATE forecast_runtime_outbox SET state='pending',error_code=?,next_attempt_at=?,
+      lease_token=NULL,lease_until=NULL WHERE ${predicate}`)
+      .bind(code, next, id, lease).run()).meta.changes;
+  if (changed !== 1) throw new Error("publication_delivery_lease_lost");
 }
 
-async function outboxMessage(db: D1Database, row: OutboxRow, now: number) {
-  if (row.kind === "result") {
-    const result = await db
-      .prepare(`SELECT environment,action,sequence,candidate_id FROM forecast_runtime_activation_history
-      WHERE operation_id=?`)
-      .bind(row.operation_id)
-      .first<{
-        environment: string;
-        action: string;
-        sequence: number;
-        candidate_id: string | null;
-      }>();
-    if (!result) throw new Error("publication_result_missing");
-    return {
-      content: publicationResultContent({ ...result, operationId: row.operation_id ?? "unknown" }),
-    };
-  }
+async function reviewMessage(db: D1Database, reviewId: string, now: number) {
   const review = await db
     .prepare(`SELECT r.* FROM forecast_runtime_reviews r JOIN forecast_runtime_active a
     ON a.environment=r.environment AND a.sequence=r.expected_sequence AND a.candidate_id IS r.previous_candidate_id
     WHERE r.review_id=? AND r.expires_at>? AND NOT EXISTS(
       SELECT 1 FROM forecast_runtime_activation_history h WHERE h.review_id=r.review_id)`)
-    .bind(row.review_id, now)
+    .bind(reviewId, now)
     .first<ReviewRow & { created_at: number }>();
   if (!review) return null;
   const candidate = review.candidate_id ? await readSealedCandidate(db, review.candidate_id) : null;

@@ -489,7 +489,7 @@ test("real 0005 then 0011–0034 preserves historical inputs; checks intended ch
       }
     });
     const result = runner.run();
-    assert.deepEqual(result.applied, Array.from({ length: 24 }, (_, i) => i + 11));
+    assert.deepEqual(result.applied, Array.from({ length: 25 }, (_, i) => i + 11));
     assert.ok(!result.versions.includes(4) && !result.versions.includes(6));
     const committed = snapshot(db);
     runner.files.length = 0;

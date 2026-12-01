@@ -29,6 +29,7 @@ database_name = "collection-kit-usage-guard"
 database_id = "49b7f966-f4e8-4c2d-8453-279415737054"
 
 [vars]
+FORECAST_ENVIRONMENT = "production"
 DEPLOY_SHA = "local"
 DISCORD_PUBLIC_KEY = "unset"
 DISCORD_APPLICATION_ID = "unset"
