@@ -1,4 +1,4 @@
-import { add, cmp, fromBinary64, fromWire, mul, q, type Q } from '../../shared/certifiedRational.ts';
+import { add, fromWire, q, type Q } from '../../shared/certifiedRational.ts';
 import { CertifiedLimit, evidenceBudgetView, reserveTargetPayload } from '../certified/budget.ts';
 import { payloadBytes } from '../certifiedRuntime/protocol.ts';
 import type { Triple } from '../certified/types.ts';
@@ -8,8 +8,8 @@ import { withEndpointBatch, solveEndpointEvidence } from './fusedEndpoint.ts';
 import { deriveJointSourceCertificate } from './sourcePlan.ts';
 import { isJointSourceLimitReason } from './source.ts';
 import { batchDecision } from './batchDecision.ts';
-import { positiveSupportCover } from './supportProof.ts';
-import type { ApproxComputation, ApproxDate, ApproxDiagnostics, ApproxRisk, ApproxRunContext, ApproxValue, Bound, BoundTriple, EndpointResult, JointSource, JointDatePlan } from './types.ts';
+import { fullSupportCorners } from './supportProof.ts';
+import type { ApproxComputation, ApproxDate, ApproxDiagnostics, ApproxRisk, ApproxRunContext, ApproxValue, Bound, BoundTriple, JointSource, JointDatePlan } from './types.ts';
 
 const COLOURS=[0,1,2] as const;
 
@@ -79,8 +79,7 @@ export function aggregateJointSource(ctx:ApproxRunContext,source:JointSource,rec
   let means=new Float64Array(8),lower=new Float64Array(8),upper=new Float64Array(8);
   let sums=new Float64Array(8),lo=new Float64Array(8),hi=new Float64Array(8);
   let mass=0,datePrunedMass=0,prunedRows=0,prunedMass=0,reason:string|null=null;
-  let lowerCorner:EndpointResult|undefined;
-  let upperCorner:EndpointResult|undefined,strictBurdenProof:ApproxDate['strictBurdenProof'];
+  let objectiveProof:ApproxDate['objectiveProof'];
   const kit=ctx.current.status==='use_certified'?ctx.current.kit:null;
   const axis=['blue','purple','yellow'].indexOf(kit??'');
   let reservedDate=false;
@@ -101,56 +100,7 @@ export function aggregateJointSource(ctx:ApproxRunContext,source:JointSource,rec
           if(date||event.day!==records.length||event.day>14)throw new Error('service_h14_date_sequence');
           reserveTargetPayload(ctx.budget,DATE_BYTES);reservedDate=true;
           date=ctx.plan.dates[event.day];if(!date)throw new Error('service_h14_source_plan_day');
-          // Full physical support, independent of approximate mixture masses.
-          lowerCorner=date.minUnits.every((n,k)=>n===date!.maxUnits[k])?undefined:ctx.endpoints.solve(date.minUnits);
-          // The pending-date reservation owns the retained decoded corner;
-          // native output views never cross endpoint calls.
-          if(lowerCorner&&payloadBytes(lowerCorner)>DATE_BYTES/2)throw new CertifiedLimit('response_payload_ceiling');
-          let cover:NonNullable<ApproxDate['strictBurdenProof']>['lower']['cover'];
-          if(lowerCorner&&lowerCorner.p.lower<1){
-            const frontier=positiveSupportCover(ctx.plan,date.day,()=>ctx.budget.checkNumerical());
-            if(frontier){
-              const candidates:{units:Triple;p:EndpointResult['p']}[]=[];
-              for(const units of frontier){
-                const p=ctx.endpoints.solve(units).p;
-                // One unproved point already prevents this optional certificate.
-                if(p.lower!==1)break;
-                candidates.push({units,p});
-              }
-              if(candidates.length===frontier.length)cover=candidates;
-            }
-          }
-          const certainSuccess=lowerCorner?.p.lower===1||cover!==undefined;
-          upperCorner=certainSuccess?solveEndpointEvidence(ctx.endpoints,date.maxUnits):undefined;
-          strictBurdenProof=undefined;
-          if(upperCorner?.exactObjective&&certainSuccess&&
-            (cover||!lowerCorner!.exactObjective||cmp(fromWire(lowerCorner!.exactObjective.b),fromWire(upperCorner.exactObjective.b))>0)){
-            // A marginal minimum is attained by positive full-support mass.
-            // On that face all other coordinates are bounded by global maxima.
-            // This does not assume that an arbitrary in-box joint atom exists.
-            faces:for(let c=0;c<ctx.plan.cohortCount;c++){
-              if(ctx.priors[c]!.n===0n)continue;
-              for(const coordinate of COLOURS){
-                const minimum=date.cohorts[c]!.minUnits[coordinate];
-                if(minimum===date.maxUnits[coordinate])continue;
-                const units:[number,number,number]=[date.maxUnits[0],date.maxUnits[1],date.maxUnits[2]];units[coordinate]=minimum;
-                let face=ctx.endpoints.solve(units);
-                let burdenLower=q(0);
-                for(const k of COLOURS)burdenLower=add(burdenLower,mul(ctx.prices[k],fromBinary64(face.consumed[k].lower)));
-                const baseline=fromWire(upperCorner.exactObjective.b);
-                const separated=cmp(burdenLower,baseline)>0;
-                if(!separated&&!face.exactObjective)face=solveEndpointEvidence(ctx.endpoints,units);
-                if(separated||(face.exactObjective&&cmp(fromWire(face.exactObjective.b),baseline)>0)){
-                  strictBurdenProof={
-                    lower:{units:date.minUnits,p:lowerCorner!.p,...(cover?{cover}:{})},
-                    upper:{units:date.maxUnits,objective:upperCorner.exactObjective},
-                    witness:{cohort:c,coordinate,units,consumed:face.consumed,...(!separated&&face.exactObjective?{exactObjective:face.exactObjective}:{})},
-                  };
-                  break faces;
-                }
-              }
-            }
-          }
+          objectiveProof=fullSupportCorners(date,ctx.endpoints,DATE_BYTES/2);
           means.fill(0);lower.fill(0);upper.fill(0);mixtureComplete=false;return;
         }
         if(!date||event.day!==date.day)throw new Error('service_h14_date_binding');
@@ -223,22 +173,7 @@ export function aggregateJointSource(ctx:ApproxRunContext,source:JointSource,rec
           const high=ctx.endpoints.compareProbability(date.minUnits,q(397,400))>=0?1:0;
           insufficient={estimate:low,lower:low,upper:low};certified={estimate:high,lower:high,upper:high};
         }
-        let objectiveProof:ApproxDate['objectiveProof'];
-        if(!exactObjective){
-          // Optional native evidence only: never force a new exact solve for general R0.
-          const least=lowerCorner;
-          if(!least)throw new Error('service_h14_missing_lower_corner');
-          if(least.p.lower===1&&least.p.upper===1&&least.exactObjective){
-            const greatest=upperCorner!;
-            if(greatest.exactObjective&&(['p','b','c'] as const).every(key=>cmp(fromWire(least.exactObjective![key]),fromWire(greatest.exactObjective![key]))===0)){
-              exactObjective=least.exactObjective;
-              objectiveProof={kind:'full-support-corners',lower:{units:date.minUnits,objective:least.exactObjective},upper:{units:date.maxUnits,objective:greatest.exactObjective}};
-              // Colour consumption is NOT monotone. Keep the streamed colour vector.
-            }
-          }
-        }
-        const positiveZeroKitWitness=date.positiveZeroKitCohort==null?undefined:{cohort:date.positiveZeroKitCohort};
-        const record:ApproxDate={day:date.day,value,risk:{meanSuccessP:value.p,insufficientGainMass:insufficient,noFurtherWaitCertifiedMass:certified,renewedWaitUpperBound:complementBound(certified)},prefixKey:date.prefixKey,equalityKey,...(exactObjective?{exactObjective}:{}),...(objectiveProof?{objectiveProof}:{}),...(strictBurdenProof?{strictBurdenProof}:{}),...(positiveZeroKitWitness?{positiveZeroKitWitness}:{})};
+        const record:ApproxDate={day:date.day,value,risk:{meanSuccessP:value.p,insufficientGainMass:insufficient, noFurtherWaitCertifiedMass:certified,renewedWaitUpperBound:complementBound(certified)},prefixKey:date.prefixKey,equalityKey,...(exactObjective?{exactObjective}:{}),...(objectiveProof?{objectiveProof,exactObjective:objectiveProof.lower.objective}:{})};
         if(kit) record.batchEvidence={thresholdTicks:date.thresholdTicks,day:date.day,prefixKey:date.prefixKey,kit,uses:ctx.current.uses,mean:enclosed(means[6]!,lower[6]!,upper[6]!,0,1),mass:enclosed(means[7]!,lower[7]!,upper[7]!,0,1)};
         if(payloadBytes(record)>DATE_BYTES/2)throw new CertifiedLimit('response_payload_ceiling');
         // All cohort/endpoint/risk/allocation work is complete BEFORE the native commit.

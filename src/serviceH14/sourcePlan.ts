@@ -7,10 +7,9 @@ import { CAPS, encode, KIT_INDICES, type KitIndex, type Units } from "../certifi
 import type { CertifiedEvidenceBudget, CertifiedInput } from "../certified/types";
 import { validate } from "../certified/validation";
 import { liveJsonWorkspace } from "../certifiedRecommendation/liveRuntime";
-import type { JointDatePlan, JointSourceCertificate, JointSourceDescriptor, JointSourcePlan, PositiveZeroKitWitness, ServiceH14Input } from "./types";
+import type { JointDatePlan, JointSourceCertificate, JointSourceDescriptor, JointSourcePlan, ServiceH14Input } from "./types";
 import { deriveSpectralBounds, SPECTRAL_RAW_WORK_LIMIT } from "./spectralBounds";
 import { balancedThresholdTicks } from "./balancedThreshold.ts";
-import { positiveZeroKitWitness } from "./supportProof";
 
 export const JOINT_SOURCE_ALGORITHM = "joint-spectral-mixture-v3" as const;
 const SAFE = BigInt(Number.MAX_SAFE_INTEGER);
@@ -179,8 +178,7 @@ export async function prepareJointSourcePlan(
       dates.push({ day, thresholdTicks: thresholds[day]!, prefixKey, cohorts,
         minUnits: triple((k) => Math.min(...cohorts.map((c) => c.minUnits[k]))),
         maxUnits: triple((k) => Math.max(...cohorts.map((c) => c.maxUnits[k]))),
-        window: day === 0 ? [0, 0, 0] : triple(k => -(stock[k] % 10)), sourceL1Upper: day === 0 ? 0 : 2,
-        positiveZeroKitCohort: null });
+        window: day === 0 ? [0, 0, 0] : triple(k => -(stock[k] % 10)), sourceL1Upper: day === 0 ? 0 : 2 });
     }
     const plan: JointSourcePlan = { algorithm: JOINT_SOURCE_ALGORITHM, streamKind: "prior-mixture", sourceIdentity: forecastIdentity.snapshotHash,
       sourceKey, projectionKey, snapshotVersion: input.snapshot.version, cohortCount, sid, stock, pieceCaps,
@@ -211,39 +209,9 @@ export function certifyJointSourcePlan(plan: JointSourcePlan, priors: readonly Q
     plan.hostPerformedWork=plan.hostWork.hostScalarOps+plan.hostWork.hostStateVisits+plan.hostWork.hostIntegerOps;
   },Math.max(0,SPECTRAL_RAW_WORK_LIMIT-plan.hostPerformedWork));
   budget.check();
-  // Physical witness work runs after Current but BEFORE native source begin,
-  // so native receives the full host debit. This is request-local evidence;
-  // no global law cache or approximate source row participates.
-  let proofWork=0;
-  const remaining=Math.max(0,SPECTRAL_RAW_WORK_LIMIT-plan.hostPerformedWork);
-  const unavailable={};
-  const charge=(operations:number)=>{
-    if(operations>remaining-proofWork)throw unavailable;
-    proofWork+=operations;
-  };
-  // Witness cohort slots were reserved with the original metadata plan.
-  // Null and number have identical workspace size, so its owner/release
-  // contract stays fixed across certification. Only construction is temporary.
-  const proofBytes=4096;
-  try{
-    budget.reserve(proofBytes);
-    const witnesses:(PositiveZeroKitWitness|undefined)[]=[];
-    for(let day=1;day<=14;day++){
-      budget.check();
-      try{witnesses[day]=positiveZeroKitWitness(plan,day,priors,budget,charge);}
-      catch(error){if(error!==unavailable)throw error;break;}
-    }
-    for(let day=1;day<=14;day++){
-      const date=plan.dates[day]!,bound=spectral.dates[day]!;
-      date.window=bound.window;date.sourceL1Upper=bound.sourceL1Upper;
-      const witness=witnesses[day];
-      date.positiveZeroKitCohort=witness?.cohort??null;
-    }
-  }finally{
-    // Account actual work even on cancellation/refusal; never mask the cause.
-    plan.hostWork.hostScalarOps+=proofWork;
-    plan.hostPerformedWork=plan.hostWork.hostScalarOps+plan.hostWork.hostStateVisits+plan.hostWork.hostIntegerOps;
-    budget.release(proofBytes);
+  for(let day=1;day<=14;day++){
+    const date=plan.dates[day]!,bound=spectral.dates[day]!;
+    date.window=bound.window;date.sourceL1Upper=bound.sourceL1Upper;
   }
   plan.spectralCertified = true;
 }

@@ -51,7 +51,8 @@ export async function runServiceH14Request(request:ServiceH14Request,admission:S
     refresh(gate??'calculation_in_progress');
     if(gate){output.status=claim?'claim_required':'withheld';}
     else{
-      if(request.input.computeMinimumWait!==false){
+      const mask=output.current.optimalActionMask;
+      if(request.input.computeMinimumWait!==false && (mask & (mask-1))!==0){
         output.current=kernel.minimumWait(sid,request.input,output.current).current;
         records[0]=currentDate({current:output.current,p0:fromWire(output.current.value.successP),prices},admission.plan.dates[0]!.prefixKey);
         refresh('calculation_in_progress');
@@ -61,9 +62,9 @@ export async function runServiceH14Request(request:ServiceH14Request,admission:S
       if(stop)refresh(stop);
       else{
         endpoints=createFusedEndpointSolver(kernel,sid,admission.plan.maxUnits);
-        // Current and minimumWait must finish before joint_source consumes SUPPLY.
+        // Current (including any exact tie switch) is final before joint_source consumes SUPPLY.
         source=openJointSource(kernel,admission.plan);
-        const ctx:ApproxRunContext={input:request.input,sid,prices,priors:[...admission.priors],current:output.current,p0:fromWire(output.current.value.successP),budget,endpoints,plan:admission.plan};
+        const ctx:ApproxRunContext={input:request.input,sid,prices,current:output.current,p0:fromWire(output.current.value.successP),budget,endpoints,plan:admission.plan};
         Object.assign(output,aggregateJointSource(ctx,source,records));
         output.status=output.records.length===15&&output.accuracy.practical&&output.reason===null?'complete':'incomplete';
         if(output.status==='complete'){

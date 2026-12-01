@@ -24,6 +24,7 @@ export type ServiceH14Admission = {
   plan: JointSourcePlan;
   priors: readonly Q[];
   readonly portableToll?:PortableQuery;
+  readonly workspaceBound: number;
   /** Monotonic, locally observed minimum of the authenticated OFF and legacy head leases. */
   readonly conditionalUntil?: number;
   readonly legacyLeaseUntil?:  number;
@@ -117,10 +118,8 @@ function admissionWorkspace(input: ServiceH14Input, check: () => void) {
   return { baseBytes,trustBytes,hashBytes,planBytes,peakBytes,tollPeak,asset };
 }
 
-/** Caller reserves INPUT_SCAN_BYTES before invoking this synchronous preflight. */
-export function serviceH14AdmissionWorkspaceBound(input: ServiceH14Input, check: () => void = () => {}): number {
-  return admissionWorkspace(input,check).peakBytes;
-}
+export const PORTABLE_SLICE_BYTES=8192;
+export type PortableSliceCache = { entry?: { digest:string; stock:readonly number[]; query:PortableQuery } };
 
 async function fullInputSha256(input: ServiceH14Input, check: () => void): Promise<string> {
   const encoded = new TextEncoder().encode(JSON.stringify(canonical(input,check)));
@@ -139,21 +138,27 @@ export function previewLeaseLive(until: number | undefined, asOf: string, phaseW
  * Trust, full-input hashing and source preparation are sequential temporary scopes.
  * Each await retains its full reservation. Success transfers only retained ownership
  * to release(); nested helper finally(0) never clears the outer reservation. */
-export async function admitServiceH14Input(input: ServiceH14Input, track: (bytes: number) => void, check: () => void): Promise<ServiceH14Admission> {
-  try { return await admitOnce(input,track,check); }
+export async function admitServiceH14Input(input: ServiceH14Input, track: (bytes: number) => void, check: () => void, portable?:PortableSliceCache): Promise<ServiceH14Admission> {
+  try { return await admitOnce(input,track,check,portable); }
   catch (error) {
     // Repeat only a failed primary read/lease, before dispatch/compute. Keep
     // the same physical request, price seal, input hash contract and budget.
     if (!(error instanceof PreviewSourceError && error.renewable)) throw error;
     check();
-    return admitOnce(input,track,check);
+    return admitOnce(input,track,check,portable);
   }
 }
-async function admitOnce(input: ServiceH14Input, track: (bytes: number) => void, check: () => void): Promise<ServiceH14Admission> {
+async function admitOnce(input: ServiceH14Input, account: (bytes: number) => void, check: () => void, portable?:PortableSliceCache): Promise<ServiceH14Admission> {
   let transferred = false;
+  let bound=INPUT_SCAN_BYTES;
+  const track=(bytes:number)=>{
+    if(!Number.isSafeInteger(bytes)||bytes<0||bytes>bound)throw Error('service_h14_admission_workspace');
+    account(bytes);
+  };
   try {
     track(INPUT_SCAN_BYTES); check();
     const bounds = admissionWorkspace(input,check);
+    bound=bounds.peakBytes;
     track(bounds.baseBytes + bounds.trustBytes);
     const priors = validate(input,check);
     const legacy = input.legacyD0 ? await assertTrustedPreviewLegacyD0(input.snapshot,input.legacyD0.timedOff,
@@ -196,32 +201,32 @@ async function admitOnce(input: ServiceH14Input, track: (bytes: number) => void,
     if (metadataBytes > bounds.baseBytes) throw new Error('service_h14_admission_metadata_workspace');
     let portableToll:PortableQuery|null=null;
     const asset=bounds.asset;
-    if(asset&&bounds.tollPeak>=bounds.baseBytes+planBytes+3*asset.bytes+131072){
+    if(portable&&asset&&bounds.tollPeak>=bounds.baseBytes+planBytes+3*asset.bytes+131072){
       track(bounds.tollPeak);
       if(await matchesPortableLaw(input,plan,priors)){
         check();
-        const url=(import.meta.env?.BASE_URL??'/')+portablePath(asset);
-        const response=await fetch(url,{redirect:'error',credentials:'omit',signal:AbortSignal.timeout(1500)}).catch(()=>null);
-        const query=await openPortableToll(response,check,asset);
-        if(query){
-          // Current is selected later. Evaluate every feasible forced length for
-          // this request only, then drop the 1.95 MB slab before Worker cloning.
-          const stock=[...input.stock];let waitUpper:number|undefined;
-          const scores=stock.map((pieces,k)=>Array.from({length:asset.sid===110?Number(k===2):Math.floor(pieces/10)},(_,j)=>{
-            // WAIT depends on the admitted law and stock, not on the forced
-            // color/count. Compute its 13 gate panels only once per request.
-            const proof=query(asset.sid,stock,k,j+1,check,waitUpper!==undefined);
-            if(proof&&'lower' in proof){waitUpper??=proof.upper;proof.upper=waitUpper;}
-            return proof;
-          }));
-          portableToll=(sid,actual,k,n,probe)=>{
-            probe();return sid===asset.sid&&stock.length===actual.length&&stock.every((x,i)=>x===actual[i])?scores[k]?.[n-1]??null:null;
-          };
+        const cached=portable.entry;
+        if(cached?.digest===asset.sha256 && cached.stock.every((v,k)=>v===input.stock[k]))portableToll=cached.query;
+        else{
+          const url=(import.meta.env?.BASE_URL??'/')+portablePath(asset);
+          const response=await fetch(url,{cache:'force-cache',redirect:'error',credentials:'omit',signal:AbortSignal.timeout(1500)}).catch(()=>null);
+          const query=await openPortableToll(response,check,asset);
+          if(query){
+            const stock=[...input.stock];let waitUpper:number|undefined;
+            const scores=stock.map((pieces,k)=>Array.from({length:asset.sid===110?Number(k===2):Math.floor(pieces/10)},(_,j)=>{
+              // WAIT depends on the admitted law and stock, not on the forced color/count.
+              const proof=query(asset.sid,stock,k,j+1,check,waitUpper!==undefined);
+              if(proof&&'lower' in proof){waitUpper??=proof.upper;proof.upper=waitUpper;}
+              return proof&&Object.freeze(proof);
+            }));
+            portableToll=scoreLookup(asset.sid,stock,scores);
+            portable.entry={digest:asset.sha256,stock,query:portableToll};
+          }
         }
       }
       check();
     }
-    const retainedBytes = planBytes + metadataBytes + (portableToll?8192:0);
+    const retainedBytes = planBytes + metadataBytes + (portableToll?PORTABLE_SLICE_BYTES:0);
     track(retainedBytes);
     check();
     const asOf=Date.parse(input.asOf);
@@ -236,7 +241,7 @@ async function admitOnce(input: ServiceH14Input, track: (bytes: number) => void,
     if (!previewLeaseLive(until, input.asOf, until === undefined ? undefined : wallUntil)) throw new PreviewSourceError('admission','expired');
     let released = false;
     const admitted: ServiceH14Admission = {
-      forecastIdentity,inputSha256,plan,priors,retainedBytes,
+      forecastIdentity,inputSha256,plan,priors,retainedBytes,workspaceBound:bound,
       ...(portableToll?{portableToll}:{}),
       ...(joint ? {conditionalUntil:joint.leaseUntil} : {}),
       ...(legacy ? {legacyLeaseUntil:legacy.leaseUntil} : {}),
@@ -249,4 +254,11 @@ async function admitOnce(input: ServiceH14Input, track: (bytes: number) => void,
     transferred = true;
     return admitted;
   } finally { if (!transferred) track(0); }
+}
+
+// Capture only this immutable slice of the pinned function, never its slab, admission or budget.
+function scoreLookup(root:number,stock:number[],scores:ReturnType<PortableQuery>[][]):PortableQuery {
+  return (sid,actual,k,n,check)=>{
+    check();return sid===root&&stock.length===actual.length&&stock.every((v,i)=>v===actual[i])?scores[k]?.[n-1]??null:null;
+  };
 }

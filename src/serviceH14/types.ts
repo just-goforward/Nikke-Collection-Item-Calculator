@@ -16,36 +16,24 @@ export type ApproxRisk = { meanSuccessP: Bound; insufficientGainMass: Bound; noF
 /** Only native exact root evidence (or exact Current), never rounded future values. */
 export type ExactObjective = { p: WireQ; b: WireQ; c: WireQ };
 export type CornerObjectiveProof = { kind: 'full-support-corners'; lower: { units: Triple; objective: ExactObjective }; upper: { units: Triple; objective: ExactObjective } };
-/** Every full-support atom has P=1 and B >= upper.objective.b. A cohort
- * coordinate attains its marginal minimum with positive probability; its
- * upper-inventory face proves strictly larger burden on that subset. */
-export type StrictBurdenProof = {
-  lower: { units: Triple; p: Bound; cover?: { units: Triple; p: Bound }[] };
-  upper: { units: Triple; objective: ExactObjective };
-  witness: { cohort: number; coordinate: number; units: Triple; consumed: BoundTriple; exactObjective?: ExactObjective };
-};
-/** A positive-prior cohort has a physical prefix ending with zero usable kits.
- * Day and prefix identity are inherited from the containing date record. */
-export type PositiveZeroKitWitness = { cohort: number };
 export type BatchEvidence = { thresholdTicks: number; day: number; prefixKey: string; kit: NonNullable<CertifiedCurrent['kit']>; uses: number; mean: Bound; mass: Bound };
 export type BatchDecision = { status: 'wait' | 'no_wait_basis' | 'unresolved' | 'no_action' | 'unavailable'; day: number | null };
-export type ApproxDate = { batchEvidence?: BatchEvidence; day: number; value: ApproxValue; risk: ApproxRisk; prefixKey: string; equalityKey: string | null; exactObjective?: ExactObjective; objectiveProof?: CornerObjectiveProof; strictBurdenProof?: StrictBurdenProof; positiveZeroKitWitness?: PositiveZeroKitWitness };
+export type ApproxDate = { batchEvidence?: BatchEvidence; day: number; value: ApproxValue; risk: ApproxRisk; prefixKey: string; equalityKey: string | null; exactObjective?: ExactObjective; objectiveProof?: CornerObjectiveProof };
 export type AccuracyTargets = { probability: number; pieces: number; risk: number };
 export const PRACTICAL_TARGETS: Readonly<AccuracyTargets> = Object.freeze({ probability: 1e-4, pieces: 0.1, risk: 1e-3 });
 export const STRICT_TARGETS: Readonly<AccuracyTargets> = Object.freeze({ probability: 1e-6, pieces: 0.01, risk: 1e-4 });
 export type ApproxAccuracy = { kind: 'deterministic-bound'; confidence: null; practical: boolean; strict: boolean; maxProbabilityWidth: number; maxPieceWidth: number; maxRiskWidth: number };
-export type ApproxSelection = { status: 'COMPLETE' | 'INCOMPLETE'; day: number | null; value: ApproxValue | null; reason: string | null };
 export type ApproxDiagnostics = { [key: string]: number | string | boolean | null };
 export type ApproxDeterministicCertificate = { kind: 'deterministic'; sourceL1UpperByDay: number[]; endpointPruningBudget: number; endpointRelativeBound: number };
 export type ApproxComputation = { records: ApproxDate[]; accuracy: ApproxAccuracy; decision: BatchDecision; diagnostics: ApproxDiagnostics; reason: string | null; certificate?: ApproxDeterministicCertificate; sourceCertificate?: JointSourceCertificate };
 export type EndpointResult = { p: Bound; consumed: BoundTriple; mask: number; equalityKey: string | null; exactObjective?: ExactObjective };
 export type EndpointSolver = { batchRegrets(units: readonly Triple[], day: number, kit: number, uses: number, thresholdTicks: number): {lower:number;upper:number;above:boolean|null}[]; solve(units: Triple): EndpointResult; compareProbability(units: Triple, threshold: Q): number; diagnostics(): ApproxDiagnostics; dispose(): void };
 export type EndpointOptions = { sid: number; maxUnits: Triple; prices: [Q, Q, Q]; budget: WorkBudget; getExact: (sid: number, units: Triple) => ExactValue };
-export type ApproxRunContext = { input: ServiceH14Input; sid: number; prices: [Q, Q, Q]; priors: Q[]; current: CertifiedCurrent; p0: Q; budget: WorkBudget; endpoints: EndpointSolver; plan: JointSourcePlan };
+export type ApproxRunContext = { input: ServiceH14Input; sid: number; prices: [Q, Q, Q]; current: CertifiedCurrent; p0: Q; budget: WorkBudget; endpoints: EndpointSolver; plan: JointSourcePlan };
 
 export type JointSourceDescriptor = { snapshotVersion: CertifiedSupplyVersion; dependence: 'independent-days-given-cohort'; cohortCount: 3 | 4; events: readonly { day: number; refs: readonly { lawId: string; count: number }[] }[]; laws: readonly CertifiedSupplyLaw[] };
 export type JointCohortPlan = { rawMin: Triple; rawMax: Triple; rawOverflow: boolean; minUnits: Triple; maxUnits: Triple };
-export type JointDatePlan = { thresholdTicks: number; day: number; prefixKey: string; cohorts: readonly JointCohortPlan[]; minUnits: Triple; maxUnits: Triple; window: Triple; sourceL1Upper: number; positiveZeroKitCohort?: number | null };
+export type JointDatePlan = { thresholdTicks: number; day: number; prefixKey: string; cohorts: readonly JointCohortPlan[]; minUnits: Triple; maxUnits: Triple; window: Triple; sourceL1Upper: number };
 export type JointSourcePlan = { algorithm: 'joint-spectral-mixture-v3'; streamKind: 'prior-mixture'; sourceIdentity: string; sourceKey: string; projectionKey: string; snapshotVersion: CertifiedSupplyVersion; cohortCount: 3 | 4; sid: number; stock: Triple; pieceCaps: Triple; maxUnits: Triple; descriptor: JointSourceDescriptor; dates: readonly JointDatePlan[]; spectralCertified: boolean; hostPerformedWork: number; hostWork: { hostScalarOps: number; hostStateVisits: number; hostIntegerOps: number } };
 export type JointSourceCertificate = { algorithm: 'joint-spectral-mixture-v3'; streamKind: 'prior-mixture'; normalization: 'subprobability'; sourceKey: string; projectionKey: string; cohortCount: 3 | 4; completedThrough: number; days: readonly { day: number; prefixKey: string; window: Triple; sourceL1Upper: number }[] };
 export type UnitMass = { units: Triple; mass: number };

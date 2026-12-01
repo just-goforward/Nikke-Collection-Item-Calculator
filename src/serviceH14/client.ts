@@ -5,7 +5,7 @@ import { CERTIFIED_RESPONSE_METADATA_CEILING, CERTIFIED_RESPONSE_PAYLOAD_CEILING
 import { assertServiceH14Output, isServiceH14ResourceReason, ServiceH14AuditBudgetError, ServiceH14PrefixBudgetError } from './binding.ts';
 import { isCertifiedPrefixStop } from './source.ts';
 import { ServiceH14DeadlineError, serviceH14DeadlineMs } from './deadline.ts';
-import { admitServiceH14Input, serviceH14AdmissionWorkspaceBound, INPUT_SCAN_BYTES, scanServiceJson, type ServiceH14Admission } from './admission.ts';
+import { admitServiceH14Input, INPUT_SCAN_BYTES, PORTABLE_SLICE_BYTES, scanServiceJson, type PortableSliceCache, type ServiceH14Admission } from './admission.ts';
 import { SERVICE_H14_PROFILE, assertServiceH14Profile } from './profile.ts';
 import type { ServiceH14Input, ServiceH14Output, ServiceH14Request, ServiceH14ClientResult, ServiceH14Receipt, ServiceH14RequestOptions } from './types.ts';
 import type { ServiceH14RuntimeMessage, ServiceH14RuntimeRequest } from './workerHandler.ts';
@@ -37,6 +37,7 @@ export function preserveCurrentOnAuditRefusal(error: unknown, validatedCurrent: 
 type PendingRequest = Omit<ServiceH14Request,'inputSha256'|'forecastIdentity'> & { inputSha256?: string; forecastIdentity?: CertifiedForecastIdentity };
 type Task = {
   request: PendingRequest;
+  priceLinked: boolean;
   priceParent: PriceParent | undefined;
   admission?: ServiceH14Admission;
   bytes: number;
@@ -56,7 +57,7 @@ type Task = {
   resolve: (result: ServiceH14ClientResult) => void;
   reject: (error: unknown) => void;
 };
-type Live = { port: ServiceH14WorkerPort; generation: number; ready: boolean; unlisten: () => void };
+type Live = { port: ServiceH14WorkerPort; generation: number; signed:boolean; tollBytes:number; ready: boolean; unlisten: () => void };
 
 /** Separate protocol/profile; retains the exact Client's cancellation and termination ordering. */
 export class ServiceH14Client {
@@ -85,6 +86,7 @@ export class ServiceH14Client {
   #retiredResponseCapacityBytes = 0;
   #bindings = new Map<Task, number>();
   #pendingBindings = new Set<Promise<ServiceH14Admission>>();
+  #portable:PortableSliceCache={};
   constructor(private readonly options: { createWorker: () => ServiceH14WorkerPort; idleTimeoutMs?: number }) {}
 
   memory = () => {
@@ -96,18 +98,19 @@ export class ServiceH14Client {
       (auditing && !this.#bindings.has(auditing) ? auditing.bytes : 0);
     const partialPayloadBytes = (this.#active?.partial ? payloadBytes(this.#active.partial) : 0) +
       (auditing?.partial ? payloadBytes(auditing.partial) : 0);
-    let bindingPayloadBytes = 0;
+    let bindingPayloadBytes = this.#portable.entry ? PORTABLE_SLICE_BYTES : 0;
+    const workerBindingPayloadBytes=this.#workerBindingBytes+(this.#live?.tollBytes??0);
     for (const [task, bytes] of this.#bindings) {
       bindingPayloadBytes += bytes + (this.#active === task || this.#queue.includes(task) ? 0 : task.bytes);
     }
     return {
       queuedPayloadBytes, activePayloadBytes, partialPayloadBytes, bindingPayloadBytes,
-      workerPayloadBytes: this.#workerBytes, workerBindingPayloadBytes: this.#workerBindingBytes,
+      workerPayloadBytes: this.#workerBytes, workerBindingPayloadBytes,
       retiredPayloadBytes: this.#retiredBytes, workerResponsePayloadBytes: this.#workerResponseBytes,
       responsePayloadBytes: this.#responseBytes, observerPayloadBytes: this.#observerBytes,
       transientPayloadBytes: this.#transientBytes + this.#prefixSealBytes, reservedResponseCapacityBytes: this.#reservedResponseBytes + this.#retiredResponseCapacityBytes,
       totalPayloadBytes: queuedPayloadBytes + activePayloadBytes + partialPayloadBytes + bindingPayloadBytes +
-        this.#workerBytes + this.#workerBindingBytes + this.#retiredBytes + this.#workerResponseBytes +
+        this.#workerBytes + workerBindingPayloadBytes + this.#retiredBytes + this.#workerResponseBytes +
         this.#responseBytes + this.#observerBytes + this.#transientBytes + this.#prefixSealBytes,
     };
   };
@@ -149,7 +152,7 @@ export class ServiceH14Client {
     const old = this.#live;
     if (!old) return this.#barrier;
     this.#live = undefined;
-    const bytes = this.#workerBytes + this.#workerBindingBytes + this.#workerResponseBytes;
+    const bytes = this.#workerBytes + this.#workerBindingBytes + old.tollBytes + this.#workerResponseBytes;
     const capacity = this.#reservedResponseBytes;
     this.#workerBytes = this.#workerBindingBytes = this.#workerResponseBytes = this.#reservedResponseBytes = 0;
     this.#retiredBytes += bytes;
@@ -201,16 +204,14 @@ export class ServiceH14Client {
       check();
       if (!this.#admits(INPUT_SCAN_BYTES)) throw new ServiceH14RuntimeError('memory','service_h14_scan_capacity');
       this.#bindings.set(task,INPUT_SCAN_BYTES);
-      const bound = serviceH14AdmissionWorkspaceBound(task.request.input,check);
-      if (!Number.isSafeInteger(bound) || bound < 0) throw new ServiceH14RuntimeError('memory', 'service_h14_admission_workspace');
       const binding = admitServiceH14Input(task.request.input, bytes => {
         if (bytes === 0) { this.#bindings.delete(task); return; }
         const old = this.#bindings.get(task) ?? 0;
-        if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > bound || !this.#admits(bytes - old)) {
+        if (!this.#admits(bytes - old)) {
           throw new ServiceH14RuntimeError('memory', 'service_h14_admission_workspace');
         }
         this.#bindings.set(task, bytes);
-      }, check);
+      }, check,this.#portable);
       this.#pendingBindings.add(binding);
       try { admission = await binding; }
       finally { this.#pendingBindings.delete(binding); }
@@ -218,7 +219,11 @@ export class ServiceH14Client {
       task.admission = admission;
       task.request.inputSha256 = admission.inputSha256;
       task.request.forecastIdentity = admission.forecastIdentity;
-      if(admission.portableToll)task.request.portableTollReady=true;
+      if(admission.portableToll){
+        task.request.portableTollReady=true;
+        live.tollBytes=PORTABLE_SLICE_BYTES;
+      }
+      const bound=admission.workspaceBound;
       const capacity = 6 * (CERTIFIED_RESPONSE_PAYLOAD_CEILING + CERTIFIED_RESPONSE_METADATA_CEILING);
       if (!this.#admits(task.bytes + capacity + bound)) throw new ServiceH14RuntimeError('memory', 'service_h14_worker_clone_capacity');
       this.#reservedResponseBytes = capacity;
@@ -258,10 +263,12 @@ export class ServiceH14Client {
   #auditFinal(task: Task, output: ServiceH14Output, seal?:string, prefixProof?:string) {
     task.phase = 'audit';
     this.#auditing = task;
-    const retirement = this.#retire(true);
-    // Include audit cleanup in the same barrier used by replacement, queued
-    // requests and dispose. A cancelled waiter cannot race a new response owner.
-    this.#barrier = retirement.then(async () => {
+    // The worker sends final only after releasing request ownership. The known
+    // payload copies remain charged through audit, but no more clones are pending.
+    const quarantine=output.status==='error'||isServiceH14ResourceReason(output.reason);
+    const barrier=quarantine ? this.#retire(true) : this.#barrier;
+    if(!quarantine)this.#reservedResponseBytes=0;
+    this.#barrier = barrier.then(async () => {
       if (task.settled || this.#active !== task || this.#disposed) return;
       if (this.#terminationFailure !== undefined) throw new ServiceH14RuntimeError('worker', `service_h14_termination_failed: ${String(this.#terminationFailure)}`);
       let omitPrefix=false;
@@ -305,6 +312,7 @@ export class ServiceH14Client {
       // Verify both original seals first. Omission changes no metric, physical
       // action, or price authority and never surfaces an unaudited verdict.
       if(omitPrefix)delete output.prefixDecision;
+      this.#workerBytes=this.#workerBindingBytes=this.#workerResponseBytes=0;
       if(interruption&&reason&&(!output.current||!prefix)){
         if(task.partial)this.#finish(task,undefined,task.partial,interruption,reason);
         else this.#finish(task,new ServiceH14RuntimeError(interruption,reason));
@@ -314,6 +322,7 @@ export class ServiceH14Client {
       if (error instanceof ServiceH14DeadlineError || (error instanceof ServiceH14RuntimeError && error.code === 'deadline')) {
         this.#cancel(task, 'deadline');
       } else {
+        this.#retire(true);
         const checkpoint = preserveCurrentOnAuditRefusal(error, task.partial);
         if (checkpoint) this.#finish(task, undefined, checkpoint.output, checkpoint.interruption, (error as Error).message);
         else this.#finish(task, error instanceof ServiceH14RuntimeError ? error :
@@ -393,7 +402,7 @@ export class ServiceH14Client {
       if (message.type === 'current' && task.currentSeen) throw new Error('service_h14_duplicate_current');
       this.#responseBytes = messageBytes;
       // Current remains in the Worker while final is constructed and cloned.
-      // Both actual output pairs remain owned through retirement.
+      // Both actual output pairs remain charged through audit or retirement.
       this.#workerResponseBytes += 2 * messageBytes;
       if (message.type === 'result') {
         this.#auditFinal(task, message.output, message.priceSeal, message.prefixSeal);
@@ -428,7 +437,11 @@ export class ServiceH14Client {
     clearTimeout(this.#idle);
     try {
       let barrier: Promise<void>;
-      do { barrier = this.#barrier; await barrier; } while (barrier !== this.#barrier);
+      do {
+        barrier = this.#barrier; await barrier;
+        const next=this.#queue[0];
+        if(next&&this.#live&&(next.priceLinked||this.#live.signed!==this.#signed(next)))this.#retire();
+      } while (barrier !== this.#barrier);
       if (this.#disposed || this.#active) return;
       if (this.#terminationFailure !== undefined) {
         for (const task of this.#queue.splice(0)) this.#finish(task, new ServiceH14RuntimeError('worker', `service_h14_termination_failed: ${String(this.#terminationFailure)}`));
@@ -444,11 +457,11 @@ export class ServiceH14Client {
       task.started = performance.now();
       this.#check(task);
       if (!this.#live) {
-        const live: Live = { port: this.options.createWorker(), generation: ++this.#generation, ready: false, unlisten: () => {} };
+        const live: Live = { port: this.options.createWorker(), generation: ++this.#generation, signed:this.#signed(task), tollBytes:0, ready: false, unlisten: () => {} };
         this.#live = live;
         task.request.generation = live.generation;
         live.unlisten = live.port.listen(message => this.#onMessage(live, message), error => this.#fail(live, error, 'worker'));
-        live.port.postMessage({ type: 'init', generation: live.generation, profile: task.request.profile, ...(task.request.input.forecastPublication?.artifact && !task.request.input.legacyD0 ? {priceKey:this.#priceKey} : {}), ...(task.priceParent ? {priceParent:task.priceParent} : {}) });
+        live.port.postMessage({ type: 'init', generation: live.generation, profile: task.request.profile, ...(live.signed ? {priceKey:this.#priceKey} : {}), ...(task.priceParent ? {priceParent:task.priceParent} : {}) });
       } else {
         task.request.generation = this.#live.generation;
         if (this.#live.ready) void this.#bindAndStart(task, this.#live);
@@ -463,6 +476,7 @@ export class ServiceH14Client {
       if (this.#queue.length && !this.#active && !this.#disposed) void this.#pump();
     }
   }
+  #signed(task:Task){return !!task.request.input.forecastPublication?.artifact && !task.request.input.legacyD0;}
   request(input: ServiceH14Input, options: ServiceH14RequestOptions): Promise<ServiceH14ClientResult> {
     const parent = this.#priceParent;
     this.#priceParent = undefined;
@@ -512,7 +526,7 @@ export class ServiceH14Client {
       resolve = resolveRequest;
       reject = rejectRequest;
     });
-    const task: Task = { priceParent, request, bytes, submitted, deadlineMs, phase: 'queued', settled: false,
+    const task: Task = { priceParent, priceLinked:options.parentInputHash!==undefined, request, bytes, submitted, deadlineMs, phase: 'queued', settled: false,
       currentSeen: false, computeAcknowledged: false, observerFailures: 0, resolve, reject, ...(options.onCurrent ? { onCurrent: options.onCurrent } : {}) };
     task.timer = setTimeout(() => this.#cancel(task, 'deadline'), Math.max(0, deadlineMs - (performance.now() - submitted)));
     if (options.signal) {
@@ -533,6 +547,7 @@ export class ServiceH14Client {
     this.#retire();
     await this.#barrier;
     await Promise.allSettled([...this.#pendingBindings]);
+    this.#portable={};
   }
 }
 

@@ -1,5 +1,4 @@
 import { adaptiveDecision, adaptivePrefixDecision } from './adaptiveDecision.ts';
-import { positiveSupportCover } from './supportProof.ts';
 import { assertCertifiedForecastIdentity, sameCertifiedForecastIdentity } from '../../shared/certifiedForecastIdentity.ts';
 import { add, cmp, fromBinary64, fromWire, mul, q, sub, toNumber, type Q } from '../../shared/certifiedRational.ts';
 import { isCertifiedEventClaimable } from '../../shared/certifiedSupply.ts';
@@ -150,14 +149,14 @@ function validateCurrent(current: CertifiedCurrent, input: ServiceH14Input, sid:
 }
 
 function validateDates(output: ServiceH14Output, input: ServiceH14Input, sid: number, prices: [Q, Q, Q],
-  ranges: readonly number[], plan: JointSourcePlan, priors: readonly Q[], check: () => void): SourceProof[] {
+  ranges: readonly number[], plan: JointSourcePlan, check: () => void): SourceProof[] {
   array(output.records, 15);
   if (output.current === null) { requireThat(output.records.length === 0, 'missing_current'); return []; }
   const current = validateCurrent(output.current, input, sid, prices, check);
   const proofs: SourceProof[] = [];
   for (let day = 0; day < output.records.length; day++) {
     check(); const record = output.records[day]!;
-    object(record, ['day', 'value', 'risk', 'prefixKey', 'equalityKey'], ['exactObjective','objectiveProof','strictBurdenProof','positiveZeroKitWitness','batchEvidence']);
+    object(record, ['day', 'value', 'risk', 'prefixKey', 'equalityKey'], ['exactObjective','objectiveProof','batchEvidence']);
     requireThat(record.day === day, 'date_sequence'); text(record.prefixKey, 1024); nullableText(record.equalityKey);
     requireThat(record.prefixKey === plan.dates[day]?.prefixKey,'prefix_key');
     requireThat((record.batchEvidence!==undefined)===(day>0 && output.current.status==='use_certified'),'batch_scope');
@@ -190,19 +189,6 @@ function validateDates(output: ServiceH14Output, input: ServiceH14Input, sid: nu
       record.risk.renewedWaitUpperBound.upper >= 1 - record.risk.noFurtherWaitCertifiedMass.lower, 'risk_complement');
     const proof = sourceProof(plan,day); proofs.push(proof);
     requireThat(record.equalityKey === null || (day > 0 && proof.constant && record.equalityKey === 'point:'+sid+':'+proof.lower.join(',')),'equality_proof');
-    if(record.positiveZeroKitWitness!==undefined){
-      const witness=record.positiveZeroKitWitness;
-      object(witness,['cohort']);integer(witness.cohort,0,plan.cohortCount-1);
-      requireThat(day>0&&sid!==TERMINAL&&priors[witness.cohort]!.n>0n,'zero_kit_scope');
-      // This is the consumer's independently sealed/certified source plan,
-      // not a producer row, marginal minimum, or producer-supplied plan.
-      requireThat(plan.dates[day]!.positiveZeroKitCohort===witness.cohort,'zero_kit_reachability');
-      requireThat(record.strictBurdenProof===undefined&&record.objectiveProof===undefined,'zero_kit_conflicting_proof');
-      if(record.exactObjective!==undefined){
-        const p=wire(record.exactObjective.p,check);
-        requireThat(p.n<p.d,'zero_kit_exact_probability');
-      }
-    }
     if (day > 0 && proof.constant) requireThat(record.exactObjective !== undefined,'root_evidence_required');
     if(record.objectiveProof!==undefined){
       const corners=record.objectiveProof;
@@ -216,52 +202,6 @@ function validateDates(output: ServiceH14Output, input: ServiceH14Input, sid: nu
         requireThat(actualObjective.every((n,k)=>cmp(n,expectedObjective[k]!)===0),'corner_objective_equality');
       }
       requireThat(cmp(expectedObjective[0],q(1))===0,'corner_probability');
-    }
-    if(record.strictBurdenProof!==undefined){
-      const strict=record.strictBurdenProof;
-      requireThat(day>0&&!proof.constant&&record.exactObjective===undefined,'strict_burden_scope');
-      object(strict,['lower','upper','witness']);
-      object(strict.lower,['units','p'],['cover']);object(strict.upper,['units','objective']);
-      for(const side of ['lower','upper'] as const){
-        array(strict[side].units,3,3);
-        requireThat(strict[side].units.every((n,k)=>n===proof[side][k]),'strict_burden_support');
-      }
-      bound(strict.lower.p,1);
-      if(strict.lower.cover!==undefined){
-        const expected=positiveSupportCover(plan,day,check);
-        requireThat(expected!==undefined,'strict_burden_cover_unavailable');
-        array(strict.lower.cover,expected!.length,expected!.length);
-        for(let i=0;i<expected!.length;i++){
-          const point=strict.lower.cover[i]!;
-          object(point,['units','p']);array(point.units,3,3);bound(point.p,1);
-          requireThat(point.units.every((n,k)=>n===expected![i]![k])&&point.p.lower===1,'strict_burden_cover');
-        }
-      }else requireThat(strict.lower.p.lower===1,'strict_burden_probability');
-      const baseline=objective(strict.upper.objective,check);
-      requireThat(cmp(baseline[0],q(1))===0,'strict_burden_probability');
-      containsExact(record.value.p,q(1));
-      const witness=strict.witness;
-      object(witness,['cohort','coordinate','units','consumed'],['exactObjective']);
-      integer(witness.cohort,0,plan.cohortCount-1);
-      requireThat(priors[witness.cohort]!.n>0n,'strict_burden_prior');
-      integer(witness.coordinate,0,2);
-      const support=plan.dates[day]!.cohorts[witness.cohort]!;
-      array(witness.units,3,3);array(witness.consumed,3,3);
-      let burdenLower=q(0);
-      for(let k=0;k<3;k++){
-        const expected=k===witness.coordinate?support.minUnits[k]!:proof.upper[k]!;
-        requireThat(witness.units[k]===expected,'strict_burden_face');
-        bound(witness.consumed[k],10*witness.units[k]!);
-        burdenLower=add(burdenLower,mul(prices[k]!,fromBinary64(witness.consumed[k]!.lower)));
-      }
-      if(witness.exactObjective){
-        const face=objective(witness.exactObjective,check);
-        requireThat(cmp(face[0],q(1))===0,'strict_burden_face_probability');
-        const enclosed=makeApproxValue({estimate:1,lower:1,upper:1},witness.consumed,prices);
-        containsExact(enclosed.b,face[1]);containsExact(enclosed.c,face[2]);
-        requireThat(cmp(face[1],baseline[1])>0,'strict_burden_witness');
-      }else requireThat(cmp(burdenLower,baseline[1])>0,'strict_burden_witness');
-      requireThat(cmp(fromBinary64(record.value.b.upper),baseline[1])>0,'strict_burden_interval');
     }
     if (record.exactObjective !== undefined) {
       requireThat(day === 0 || proof.constant || record.objectiveProof!==undefined, 'unproved_exact_objective');
@@ -362,7 +302,7 @@ export function assertServiceH14Output(output:ServiceH14Output,request:ServiceH1
       certifyJointSourcePlan(admission.plan,admission.priors,{check,reserve,release(bytes){reserved-=bytes;budget.release(bytes);}});
       if(reuse)reserve(VALIDATION_SCRATCH);
     }
-    const proofs=validateDates(output,request.input,sid,prices,ranges,admission.plan,admission.priors,check);
+    const proofs=validateDates(output,request.input,sid,prices,ranges,admission.plan,check);
     validateCertificate(output,admission,proofs,{check,reserve,release(bytes){reserved-=bytes;budget.release(bytes);}});
     const accuracy=assessAccuracy(output.records,prices,'deterministic-bound',null);
     for(const key of Object.keys(accuracy) as (keyof typeof accuracy)[])requireThat(output.accuracy[key]===accuracy[key],'accuracy');
