@@ -1,0 +1,196 @@
+name: Manual Site v2 B-stats promotion and recovery (separate from v1)
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_sha:
+        description: Approved full protected-main SHA matching this workflow revision
+        required: true
+        type: string
+      operation:
+        description: Single fail-closed v2 step. Preparation never touches Cloudflare. Upload never changes traffic.
+        required: true
+        type: choice
+        default: prepare-v2-product
+        options:
+          - prepare-v2-product
+          - upload-v2-inactive
+          - activate-v2-forward
+          - restore-v1-rollback
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-site-production
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  WRANGLER_SEND_METRICS: "false"
+  WRANGLER_SEND_ERROR_REPORTS: "false"
+
+jobs:
+  prepare-v2-product:
+    if: inputs.operation == 'prepare-v2-product' && github.ref == 'refs/heads/main' && github.ref_protected && inputs.deploy_sha == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: cloudflare-site-production
+    permissions:
+      actions: read
+      contents: read
+    env:
+      V2_OPERATION: ${{ inputs.operation }}
+      V2_DEPLOY_SHA: ${{ inputs.deploy_sha }}
+      ROOT_B_STATS_SOURCE_APPROVAL_SHA256: ${{ vars.ROOT_B_STATS_SOURCE_APPROVAL_SHA256 }}
+      PRIOR_FORWARD_RUN_ID: ${{ vars.ROOT_B_STATS_PRIOR_FORWARD_RUN_ID }}
+      PRIOR_FORWARD_ARTIFACT_ID: ${{ vars.ROOT_B_STATS_PRIOR_FORWARD_ARTIFACT_ID }}
+      SOURCE_VERIFY_RUN_ID: ${{ vars.ROOT_B_STATS_SOURCE_RUN_ID }}
+      SOURCE_VERIFY_ATTEMPT: ${{ vars.ROOT_B_STATS_SOURCE_ATTEMPT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+      - name: Require exact signed protected-main source verification run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$PRIOR_FORWARD_RUN_ID" =~ ^[1-9][0-9]*$ && "$PRIOR_FORWARD_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$SOURCE_VERIFY_RUN_ID" =~ ^[1-9][0-9]*$ && "$SOURCE_VERIFY_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          test "$GITHUB_REF_PROTECTED" = true
+          gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e --arg sha "$GITHUB_SHA" \
+            '.name == "main" and .protected == true and .commit.sha == $sha and .commit.commit.verification.verified == true'
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_VERIFY_RUN_ID"
+          gh api "$api" | jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --arg attempt "$SOURCE_VERIFY_ATTEMPT" '
+            .path == ".github/workflows/site-source-verify.yml" and .head_branch == "main" and
+            .head_sha == $sha and .head_repository.full_name == $repo and (.run_attempt|tostring) == $attempt and .conclusion == "success"'
+          gh api "$api/attempts/$SOURCE_VERIFY_ATTEMPT/jobs?per_page=100" | jq -e '
+            [.jobs[] | select(.conclusion == "success") | .name] |
+            index("Reproduce sealed B and Undo recovery contracts") != null and
+            index("Site source prerequisites") != null and
+            index("Production root source (no publication)") != null and
+            index("Site source verification") != null'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.PRIOR_FORWARD_RUN_ID }}
+          artifact-ids: ${{ env.PRIOR_FORWARD_ARTIFACT_ID }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/prior-forward
+      - run: bash scripts/ci/setup-pnpm.sh
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Verify v2 promotion guard and frozen v1 custody pins
+        run: node --test scripts/ci/promote-b-stats-v2.test.mjs scripts/ci/stats-successor-source.test.mjs scripts/root-stats-product.test.mjs
+      - name: Build and verify offline v2 Site product (no publication)
+        run: node scripts/ci/promote-b-stats-v2.mjs prepare-v2-product
+      - name: Locate built product directory
+        id: product
+        run: printf 'dir=%s\n' "$(cat "$RUNNER_TEMP/v2-promote-receipt/product-path.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: root-b-stats-v2-product-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.product.outputs.dir }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: root-b-stats-v2-handoff-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/v2-promote-receipt/handoff-v2.json
+          if-no-files-found: error
+          retention-days: 90
+
+  upload-v2-inactive:
+    if: inputs.operation == 'upload-v2-inactive' && github.ref == 'refs/heads/main' && github.ref_protected && inputs.deploy_sha == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: cloudflare-site-production
+    permissions:
+      actions: read
+      contents: read
+    env:
+      V2_OPERATION: ${{ inputs.operation }}
+      V2_DEPLOY_SHA: ${{ inputs.deploy_sha }}
+      ROOT_B_STATS_SOURCE_APPROVAL_SHA256: ${{ vars.ROOT_B_STATS_SOURCE_APPROVAL_SHA256 }}
+      ROOT_B_STATS_V2_TRANSITION: ${{ vars.ROOT_B_STATS_V2_TRANSITION }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+      - run: bash scripts/ci/setup-pnpm.sh
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: node --test scripts/ci/promote-b-stats-v2.test.mjs scripts/ci/stats-successor-source.test.mjs
+      - id: grant
+        run: |
+          set -euo pipefail
+          printf 'run_id=%s\n' "$(jq -er '.productRunId' <<< "$ROOT_B_STATS_V2_TRANSITION")" >> "$GITHUB_OUTPUT"
+          printf 'artifact_id=%s\n' "$(jq -er '.productArtifactId' <<< "$ROOT_B_STATS_V2_TRANSITION")" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.grant.outputs.run_id }}
+          artifact-ids: ${{ steps.grant.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/v2-product
+      - name: Upload inactive v2 Site version only (live traffic unchanged)
+        env:
+          CLOUDFLARE_ROOT_CONTROL_READ_TOKEN: ${{ secrets.CLOUDFLARE_ROOT_CONTROL_READ_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_SITE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 15be33fd20ea78eb3d60b719be831148
+          CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+        run: node scripts/ci/promote-b-stats-v2.mjs upload-v2-inactive
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: root-b-stats-v2-inactive-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/v2-promote-receipt/upload-v2-inactive-receipt.json
+          if-no-files-found: error
+          retention-days: 90
+
+  transition-v2:
+    if: (inputs.operation == 'activate-v2-forward' || inputs.operation == 'restore-v1-rollback') && github.ref == 'refs/heads/main' && github.ref_protected && inputs.deploy_sha == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: cloudflare-site-production
+    permissions:
+      contents: read
+    env:
+      V2_OPERATION: ${{ inputs.operation }}
+      V2_DEPLOY_SHA: ${{ inputs.deploy_sha }}
+      ROOT_B_STATS_SOURCE_APPROVAL_SHA256: ${{ vars.ROOT_B_STATS_SOURCE_APPROVAL_SHA256 }}
+      ROOT_B_STATS_V2_TRANSITION: ${{ vars.ROOT_B_STATS_V2_TRANSITION }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+      - run: bash scripts/ci/setup-pnpm.sh
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: node --test scripts/ci/promote-b-stats-v2.test.mjs scripts/ci/stats-successor-source.test.mjs
+      - name: Execute single authorized v2 forward activation or v1 Site rollback
+        env:
+          CLOUDFLARE_ROOT_CONTROL_READ_TOKEN: ${{ secrets.CLOUDFLARE_ROOT_CONTROL_READ_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_SITE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 15be33fd20ea78eb3d60b719be831148
+          CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+        run: node scripts/ci/promote-b-stats-v2.mjs "${{ inputs.operation }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: root-b-stats-v2-${{ inputs.operation }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/v2-promote-receipt/${{ inputs.operation }}-receipt.json
+          if-no-files-found: error
+          retention-days: 90
