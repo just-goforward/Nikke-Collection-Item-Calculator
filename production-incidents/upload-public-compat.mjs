@@ -9,7 +9,7 @@ import {control, schedule, script, target} from '../scripts/ci/incident-canary-c
 import {routePath} from '../scripts/ci/incident-activation-control.mjs';
 import {policy} from '../scripts/ci/incident-owner.mjs';
 import {beforeIds, privateInput, publicBindings, uploadReadbacks} from '../scripts/ci/incident-owner-upload-only.mjs';
-import {account, activeTokenId, client, db, digest, immutable, name, noPreviews, root, versionId, workers, zone} from '../scripts/ci/incident-provider.mjs';
+import {account, activeTokenId, client, db, digest, name, noPreviews, root, versionId, workers, zone} from '../scripts/ci/incident-provider.mjs';
 import {api, gh, graphEnv, numeric, owner, protectedEnv, repo} from '../scripts/ci/incident-receipt.mjs';
 import {original} from '../scripts/ci/incident-recovery-id.mjs';
 import {checkOwnerDirectory, checkUndoVersion, layoutU, stageU, stageUPredecessor, undoU} from '../scripts/ci/incident-stage-u-evidence.mjs';
@@ -106,7 +106,9 @@ export async function publicTopology(read) {
   const routes = await read(routePath);
   assert(routes.length === enrolledRoutes.length && enrolledRoutes.every(([id,path,worker]) => routes.some(r => r.id === id && r.pattern === 'nikkecollection.com'+path && r.script === worker && r.request_limit_fail_open === false)), 'route inventory changed');
   const domains = await read(`${workers}/domains?service=${site}`), [domain] = domains;
-  assert(domains.length === 1 && immutable.test(domain.id) && domain.hostname === 'nikkecollection.com' && domain.zone_id === zone && domain.service === site && domain.environment === 'production' && domain.enabled === true, 'Site domain changed');
+  assert(domains.length === 1 && domain.id === 'bf3b709dde5e825ad1c0a007c190298d01b12449' &&
+    domain.hostname === 'nikkecollection.com' && domain.zone_id === zone && domain.service === site &&
+    domain.environment === 'production' && domain.enabled === true && domain.previews_enabled === false, 'Site domain changed');
   for (const [worker,from] of [[site,enrollment.recovery.site],[preview,previewFrom]]) {
     const {deployments} = await read(`${workers}/scripts/${worker}/deployments?per_page=1`);
     assert(deployments.length === 1 && deployments[0].id === from.deployment, 'Site/preview deployment changed');

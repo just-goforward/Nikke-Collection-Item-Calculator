@@ -56,7 +56,7 @@ test('active public controls: refuse route widening, cron replacement, receiver/
   const sitePath=`${workers}/scripts/${site}/deployments?per_page=1`, previewPath=`${workers}/scripts/${preview}/deployments?per_page=1`;
   const snapshot = {
     [schedule]:{schedules:[{cron:'*/5 * * * *',created_on:'2026-11-29T09:59:13.54988Z',modified_on:'2026-11-29T09:59:13.54988Z'}]},
-    [domains]:[{id:'f'.repeat(32),hostname:'nikkecollection.com',zone_id:zone,service:site,environment:'production',enabled:true}],
+    [domains]:[{id:'bf3b709dde5e825ad1c0a007c190298d01b12449',hostname:'nikkecollection.com',zone_id:zone,service:site,environment:'production',enabled:true,previews_enabled:false}],
     [routePath]:[['674a9ab856994fd1ab616255c8e27977','/api/recalculation-incident',name],['863270c636c945b8b788c329c9762f50','/preview/*',preview],
       ['483199a1890b4fb696b38d53b6d63e3c','/api/calendar',conditional],['85e95eb76fd94eeba4531b7b26caa11c','/api/joint-supply/v2',conditional]]
       .map(([id,path,script])=>({id,pattern:'nikkecollection.com'+path,script,request_limit_fail_open:false})),
@@ -68,7 +68,8 @@ test('active public controls: refuse route widening, cron replacement, receiver/
   assert.equal((await inspect(snapshot)).receiver.version,undoU.version);
   for(const change of [s=>{s[routePath][0].pattern+='*';},s=>{s[routePath][1].request_limit_fail_open=true;},s=>{s[routePath].pop();},
     s=>{s[schedule].schedules[0].modified_on='2026-12-01T00:00:00Z';},s=>{s[schedule].schedules.push(s[schedule].schedules[0]);},
-    s=>{s[domains][0].enabled=false;},s=>{s[previewPath].deployments[0].versions[0].percentage=99;},
+    s=>{s[domains][0].id='f'.repeat(40);},s=>{s[domains][0].previews_enabled=true;},s=>{s[domains][0].enabled=false;},
+    s=>{s[previewPath].deployments[0].versions[0].percentage=99;},
     s=>{s[sitePath].deployments[0].id=id;},s=>{s[receiver].deployments[0].versions[0].version_id=id;}]) {
     const state=structuredClone(snapshot);change(state);await assert.rejects(inspect(state));
   }
