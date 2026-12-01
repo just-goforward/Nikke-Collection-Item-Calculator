@@ -163,6 +163,7 @@ jobs:
     timeout-minutes: 20
     environment: cloudflare-site-production
     permissions:
+      actions: read
       contents: read
     env:
       V2_OPERATION: ${{ inputs.operation }}
@@ -181,13 +182,54 @@ jobs:
       - run: bash scripts/ci/setup-pnpm.sh
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: node --test scripts/ci/promote-b-stats-v2.test.mjs scripts/ci/stats-successor-source.test.mjs
+      - name: Locate pinned forward activation receipts
+        id: receipts
+        if: inputs.operation == 'activate-v2-forward'
+        run: |
+          set -euo pipefail
+          locators=$(jq -ers '
+            def id: if type == "string" and test("^[1-9][0-9]*\\z") then . else error("Invalid receipt artifact locator") end;
+            select(length == 1) | .[0] |
+            "upload_run_id=\(.uploadReceiptRunId | id)",
+            "upload_artifact_id=\(.uploadReceiptArtifactId | id)",
+            (select(has("rollbackReceiptRunId") or has("rollbackReceiptArtifactId")) |
+             "rollback_run_id=\(.rollbackReceiptRunId | id)", "rollback_artifact_id=\(.rollbackReceiptArtifactId | id)")
+          ' <<< "$ROOT_B_STATS_V2_TRANSITION")
+          printf '%s\n' "$locators" >> "$GITHUB_OUTPUT"
+      - name: Download pinned inactive-upload receipt
+        if: inputs.operation == 'activate-v2-forward'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.receipts.outputs.upload_run_id }}
+          artifact-ids: ${{ steps.receipts.outputs.upload_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/v2-upload-receipt
+      - name: Download pinned rollback receipt
+        if: inputs.operation == 'activate-v2-forward' && steps.receipts.outputs.rollback_run_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.receipts.outputs.rollback_run_id }}
+          artifact-ids: ${{ steps.receipts.outputs.rollback_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/v2-rollback-receipt
       - name: Execute single authorized v2 forward activation or v1 Site rollback
+        id: transition
         env:
           CLOUDFLARE_ROOT_CONTROL_READ_TOKEN: ${{ secrets.CLOUDFLARE_ROOT_CONTROL_READ_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_SITE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 15be33fd20ea78eb3d60b719be831148
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
-        run: node scripts/ci/promote-b-stats-v2.mjs "${{ inputs.operation }}"
+        run: node scripts/ci/promote-b-stats-v2.mjs "$V2_OPERATION"
+      - name: Retain provider deployment acknowledgement
+        if: always() && steps.transition.outputs.deployment_acknowledged == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: root-b-stats-v2-${{ inputs.operation }}-ack-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/v2-promote-receipt/${{ inputs.operation }}-ack.json
+          if-no-files-found: error
+          retention-days: 90
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: root-b-stats-v2-${{ inputs.operation }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}

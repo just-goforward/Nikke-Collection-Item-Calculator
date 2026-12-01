@@ -11,6 +11,7 @@ import {
   assertExactMainV2Context,
   buildInactiveUploadArgs,
   loadContract,
+  observeCloudflareLive,
   parseV2TransitionGrant,
   runForwardActivation,
   runInactiveUpload,
@@ -30,6 +31,14 @@ const compatReceiverDeployment = '11111111-2222-4333-8444-666666666666';
 const v2Version = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const v2Deployment = 'aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff';
 const rollbackDeployment = '99999999-8888-4777-8666-555555555555';
+const productSha = sha256('product-receipt');
+const uploadReceipt = {
+  operation: 'upload-v2-inactive',
+  source: sha,
+  productSha256: productSha,
+  inactiveVersionId: v2Version,
+  unchangedLiveSite: enrollment.recovery.site,
+};
 
 const validRoutes = () => ENROLLED_ROUTES.map(([id, pattern, script]) => ({
   id, pattern, script, request_limit_fail_open: false,
@@ -41,6 +50,57 @@ const validDomains = () => [{
   enabled: true,
   previews_enabled: false,
 }];
+
+const now = 1_800_000_000_000;
+const rawForwardGrant = (overrides = {}) => JSON.stringify({
+  profile: 'production-b-stats-v2-transition',
+  operation: 'activate-v2-forward',
+  source: sha,
+  repository: repo,
+  siteWorker: 'collection-kit-site-production',
+  expiresAt: now + 60000,
+  fromSiteVersion: enrollment.recovery.site.version,
+  fromSiteDeployment: enrollment.recovery.site.deployment,
+  targetVersionId: v2Version,
+  requiredReceiverVersion: compatReceiverVersion,
+  uploadReceiptRunId: '50002',
+  uploadReceiptArtifactId: '90002',
+  uploadReceiptSha256: sha256(JSON.stringify(uploadReceipt)),
+  ...overrides,
+});
+const forwardGrant = overrides => parseV2TransitionGrant(rawForwardGrant(overrides),
+  'activate-v2-forward', sha, enrollment, now);
+
+function forwardIO(fromDeployment = enrollment.recovery.site.deployment) {
+  let activeVersion = enrollment.recovery.site.version;
+  let activeDeployment = fromDeployment;
+  const calls = [];
+  const ack = { id: v2Deployment, versions: [{ version_id: v2Version, percentage: 100 }] };
+  const target = {
+    id: v2Version,
+    annotations: { 'workers/tag': sha, 'workers/message': `v2-inactive:${productSha.slice(0, 12)}` },
+  };
+  return {
+    calls, ack, target,
+    readUploadReceipt: () => JSON.stringify(uploadReceipt),
+    observeTargetVersion: async () => target,
+    observeLive: async () => ({
+      siteDeployments: [{ id: activeDeployment, versions: [{ version_id: activeVersion, percentage: 100 }] }],
+      incidentDeployments: [{ id: compatReceiverDeployment, versions: [{ version_id: compatReceiverVersion, percentage: 100 }] }],
+      incidentModuleSha256: enrollment.receiverModuleSha256,
+      routes: validRoutes(),
+      domains: validDomains(),
+    }),
+    deploySite100: async version => {
+      calls.push('deploy');
+      activeVersion = version;
+      activeDeployment = v2Deployment;
+      return ack;
+    },
+    recordDeploymentAck: record => { calls.push(record.deployment); },
+    verifyPublicReadback: async () => { calls.push('readback'); },
+  };
+}
 
 test('v2 promote workflow is isolated from v1, pins action SHAs, and keeps preparation credential-free', () => {
   const w = workflow('site-b-stats-promote-v2');
@@ -93,8 +153,6 @@ test('exact protected-main context refuses PR, wrong workflow, or mismatched dep
 });
 
 test('inactive v2 upload verifies product digest and leaves live Site 100% unchanged', async () => {
-  const now = 1_800_000_000_000;
-  const productSha = sha256('product-receipt');
   const grant = parseV2TransitionGrant(JSON.stringify({
     profile: 'production-b-stats-v2-transition',
     operation: 'upload-v2-inactive',
@@ -134,59 +192,100 @@ test('inactive v2 upload verifies product digest and leaves live Site 100% uncha
 });
 
 test('forward activation refuses old single-build incident receiver and activates only with compatible dual-build receiver', async () => {
-  const now = 1_800_000_000_000;
-  const rawGrant = (overrides = {}) => JSON.stringify({
-    profile: 'production-b-stats-v2-transition',
-    operation: 'activate-v2-forward',
-    source: sha,
-    repository: repo,
-    siteWorker: 'collection-kit-site-production',
-    expiresAt: now + 60000,
-    fromSiteVersion: enrollment.recovery.site.version,
-    fromSiteDeployment: enrollment.recovery.site.deployment,
-    targetVersionId: v2Version,
-    requiredReceiverVersion: compatReceiverVersion,
-    ...overrides,
-  });
-
-  // Grant naming the old single-build receiver must fail before any API call
-  assert.throws(() => parseV2TransitionGrant(rawGrant({ requiredReceiverVersion: enrollment.recovery.receiver.version }),
-    'activate-v2-forward', sha, enrollment, now), /compatible dual-build incident receiver/);
-
-  const grant = parseV2TransitionGrant(rawGrant(), 'activate-v2-forward', sha, enrollment, now);
-
-  // Wrong live incident module hash must refuse activation before writing
-  let writeAttempted = false;
+  assert.throws(() => forwardGrant({ requiredReceiverVersion: enrollment.recovery.receiver.version }),
+    /compatible dual-build incident receiver/);
+  const grant = forwardGrant();
+  const io = forwardIO();
   await assert.rejects(() => runForwardActivation(grant, enrollment, {
-    observeLive: async () => ({
-      siteDeployments: [{ id: enrollment.recovery.site.deployment, versions: [{ version_id: enrollment.recovery.site.version, percentage: 100 }] }],
-      incidentDeployments: [{ id: compatReceiverDeployment, versions: [{ version_id: compatReceiverVersion, percentage: 100 }] }],
-      incidentModuleSha256: '0'.repeat(64),
-      routes: validRoutes(),
-      domains: validDomains(),
-    }),
-    deploySite100: async () => { writeAttempted = true; return { id: v2Deployment }; },
-    verifyPublicReadback: async () => {},
+    ...io,
+    observeLive: async () => ({ ...await io.observeLive(), incidentModuleSha256: '0'.repeat(64) }),
   }), /module SHA-256/);
-  assert.equal(writeAttempted, false);
+  assert.deepEqual(io.calls, []);
 
-  // Compatible receiver active -> forward activation succeeds and verifies readback
-  let activeVersion = enrollment.recovery.site.version;
-  let activeDep = enrollment.recovery.site.deployment;
-  let readbackCalled = 0;
-  const res = await runForwardActivation(grant, enrollment, {
-    observeLive: async () => ({
-      siteDeployments: [{ id: activeDep, versions: [{ version_id: activeVersion, percentage: 100 }] }],
-      incidentDeployments: [{ id: compatReceiverDeployment, versions: [{ version_id: compatReceiverVersion, percentage: 100 }] }],
-      incidentModuleSha256: enrollment.receiverModuleSha256,
-      routes: validRoutes(),
-      domains: validDomains(),
-    }),
-    deploySite100: async (vid) => { activeVersion = vid; activeDep = v2Deployment; return { id: v2Deployment }; },
-    verifyPublicReadback: async () => { readbackCalled++; },
+  const res = await runForwardActivation(grant, enrollment, io);
+  assert.deepEqual(res.activeSite, { version: v2Version, deployment: v2Deployment });
+  assert.deepEqual(io.calls, ['deploy', io.ack, 'readback']);
+});
+
+test('forward activation rejects an unverified upload receipt or mismatched target version metadata before deploying', async () => {
+  const mismatchedReceipt = JSON.stringify({ ...uploadReceipt, inactiveVersionId: enrollment.recovery.site.version });
+  for (const [overrides, change, error] of [
+    [{}, io => { io.readUploadReceipt = () => mismatchedReceipt; }, /receipt digest mismatch/],
+    [{ uploadReceiptSha256: sha256(mismatchedReceipt) }, io => { io.readUploadReceipt = () => mismatchedReceipt; }, /inactive version/],
+    [{}, io => { io.target.id = enrollment.recovery.site.version; }, /target version ID/],
+    [{}, io => { io.target.annotations['workers/tag'] = 'b'.repeat(40); }, /target version tag/],
+    [{}, io => { io.target.annotations['workers/message'] = 'v2-inactive:000000000000'; }, /target version message/],
+  ]) {
+    const io = forwardIO();
+    change(io);
+    await assert.rejects(() => runForwardActivation(forwardGrant(overrides), enrollment, io), error);
+    assert.deepEqual(io.calls, []);
+  }
+});
+
+test('forward activation keeps the provider acknowledgement when deployment readback fails', async () => {
+  const io = forwardIO();
+  const observe = io.observeLive;
+  io.observeLive = async () => {
+    if (io.calls.includes('deploy')) throw new Error('live readback unavailable');
+    return observe();
+  };
+  await assert.rejects(() => runForwardActivation(forwardGrant(), enrollment, io), /live readback unavailable/);
+  assert.deepEqual(io.calls, ['deploy', io.ack]);
+});
+
+test('forward activation after rollback requires a verified receipt for the exact restored deployment', async () => {
+  const raw = JSON.stringify({
+    operation: 'restore-v1-rollback',
+    source: 'b'.repeat(40),
+    restoredSite: { version: enrollment.recovery.site.version, deployment: rollbackDeployment },
   });
-  assert.equal(res.activeSite.version, v2Version);
-  assert.equal(readbackCalled, 1);
+  const pins = {
+    fromSiteDeployment: rollbackDeployment,
+    rollbackReceiptRunId: '50003',
+    rollbackReceiptArtifactId: '90003',
+    rollbackReceiptSha256: sha256(raw),
+  };
+  assert.throws(() => forwardGrant({ fromSiteDeployment: rollbackDeployment }), /rollbackReceiptRunId/);
+  const io = forwardIO(rollbackDeployment);
+  const wrong = JSON.stringify({
+    ...JSON.parse(raw),
+    restoredSite: { version: enrollment.recovery.site.version, deployment: enrollment.recovery.site.deployment },
+  });
+  io.readRollbackReceipt = () => wrong;
+  await assert.rejects(() => runForwardActivation(forwardGrant(pins), enrollment, io), /receipt digest mismatch/);
+  await assert.rejects(() => runForwardActivation(forwardGrant({ ...pins, rollbackReceiptSha256: sha256(wrong) }), enrollment, io),
+    /rollback receipt restored Site/);
+  assert.deepEqual(io.calls, []);
+
+  io.readRollbackReceipt = () => raw;
+  const res = await runForwardActivation(forwardGrant(pins), enrollment, io);
+  assert.deepEqual(res.activeSite, { version: v2Version, deployment: v2Deployment });
+});
+
+test('live observation reads receiver module bytes from the Worker Beta Version API', async t => {
+  const account = '15be33fd20ea78eb3d60b719be831148';
+  const prefix = `/client/v4/accounts/${account}/workers`;
+  const zone = '2ed78e90cd4834066e079282aea4acb2';
+  const bytes = Buffer.from('export default {fetch(){}}');
+  const results = {
+    [`${prefix}/scripts/collection-kit-site-production/deployments?per_page=1`]: { deployments: [] },
+    [`${prefix}/scripts/collection-kit-production-incidents/deployments?per_page=1`]: {
+      deployments: [{ id: compatReceiverDeployment, versions: [{ version_id: compatReceiverVersion, percentage: 100 }] }],
+    },
+    [`/client/v4/zones/${zone}/workers/routes`]: validRoutes(),
+    [`${prefix}/domains?service=collection-kit-site-production`]: validDomains(),
+    [`${prefix}/workers/collection-kit-production-incidents/versions/${compatReceiverVersion}?include=modules`]: {
+      id: compatReceiverVersion, modules: [{ name: 'worker.js', content_base64: bytes.toString('base64') }],
+    },
+  };
+  t.mock.method(globalThis, 'fetch', async url => {
+    const { pathname, search } = new URL(url);
+    const key = pathname + search;
+    assert(Object.hasOwn(results, key), `unexpected Cloudflare endpoint: ${key}`);
+    return Response.json({ success: true, result: results[key] });
+  });
+  assert.equal((await observeCloudflareLive('test-read-token', zone)).incidentModuleSha256, sha256(bytes));
 });
 
 test('Site rollback restores exact sealed B baseline while preserving compatible incident receiver', async () => {
@@ -219,6 +318,7 @@ test('Site rollback restores exact sealed B baseline while preserving compatible
       domains: validDomains(),
     }),
     deploySite100: async (vid) => { activeVersion = vid; activeDep = rollbackDeployment; return { id: rollbackDeployment }; },
+    recordDeploymentAck: () => {},
     verifyPublicReadback: async () => {},
   });
   assert.equal(res.restoredSite.version, enrollment.recovery.site.version);
@@ -266,4 +366,8 @@ test('verifyProductReceipt checks every packaged file digest, required worker/co
   // Tamper with packaged asset
   writeFileSync(join(dir, 'dist/index.html'), Buffer.from('<html>bad</html>'));
   assert.throws(() => verifyProductReceipt(dir, sha256(raw), sha, enrollment), /size mismatch|sha256 mismatch/);
+
+  writeFileSync(join(dir, 'dist/index.html'), body);
+  writeFileSync(join(dir, 'dist/.unlisted'), 'unexpected asset');
+  assert.throws(() => verifyProductReceipt(dir, sha256(raw), sha, enrollment), /unlisted product file: dist\/\.unlisted/);
 });

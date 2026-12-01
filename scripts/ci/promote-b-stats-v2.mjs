@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { hash } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkEnrollment, checkSourceInventories, requireReviewedSuccessorBytes } from './stats-successor-source.mjs';
@@ -24,6 +24,7 @@ const hex40 = /^[0-9a-f]{40}$/;
 const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const numericRe = /^[1-9][0-9]*$/;
 const sha256 = bytes => hash('sha256', bytes);
+const inactiveMessage = productSha256 => `v2-inactive:${productSha256.slice(0, 12)}`;
 
 export const V2_OPERATIONS = Object.freeze([
   'prepare-v2-product',
@@ -81,12 +82,13 @@ export function parseV2TransitionGrant(rawJson, expectedOp, sha, enrollment, now
     assert.match(grant.productSha256 ?? '', hex64, 'productSha256 required');
   } else if (expectedOp === 'activate-v2-forward') {
     assert.equal(grant.fromSiteVersion, enrollment.recovery.site.version, 'forward activation must originate from enrolled recovery Site version');
-    assert.equal(grant.fromSiteDeployment, enrollment.recovery.site.deployment, 'forward activation must originate from enrolled recovery Site deployment');
     assert.match(grant.targetVersionId ?? '', uuidRe, 'targetVersionId UUID required');
     assert.notEqual(grant.targetVersionId, enrollment.recovery.site.version, 'targetVersionId must differ from recovery baseline');
     assert.match(grant.requiredReceiverVersion ?? '', uuidRe, 'requiredReceiverVersion UUID required');
     assert.notEqual(grant.requiredReceiverVersion, enrollment.recovery.receiver.version,
       'compatible dual-build incident receiver must be active before forward activation');
+    assertReceiptRef(grant, 'upload');
+    if (grant.fromSiteDeployment !== enrollment.recovery.site.deployment) assertReceiptRef(grant, 'rollback');
   } else if (expectedOp === 'restore-v1-rollback') {
     assert.equal(grant.targetVersionId, enrollment.recovery.site.version,
       'rollback targetVersionId must be the exact enrolled sealed B Site version');
@@ -96,6 +98,12 @@ export function parseV2TransitionGrant(rawJson, expectedOp, sha, enrollment, now
     throw new Error(`operation ${expectedOp} does not accept a transition grant`);
   }
   return grant;
+}
+
+function assertReceiptRef(grant, kind) {
+  assert.match(grant[`${kind}ReceiptRunId`] ?? '', numericRe, `${kind}ReceiptRunId required`);
+  assert.match(grant[`${kind}ReceiptArtifactId`] ?? '', numericRe, `${kind}ReceiptArtifactId required`);
+  assert.match(grant[`${kind}ReceiptSha256`] ?? '', hex64, `${kind}ReceiptSha256 required`);
 }
 
 export function assertRoutesAndDomain(routes, domains) {
@@ -139,14 +147,26 @@ export function verifyProductReceipt(productDir, expectedProductSha256, expected
   for (const required of ['worker/worker.js', 'source/site-worker/production.wrangler.toml']) {
     assert(Object.hasOwn(receipt.files, required), `missing required packaged file: ${required}`);
   }
-  for (const [rel, pin] of Object.entries(receipt.files)) {
-    assert(!rel.startsWith('/') && !rel.split('/').includes('..'), `unsafe relative path: ${rel}`);
-    const filePath = join(dir, rel);
-    assert.equal(realpathSync(filePath), filePath);
-    const bytes = readFileSync(filePath);
-    assert.equal(bytes.length, pin.bytes, `size mismatch: ${rel}`);
-    assert.equal(sha256(bytes), pin.sha256, `sha256 mismatch: ${rel}`);
+  const remaining = new Set(Object.keys(receipt.files));
+  function verifyDirectory(path, prefix) {
+    for (const entry of readdirSync(path, { withFileTypes: true })) {
+      const rel = prefix + entry.name;
+      if (rel === 'product.json') continue;
+      const entryPath = join(path, entry.name);
+      if (entry.isDirectory()) {
+        verifyDirectory(entryPath, rel + '/');
+      } else {
+        assert(entry.isFile(), `not a regular product file: ${rel}`);
+        assert(remaining.delete(rel), `unlisted product file: ${rel}`);
+        const pin = receipt.files[rel];
+        const bytes = readFileSync(entryPath);
+        assert.equal(bytes.length, pin.bytes, `size mismatch: ${rel}`);
+        assert.equal(sha256(bytes), pin.sha256, `sha256 mismatch: ${rel}`);
+      }
+    }
   }
+  verifyDirectory(dir, '');
+  assert.equal(remaining.size, 0, `missing packaged file: ${remaining.values().next().value}`);
   return receipt;
 }
 
@@ -160,7 +180,7 @@ export function buildInactiveUploadArgs(productDir, source, productSha256) {
     '--assets', join(productDir, 'dist'),
     '--no-bundle',
     '--tag', source,
-    '--message', `v2-inactive:${productSha256.slice(0, 12)}`,
+    '--message', inactiveMessage(productSha256),
   ];
 }
 
@@ -184,38 +204,75 @@ export async function runInactiveUpload(grant, enrollment, io) {
   };
 }
 
+function verifyTransitionReceipt(raw, expectedSha256, operation) {
+  assert.equal(sha256(raw), expectedSha256, `${operation} receipt digest mismatch`);
+  const receipt = JSON.parse(raw);
+  assert.equal(receipt.operation, operation, 'unexpected transition receipt operation');
+  assert.match(receipt.source ?? '', hex40, 'transition receipt source SHA required');
+  return receipt;
+}
+
+async function deployAndRecord(grant, io, message) {
+  const deployment = await io.deploySite100(grant.targetVersionId, message);
+  assert.match(deployment?.id ?? '', uuidRe, 'deployment did not return valid deployment UUID');
+  await io.recordDeploymentAck({
+    operation: grant.operation,
+    source: grant.source,
+    fromSiteVersion: grant.fromSiteVersion,
+    fromSiteDeployment: grant.fromSiteDeployment,
+    targetVersionId: grant.targetVersionId,
+    deployment,
+  });
+  return deployment.id;
+}
+
 export async function runForwardActivation(grant, enrollment, io) {
+  const recovery = enrollment.recovery.site;
+  assert.equal(grant.fromSiteVersion, recovery.version, 'forward activation must originate from enrolled recovery Site version');
+  const upload = verifyTransitionReceipt(io.readUploadReceipt(), grant.uploadReceiptSha256, 'upload-v2-inactive');
+  assert.equal(upload.source, grant.source, 'upload receipt source SHA mismatch');
+  assert.equal(upload.inactiveVersionId, grant.targetVersionId, 'target does not match receipt inactive version');
+  assert.deepEqual(upload.unchangedLiveSite, recovery, 'upload receipt recovery Site mismatch');
+  assert.match(upload.productSha256 ?? '', hex64, 'upload receipt product SHA-256 required');
+  if (grant.fromSiteDeployment !== recovery.deployment) {
+    const rollback = verifyTransitionReceipt(io.readRollbackReceipt(), grant.rollbackReceiptSha256, 'restore-v1-rollback');
+    assert.deepEqual(rollback.restoredSite, { version: recovery.version, deployment: grant.fromSiteDeployment },
+      'rollback receipt restored Site does not match requested starting deployment');
+  }
+  const target = await io.observeTargetVersion(grant.targetVersionId);
+  assert.equal(target?.id, upload.inactiveVersionId, 'target version ID mismatch');
+  assert.equal(target.annotations?.['workers/tag'], upload.source, 'target version tag mismatch');
+  assert.equal(target.annotations?.['workers/message'], inactiveMessage(upload.productSha256), 'target version message mismatch');
   const before = await io.observeLive();
   assertRoutesAndDomain(before.routes, before.domains);
   assertSingle100Deployment(before.siteDeployments, grant.fromSiteVersion, grant.fromSiteDeployment);
   assertSingle100Deployment(before.incidentDeployments, grant.requiredReceiverVersion);
   assert.equal(before.incidentModuleSha256, enrollment.receiverModuleSha256,
     'active incident receiver module SHA-256 does not match enrolled dual-build receiver');
-  const dep = await io.deploySite100(grant.targetVersionId, `v2-forward:${grant.source.slice(0, 12)}`);
-  assert.match(dep?.id ?? '', uuidRe, 'deployment did not return valid deployment UUID');
+  const deployment = await deployAndRecord(grant, io, `v2-forward:${grant.source.slice(0, 12)}`);
   const after = await io.observeLive();
-  assertSingle100Deployment(after.siteDeployments, grant.targetVersionId, dep.id);
+  assertSingle100Deployment(after.siteDeployments, grant.targetVersionId, deployment);
   assertRoutesAndDomain(after.routes, after.domains);
   await io.verifyPublicReadback();
   return {
     operation: 'activate-v2-forward',
     source: grant.source,
-    activeSite: { version: grant.targetVersionId, deployment: dep.id },
-    recoverySite: enrollment.recovery.site,
+    activeSite: { version: grant.targetVersionId, deployment },
+    recoverySite: recovery,
     activeReceiverVersion: grant.requiredReceiverVersion,
   };
 }
 
 export async function runSiteRollback(grant, enrollment, io) {
+  assert.equal(grant.targetVersionId, enrollment.recovery.site.version, 'rollback must target the enrolled recovery Site version');
   const before = await io.observeLive();
   assertRoutesAndDomain(before.routes, before.domains);
   assertSingle100Deployment(before.siteDeployments, grant.fromSiteVersion, grant.fromSiteDeployment);
   const receiverBefore = before.incidentDeployments[0];
   assert(receiverBefore?.id, 'missing live incident receiver deployment before rollback');
-  const dep = await io.deploySite100(enrollment.recovery.site.version, `v1-rollback:${grant.source.slice(0, 12)}`);
-  assert.match(dep?.id ?? '', uuidRe, 'rollback did not return valid deployment UUID');
+  const deployment = await deployAndRecord(grant, io, `v1-rollback:${grant.source.slice(0, 12)}`);
   const after = await io.observeLive();
-  assertSingle100Deployment(after.siteDeployments, enrollment.recovery.site.version, dep.id);
+  assertSingle100Deployment(after.siteDeployments, enrollment.recovery.site.version, deployment);
   assertRoutesAndDomain(after.routes, after.domains);
   // Site rollback must leave the compatible incident receiver active until open tabs drain
   // and receiver-restore-guard.mjs confirms incompatible_outbox = 0.
@@ -225,7 +282,7 @@ export async function runSiteRollback(grant, enrollment, io) {
   return {
     operation: 'restore-v1-rollback',
     source: grant.source,
-    restoredSite: { version: enrollment.recovery.site.version, deployment: dep.id },
+    restoredSite: { version: enrollment.recovery.site.version, deployment },
     preservedReceiverDeployment: receiverBefore.id,
     nextReceiverRestoreGuard: 'node production-incidents/receiver-restore-guard.mjs sql',
   };
@@ -249,7 +306,7 @@ async function cfRequest(token, method, path, body) {
   return json.result;
 }
 
-async function observeCloudflareLive(readToken, zoneId) {
+export async function observeCloudflareLive(readToken, zoneId) {
   const [siteDeps, incidentDeps, routes, domains] = await Promise.all([
     cfRequest(readToken, 'GET', `/accounts/${accountId}/workers/scripts/${siteWorker}/deployments?per_page=1`),
     cfRequest(readToken, 'GET', `/accounts/${accountId}/workers/scripts/${incidentWorker}/deployments?per_page=1`),
@@ -261,8 +318,9 @@ async function observeCloudflareLive(readToken, zoneId) {
   let incidentModuleSha256 = null;
   if (activeIncidentVersion && uuidRe.test(activeIncidentVersion)) {
     const ver = await cfRequest(readToken, 'GET',
-      `/accounts/${accountId}/workers/scripts/${incidentWorker}/versions/${activeIncidentVersion}?include=modules`);
-    const mod = (ver.resources?.script?.modules ?? ver.modules ?? []).find(m => m.name === 'worker.js');
+      `/accounts/${accountId}/workers/workers/${incidentWorker}/versions/${activeIncidentVersion}?include=modules`);
+    assert.equal(ver.id, activeIncidentVersion, 'incident receiver version ID mismatch');
+    const mod = ver.modules?.find(m => m.name === 'worker.js');
     if (mod?.content_base64) incidentModuleSha256 = sha256(Buffer.from(mod.content_base64, 'base64'));
   }
   return {
@@ -334,6 +392,10 @@ async function main() {
 
   const io = {
     observeLive: () => observeCloudflareLive(readToken, zoneId),
+    readUploadReceipt: () => readFileSync(resolve(env.RUNNER_TEMP, 'v2-upload-receipt/upload-v2-inactive-receipt.json')),
+    readRollbackReceipt: () => readFileSync(resolve(env.RUNNER_TEMP, 'v2-rollback-receipt/restore-v1-rollback-receipt.json')),
+    observeTargetVersion: versionId => cfRequest(readToken, 'GET',
+      `/accounts/${accountId}/workers/workers/${siteWorker}/versions/${versionId}`),
     verifyProduct: (sha, src, enr) => verifyProductReceipt(resolve(env.RUNNER_TEMP, 'v2-product'), sha, src, enr),
     uploadInactiveVersion: () => {
       const productDir = resolve(env.RUNNER_TEMP, 'v2-product');
@@ -356,6 +418,10 @@ async function main() {
     deploySite100: (versionId, message) => cfRequest(writeToken, 'POST',
       `/accounts/${accountId}/workers/scripts/${siteWorker}/deployments`,
       { strategy: 'percentage', versions: [{ version_id: versionId, percentage: 100 }], annotations: { 'workers/message': message } }),
+    recordDeploymentAck: ack => {
+      writeFileSync(join(outDir, `${mode}-ack.json`), JSON.stringify(ack, null, 2) + '\n', { flag: 'wx', flush: true });
+      appendFileSync(env.GITHUB_OUTPUT, 'deployment_acknowledged=true\n');
+    },
     verifyPublicReadback: verifyPublicSiteReadback,
   };
 

@@ -6,7 +6,6 @@ on:
   workflow_dispatch:
 
 permissions:
-  actions: write
   contents: read
 
 env:
@@ -21,6 +20,10 @@ jobs:
     if: github.ref == 'refs/heads/main' && vars.FORECAST_COLLECTOR_STAGING_URL != ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      emergency_action: ${{ steps.action.outputs.emergency_action }}
+    env:
+      FORECAST_COLLECTOR_ORIGIN: https://collection-kit-forecast-collector-staging.tbvj159.workers.dev
     defaults:
       run:
         working-directory: budget-monitor
@@ -119,9 +122,14 @@ jobs:
           [[ "$CLOUDFLARE_USAGE_GUARD_URL" =~ ^https://[^/]+$ ]]
           curl --silent --show-error --fail-with-body --connect-timeout 5 --max-time 20 \
             "$CLOUDFLARE_USAGE_GUARD_URL/health" > "$RUNNER_TEMP/usage-guard-health.json"
-          echo "action=$(jq -er '.effectiveAction' "$RUNNER_TEMP/usage-guard-health.json")" >> "$GITHUB_OUTPUT"
-          jq -e '.ok == true and (.state.action | type == "string")' \
-            "$RUNNER_TEMP/usage-guard-health.json" >/dev/null
+          action=$(jq -ers '
+            select(length == 1) | .[0]
+            | select(.ok == true and (.state.action | type == "string"))
+            | .effectiveAction
+            | select(. == "normal" or . == "warning" or . == "disable_staging" or
+                     . == "disable_forecast_production" or . == "disable_statistics_writes" or . == "hard_stop")
+          ' "$RUNNER_TEMP/usage-guard-health.json")
+          printf 'action=%s\n' "$action" >> "$GITHUB_OUTPUT"
 
       - name: Evaluate current account-wide Paid quota
         id: budget
@@ -143,6 +151,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$FORECAST_COLLECTOR_URL" == "$FORECAST_COLLECTOR_ORIGIN" ]] || {
+            echo "Forecast collector URL does not match the pinned staging origin." >&2
+            exit 1
+          }
           status=$(curl --silent --show-error --connect-timeout 5 --max-time 20 \
             --output "$RUNNER_TEMP/canary-probe.json" --write-out "%{http_code}" \
             -H "Authorization: Bearer $FORECAST_COLLECTOR_ADMIN_TOKEN" \
@@ -152,7 +164,7 @@ jobs:
             echo "Canary probe returned HTTP $status." >&2
             exit 1
           }
-          readarray -t state < <(node --input-type=module - "$RUNNER_TEMP/canary-probe.json" <<'NODE'
+          state=$(node --input-type=module - "$RUNNER_TEMP/canary-probe.json" <<'NODE'
           import { readFileSync } from "node:fs";
           const report = JSON.parse(readFileSync(process.argv[2], "utf8"));
           const now = Date.now();
@@ -163,18 +175,15 @@ jobs:
           const elapsed = active ? now - start : -1;
           const halfHour = 30 * 60 * 1000;
           const earlyCheckDue = active && [2, 4, 6].some((hour) => elapsed >= hour * 60 * 60 * 1000 && elapsed < hour * 60 * 60 * 1000 + halfHour);
-          console.log(String(active));
-          console.log(String(earlyCheckDue));
+          if (active && (typeof report.canaryId !== "string" || !/^fc-[0-9a-f]{32}$/.test(report.canaryId))) {
+            throw new Error("Invalid active canary ID");
+          }
+          console.log(`active=${active}`);
+          console.log(`early_check_due=${earlyCheckDue}`);
+          if (active) console.log(`canary_id=${report.canaryId}`);
           NODE
           )
-          active="${state[0]:-false}"
-          early_check_due="${state[1]:-false}"
-          echo "active=$active" >> "$GITHUB_OUTPUT"
-          echo "early_check_due=$early_check_due" >> "$GITHUB_OUTPUT"
-          if [[ "$active" == "true" ]]; then
-            jq -r '"canary_id=" + .canaryId, "poll_mode=" + .pollMode' \
-              "$RUNNER_TEMP/canary-probe.json" >> "$GITHUB_OUTPUT"
-          fi
+          printf '%s\n' "$state" >> "$GITHUB_OUTPUT"
 
       - name: Read and validate the exact canary report
         if: steps.canary.outputs.active == 'true' && steps.canary.outputs.early_check_due == 'true'
@@ -185,7 +194,14 @@ jobs:
           FORECAST_COLLECTOR_ADMIN_TOKEN: ${{ secrets.FORECAST_COLLECTOR_ADMIN_TOKEN }}
           FORECAST_CANARY_ID: ${{ steps.canary.outputs.canary_id }}
           FORECAST_CANARY_REPORT_OUTPUT: ${{ runner.temp }}/forecast-canary-report.json
-        run: npm run check:forecast-canary
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$FORECAST_COLLECTOR_URL" == "$FORECAST_COLLECTOR_ORIGIN" ]] || {
+            echo "Forecast collector URL does not match the pinned staging origin." >&2
+            exit 1
+          }
+          npm run check:forecast-canary
 
       - name: Verify statistics production D1 remains readable
         if: steps.canary.outputs.active == 'true' && steps.guard.outcome == 'success' && steps.guard.outputs.action != 'hard_stop' && steps.budget.outputs.budget_action != 'hard_stop'
@@ -291,53 +307,24 @@ jobs:
       - name: Record Paid quota status
         if: always()
         shell: bash
+        env:
+          GUARD_ACTION: ${{ steps.guard.outputs.action || 'unavailable' }}
+          BUDGET_ACTION: ${{ steps.budget.outputs.budget_action || 'unavailable' }}
+          CURRENT_PERCENT: ${{ steps.budget.outputs.current_percent || 'unknown' }}
+          PROJECTED_PERCENT: ${{ steps.budget.outputs.projected_percent || 'unknown' }}
+          CANARY_ACTIVE: ${{ steps.canary.outputs.active || 'false' }}
+          STOP_STAGING: ${{ steps.action.outputs.stop_staging || 'unknown' }}
         run: |
           {
             echo "### Cloudflare Paid quota watchdog"
-            echo "- Guard: \`${{ steps.guard.outputs.action || 'unavailable' }}\`"
-            echo "- Measured action: \`${{ steps.budget.outputs.budget_action || 'unavailable' }}\`"
-            echo "- Current utilization: \`${{ steps.budget.outputs.current_percent || 'unknown' }}%\`"
-            echo "- Projected utilization: \`${{ steps.budget.outputs.projected_percent || 'unknown' }}%\`"
-            echo "- Active canary: \`${{ steps.canary.outputs.active || 'false' }}\`"
-            echo "- Staging stop requested: \`${{ steps.action.outputs.stop_staging || 'unknown' }}\`"
+            printf -- '- Guard: `%s`\n' "$GUARD_ACTION"
+            printf -- '- Measured action: `%s`\n' "$BUDGET_ACTION"
+            printf -- '- Current utilization: `%s%%`\n' "$CURRENT_PERCENT"
+            printf -- '- Projected utilization: `%s%%`\n' "$PROJECTED_PERCENT"
+            printf -- '- Active canary: `%s`\n' "$CANARY_ACTIVE"
+            printf -- '- Staging stop requested: `%s`\n' "$STOP_STAGING"
             echo "- Automatic staging/D1 deployment is retired; staging stops rely on existing Usage Guard runtime gating."
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Request protected production Cron stop
-        if: always() && steps.action.outputs.emergency_action != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          EMERGENCY_ACTION: ${{ steps.action.outputs.emergency_action }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          requested_rank() {
-            case "$1" in
-              disable_forecast_production) echo 3 ;;
-              disable_statistics_writes) echo 4 ;;
-              hard_stop) echo 5 ;;
-              *) echo -1 ;;
-            esac
-          }
-          required_rank=$(requested_rank "$EMERGENCY_ACTION")
-          active_rank=$(gh api \
-            "repos/${{ github.repository }}/actions/workflows/cloudflare-quota-emergency-stop.yml/runs?per_page=30" \
-            --jq '[.workflow_runs[] | select(.status != "completed") | .display_title] | map(
-              if contains("hard_stop") then 5
-              elif contains("disable_statistics_writes") then 4
-              elif contains("disable_forecast_production") then 3
-              else -1 end
-            ) | max // -1')
-          if (( active_rank >= required_rank )); then
-            echo "An equal or stricter protected emergency-stop run is already active." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          gh workflow run cloudflare-quota-emergency-stop.yml \
-            --ref main \
-            -f requested_action="$EMERGENCY_ACTION" \
-            -f source_run_id="${{ github.run_id }}"
-          echo "Requested protected emergency action \`$EMERGENCY_ACTION\`; cloudflare-production approval remains required." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Send direct Discord runtime budget alert
         if: always() && steps.action.outputs.alert == 'true'
@@ -345,12 +332,12 @@ jobs:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_FORECAST_BOT_TOKEN }}
           DISCORD_ALERT_CHANNEL_ID: ${{ vars.DISCORD_FORECAST_ALERT_CHANNEL_ID }}
           GUARD_EFFECTIVE_ACTION: ${{ steps.guard.outputs.action || 'unavailable' }}
+          REASONS: ${{ steps.action.outputs.reasons }}
         shell: bash
         run: |
           set -euo pipefail
-          reasons="${{ steps.action.outputs.reasons }}"
           payload=$(jq -n \
-            --arg content "D1 runtime budget alert. Automatic staging/D1 deployment is retired; staging stops rely on existing Usage Guard runtime gating. Observed effective Usage Guard action: $GUARD_EFFECTIVE_ACTION. Reasons: $reasons. Run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --arg content "D1 runtime budget alert. Automatic staging/D1 deployment is retired; staging stops rely on existing Usage Guard runtime gating. Observed effective Usage Guard action: $GUARD_EFFECTIVE_ACTION. Reasons: $REASONS. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             '{content:$content,allowed_mentions:{parse:[]}}')
           curl --silent --show-error --fail-with-body --connect-timeout 5 --max-time 20 \
             -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
@@ -365,3 +352,46 @@ jobs:
       - name: Record inactive watchdog
         if: steps.canary.outputs.active != 'true'
         run: echo "No active v10 Forecast staging canary was found; monthly Paid quota monitoring still ran." >> "$GITHUB_STEP_SUMMARY"
+
+  dispatch-emergency-stop:
+    needs: watch-staging
+    if: ${{ !cancelled() && needs.watch-staging.outputs.emergency_action != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Request protected production Cron stop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EMERGENCY_ACTION: ${{ needs.watch-staging.outputs.emergency_action }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          requested_rank() {
+            case "$1" in
+              disable_forecast_production) echo 3 ;;
+              disable_statistics_writes) echo 4 ;;
+              hard_stop) echo 5 ;;
+              *) echo -1 ;;
+            esac
+          }
+          required_rank=$(requested_rank "$EMERGENCY_ACTION")
+          (( required_rank >= 3 )) || exit 1
+          active_rank=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/cloudflare-quota-emergency-stop.yml/runs?per_page=30" \
+            --jq '[.workflow_runs[] | select(.status != "completed") | .display_title] | map(
+              if contains("hard_stop") then 5
+              elif contains("disable_statistics_writes") then 4
+              elif contains("disable_forecast_production") then 3
+              else -1 end
+            ) | max // -1')
+          if (( active_rank >= required_rank )); then
+            echo "An equal or stricter protected emergency-stop run is already active." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh workflow run cloudflare-quota-emergency-stop.yml --repo "$GITHUB_REPOSITORY" \
+            --ref main \
+            -f requested_action="$EMERGENCY_ACTION" \
+            -f source_run_id="$GITHUB_RUN_ID"
+          echo "Requested protected emergency action \`$EMERGENCY_ACTION\`; cloudflare-production approval remains required." >> "$GITHUB_STEP_SUMMARY"
