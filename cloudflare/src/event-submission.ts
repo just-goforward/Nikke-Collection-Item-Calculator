@@ -37,20 +37,20 @@ export async function handleEvent(request: Request, env: WorkerEnv) {
   if (!parsedPayload.success) {
     const envelope = securityEnvelope(payload);
     if (!envelope) throw new HttpError(400, "invalid_payload");
-    await verifyTurnstile(request, env, envelope.turnstileToken, envelope.eventKind);
     await assertQuotaAllows(env, "statistics_write");
+    await verifyTurnstile(request, env, envelope.turnstileToken, envelope.eventKind);
     const rejection = classifyRejectedPayload(envelope);
     await commitSubmissionRejection(env, rejection, now);
     throw new HttpError(400, rejection.rejectionCode);
   }
 
+  await assertQuotaAllows(env, "statistics_write");
   await verifyTurnstile(
     request,
     env,
     parsedPayload.data.turnstileToken,
     parsedPayload.data.event.kind,
   );
-  await assertQuotaAllows(env, "statistics_write");
 
   let normalized: ReturnType<typeof validatePayload>;
   try {

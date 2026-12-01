@@ -33,6 +33,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("rejects the admin secret without a Bearer scheme before attempting a refresh", async () => {
+  const request = new Request("https://guard.test/admin/refresh", {
+    method: "POST", headers: { Authorization: testEnv.ADMIN_TOKEN },
+  }) as unknown as Parameters<typeof worker.fetch>[0];
+  const response = await worker.fetch(request, testEnv);
+  expect(response.status).toBe(401);
+  expect(await response.json()).toEqual({ error: "unauthorized" });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 describe("atomic usage guard transitions", () => {
   it("matches transitionAction for initial, same-period, rollover and pending-release states", async () => {
     const oldPeriod = "2026-08-15T00:00:00.000Z";

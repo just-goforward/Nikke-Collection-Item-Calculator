@@ -66,7 +66,8 @@ describe("stats observer D1 integration", () => {
   it("records a failed invocation when the usage guard rejects the poll", async () => {
     await seedGuard(env.GUARD_DB, NOW - 2 * 60 * 60_000);
 
-    await expect(runObserver(observerEnv(), NOW, { now: () => NOW })).rejects.toThrow(
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ id: "987654321098765432" }));
+    await expect(runObserver(observerEnv(), NOW, { fetchImpl, now: () => NOW })).rejects.toThrow(
       "telemetry_budget_disabled",
     );
 
@@ -553,7 +554,8 @@ describe("stats observer D1 integration", () => {
     await seedGuard(env.GUARD_DB, NOW - 2 * 60 * 60_000);
 
     // The poll error still propagates, and the broken failure record is separately logged.
-    await expect(runObserver(observerEnv(), NOW, { now: () => NOW })).rejects.toThrow(
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ id: "987654321098765432" }));
+    await expect(runObserver(observerEnv(), NOW, { fetchImpl, now: () => NOW })).rejects.toThrow(
       "telemetry_budget_disabled",
     );
     expect(errorLog.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
@@ -569,42 +571,49 @@ describe("stats observer D1 integration", () => {
     [0, true],
     [1, true],
     [2, true],
-  ] as const)("fails closed on source %i overflow with baseline=%s", async (source, baseline) => {
+  ] as const)("observes all rows across a same-timestamp page boundary in source %i with baseline=%s", async (source, baseline) => {
     if (baseline) await runObserver(observerEnv(), NOW, { now: () => NOW });
     const seconds = Math.floor(NOW / 1_000);
     await seedSources(500, 1, seconds);
     await sourceStatements("f".repeat(40), 1, seconds)[source].run();
-    const tracked = trackedEnv();
-    const fetchImpl = vi.fn<typeof fetch>();
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ id: "987654321098765432" }));
     await expect(
-      runObserver(tracked.env, NOW + 60_000, {
+      runObserver(observerEnv(), NOW + 60_000, {
         fetchImpl,
         now: () => NOW + 60_000,
       }),
-    ).rejects.toThrow("observer_source_overflow");
-    expect(tracked.calls().length).toBe(8);
-    expect(tracked.observer.calls.some((call) => call.kind === "batch")).toBe(false);
+    ).resolves.toEqual(baseline ? { rows: 1503, deltas: 1501, alerts: 20 } : { baselineInitialized: true, rows: 1503 });
     expect(
       await env.OBSERVER_DB.prepare(
         "SELECT COUNT(*) AS count FROM observer_source_cursors",
       ).first(),
-    ).toEqual({ count: baseline ? 2 : 0 });
+    ).toEqual({ count: 1503 });
     expect(
       await env.OBSERVER_DB.prepare("SELECT COUNT(*) AS count FROM observer_alerts").first(),
-    ).toEqual({ count: 0 });
+    ).toEqual({ count: baseline ? 1501 : 0 });
     expect(
       await env.OBSERVER_DB.prepare("SELECT baseline_initialized FROM observer_state").first(),
-    ).toEqual({ baseline_initialized: baseline ? 1 : 0 });
-    expect(fetchImpl).not.toHaveBeenCalled();
+    ).toEqual({ baseline_initialized: 1 });
+    expect(fetchImpl).toHaveBeenCalledTimes(baseline ? 20 : 0);
   });
 
-  it.each(["hard_stop", "stale", "hash_mismatch", "invalid_evidence"])(
+  it("delivers a critical stale-Guard alert at 45 minutes without polling Stats", async () => {
+    await seedGuard(env.GUARD_DB, NOW - 45 * 60_000);
+    const tracked = trackedEnv();
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ id: "987654321098765432" }));
+    await expect(runObserver(tracked.env, NOW, { fetchImpl, now: () => NOW })).rejects.toThrow("telemetry_budget_disabled");
+    expect(tracked.stats.calls).toEqual([]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(String(fetchImpl.mock.calls[0]?.[1]?.body)).toContain("usage_guard_state_stale");
+    expect(await env.OBSERVER_DB.prepare("SELECT severity,send_status FROM observer_alerts").first())
+      .toEqual({ severity: "critical", send_status: "sent" });
+  });
+
+  it.each(["hard_stop", "hash_mismatch", "invalid_evidence"])(
     "keeps negative guard evidence %s ahead of all optional reads and writes",
     async (condition) => {
       if (condition === "hard_stop") {
         await env.GUARD_DB.prepare("UPDATE usage_guard_state SET action='hard_stop'").run();
-      } else if (condition === "stale") {
-        await seedGuard(env.GUARD_DB, NOW - 45 * 60_000);
       } else if (condition === "hash_mismatch") {
         await env.GUARD_DB.prepare("UPDATE usage_guard_state SET evidence_hash=?")
           .bind("f".repeat(64))
@@ -621,7 +630,7 @@ describe("stats observer D1 integration", () => {
       expect(tracked.stats.calls).toEqual([]);
       expect(tracked.observer.calls.map((call) => call.kind)).toEqual(["run", "run"]);
       expect(tracked.guard.calls.length).toBe(
-        condition === "hard_stop" || condition === "stale" ? 1 : 2,
+        condition === "hard_stop" ? 1 : 2,
       );
       expect(await env.OBSERVER_DB.prepare("SELECT status FROM observer_runs").first()).toEqual({
         status: "failure",

@@ -14,7 +14,7 @@ export type AnalyticsDatabase = {
 // SQL source is unexecuted here; actual D1 function/batch/constraint verification is an apply gate.
 const DB_NOW = "(CAST(strftime('%s','now') AS INTEGER)*1000+1000)";
 const TABLES = ["decision_analytics_episodes", "decision_analytics_dedupe", "decision_analytics_daily", "decision_analytics_budget"] as const;
-export const CLEANUP_ROWS_PER_TABLE = 100;
+export const CLEANUP_ROWS_PER_TABLE = 1_000;
 export const HEALTH_ROWS_PER_TABLE = 101;
 
 export class D1DecisionAnalyticsStore implements AnalyticsStore {

@@ -176,7 +176,7 @@ export function recordDeltaStatement(
   );
 }
 
-export async function dueAlerts(env: StatsObserverEnv, now: string) {
+export async function dueAlerts(env: StatsObserverEnv, now: string, fingerprint?: string) {
   const result = await env.OBSERVER_DB.prepare(
     `SELECT fingerprint, source_kind, severity, error_code, state, context_json,
             first_seen, last_seen, window_started_at, window_count, total_count, last_sent_at,
@@ -184,10 +184,11 @@ export async function dueAlerts(env: StatsObserverEnv, now: string) {
      FROM observer_alerts
      WHERE state IN ('open', 'resolved') AND send_status = 'pending'
        AND next_send_at IS NOT NULL AND next_send_at <= ?
+       ${fingerprint === undefined ? "" : "AND fingerprint = ?"}
      ORDER BY CASE severity WHEN 'critical' THEN 0 ELSE 1 END, first_seen ASC
      LIMIT 20`,
   )
-    .bind(now)
+    .bind(now, ...(fingerprint === undefined ? [] : [fingerprint]))
     .all<ObserverAlertRow>();
   return result.results ?? [];
 }

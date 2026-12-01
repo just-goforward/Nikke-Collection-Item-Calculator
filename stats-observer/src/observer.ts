@@ -1,7 +1,10 @@
 import { errorCode, persistedErrorCode } from "../../shared/errorCodes";
+import { canonicalPublicationJson as canonicalIdentity } from "../../shared/canonicalPublicationJson";
+import { sha256Hex } from "../../shared/cryptoHash";
 import {
-  assertUsageAllowed,
+  assertUsageStateAllows,
   readUsageGuardEvidence,
+  readUsageGuardState,
   UsageGuardError,
 } from "../../shared/usageGuard";
 import {
@@ -37,6 +40,7 @@ import type {
 } from "./types";
 
 const OVERLAP_SECONDS = 35 * 60;
+const SOURCE_PAGE_SIZE = 500;
 
 export async function runObserver(
   env: StatsObserverEnv,
@@ -51,27 +55,30 @@ export async function runObserver(
   if (!(await beginRun(env, runId, scheduledAt, now))) return { duplicate: true };
 
   try {
-    const guardAccess = await assertUsageAllowed(env.GUARD_DB, "statistics_read", nowMs);
-    if (nowMs - Date.parse(guardAccess.observedAt) >= 45 * 60_000) {
+    const guardState = await readUsageGuardState(env.GUARD_DB);
+    if (nowMs - Date.parse(guardState.observedAt) >= 45 * 60_000) {
+      await alertStaleGuard(env, guardState.observedAt, now, options.fetchImpl);
       throw new UsageGuardError("hard_stop");
     }
+    assertUsageStateAllows(guardState, "statistics_read", nowMs);
     const guard = await readUsageGuardEvidence(env.GUARD_DB);
     const baseline = await isBaselineInitialized(env);
     const observations = await readObservations(
       env,
       baseline ? Math.floor(nowMs / 1_000) - OVERLAP_SECONDS : 0,
+      Math.floor(nowMs / 1_000),
       guard,
     );
     const hashed = await Promise.all(
-      observations.map(async (observation) => ({
-        observation,
-        canonicalIdentity: canonicalIdentity(observation.identity),
-        rowHash: await hashIdentity(observation.identity),
-        fingerprint: await hashIdentity({
-          environment: env.ENVIRONMENT,
-          ...observation.fingerprintIdentity,
-        }),
-      })),
+      observations.map(async (observation) => {
+        const identity = canonicalIdentity(observation.identity);
+        return {
+          observation,
+          canonicalIdentity: identity,
+          rowHash: await sha256Hex(identity),
+          fingerprint: await hashIdentity({ environment: env.ENVIRONMENT, ...observation.fingerprintIdentity }),
+        };
+      }),
     );
 
     if (!baseline) {
@@ -282,34 +289,54 @@ async function mergeIntegrity(
   mergeDelta(pending, fingerprint, observation, 1);
 }
 
+async function alertStaleGuard(env: StatsObserverEnv, observedAt: string, now: string, fetchImpl?: typeof fetch) {
+  const source = "usage_guard", errorCode = "usage_guard_state_stale";
+  const identity = { source, errorCode, environment: env.ENVIRONMENT, observedAt };
+  const observation: SourceObservation = {
+    sourceKind: source, identity, fingerprintIdentity: identity, errorCode,
+    immediateCritical: true, alertable: true, events: 1,
+    firstSeen: Math.floor(Date.parse(observedAt) / 1_000), lastSeen: Math.floor(Date.parse(now) / 1_000),
+    context: { guardObservedAt: observedAt, ageMinutes: Math.floor((Date.parse(now) - Date.parse(observedAt)) / 60_000) },
+  };
+  console.error(JSON.stringify({ level: "error", event: errorCode, environment: env.ENVIRONMENT, ...observation.context }));
+  const fingerprint = await hashIdentity(identity);
+  const current = await alertStateStatement(env, fingerprint).first<Record<string, unknown>>();
+  if (!current) await recordDeltaStatement(env, observation, fingerprint, 1, now, null).run();
+  await flushAlerts(env, now, fetchImpl, fingerprint);
+}
+
+async function readSource<T extends { last_seen: number }>(
+  db: D1Database, table: string, cutoff: number, through: number, observe: (row: T) => SourceObservation,
+) {
+  const observations = new Map<number, SourceObservation>();
+  let lastSeen = cutoff - 1, lastId = 0;
+  for (;;) {
+    const { results } = await db.prepare(
+      `SELECT rowid AS page_id, * FROM ${table}
+       WHERE last_seen >= ? AND last_seen <= ? AND (last_seen, rowid) > (?, ?)
+       ORDER BY last_seen, rowid LIMIT ${SOURCE_PAGE_SIZE + 1}`,
+    ).bind(cutoff, through, lastSeen, lastId).all<T & { page_id: number }>();
+    for (const { page_id, ...row } of results.slice(0, SOURCE_PAGE_SIZE)) {
+      lastSeen = row.last_seen;
+      lastId = page_id;
+      observations.set(page_id, observe(row as unknown as T));
+    }
+    if (results.length <= SOURCE_PAGE_SIZE) return observations.values();
+  }
+}
+
 async function readObservations(
   env: StatsObserverEnv,
   cutoff: number,
+  through: number,
   guard: Awaited<ReturnType<typeof readUsageGuardEvidence>>,
 ) {
-  const predicate = "WHERE last_seen >= ?";
-  const bind = <T>(query: string) => {
-    return env.STATS_DB.prepare(query).bind(cutoff).all<T>();
-  };
   const [failures, rejections, delivery] = await Promise.all([
-    bind<FailureAggregateRow>(
-      `SELECT * FROM solver_failure_aggregates_game_day ${predicate} ORDER BY last_seen ASC LIMIT 501`,
-    ),
-    bind<RejectionAggregateRow>(
-      `SELECT * FROM stats_submission_rejection_aggregates_game_day ${predicate} ORDER BY last_seen ASC LIMIT 501`,
-    ),
-    bind<DeliveryAggregateRow>(
-      `SELECT * FROM stats_delivery_health_aggregates_game_day ${predicate} ORDER BY last_seen ASC LIMIT 501`,
-    ),
+    readSource<FailureAggregateRow>(env.STATS_DB, "solver_failure_aggregates_game_day", cutoff, through, failureObservation),
+    readSource<RejectionAggregateRow>(env.STATS_DB, "stats_submission_rejection_aggregates_game_day", cutoff, through, rejectionObservation),
+    readSource<DeliveryAggregateRow>(env.STATS_DB, "stats_delivery_health_aggregates_game_day", cutoff, through, deliveryObservation),
   ]);
-  const failureRows = boundedRows(failures.results);
-  const rejectionRows = boundedRows(rejections.results);
-  const deliveryRows = boundedRows(delivery.results);
-  const observations: SourceObservation[] = [
-    ...failureRows.map(failureObservation),
-    ...rejectionRows.map(rejectionObservation),
-    ...deliveryRows.map(deliveryObservation),
-  ];
+  const observations = [...failures, ...rejections, ...delivery];
 
   const scriptName =
     env.ENVIRONMENT === "production" ? "collection-kit-stats" : "collection-kit-stats-staging";
@@ -340,11 +367,6 @@ async function readObservations(
     );
   }
   return observations;
-}
-
-function boundedRows<T>(rows: T[] | undefined) {
-  if ((rows?.length ?? 0) > 500) throw new Error("observer_source_overflow");
-  return rows ?? [];
 }
 
 function mergeDelta(
@@ -380,8 +402,8 @@ function mergeDelta(
   if (!current.contexts.includes(context)) current.contexts.push(context);
 }
 
-async function flushAlerts(env: StatsObserverEnv, now: string, fetchImpl?: typeof fetch) {
-  const alerts = await dueAlerts(env, now);
+async function flushAlerts(env: StatsObserverEnv, now: string, fetchImpl?: typeof fetch, fingerprint?: string) {
+  const alerts = await dueAlerts(env, now, fingerprint);
   for (const alert of alerts) {
     try {
       const messageId = await deliverAlert(env, alert, fetchImpl, Date.parse(now));
@@ -398,18 +420,8 @@ async function flushAlerts(env: StatsObserverEnv, now: string, fetchImpl?: typeo
   return alerts.length;
 }
 
-async function hashIdentity(identity: Record<string, string | number>) {
-  const canonical = canonicalIdentity(identity);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-function canonicalIdentity(identity: Record<string, string | number>) {
-  return JSON.stringify(
-    Object.fromEntries(
-      Object.entries(identity).sort(([left], [right]) => left.localeCompare(right)),
-    ),
-  );
+function hashIdentity(identity: Record<string, string | number>) {
+  return sha256Hex(canonicalIdentity(identity));
 }
 
 function nonnegativeCount(value: unknown) {

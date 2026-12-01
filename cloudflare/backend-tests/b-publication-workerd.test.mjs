@@ -42,8 +42,8 @@ test('native Stats fetch verifies signed primaries without following either redi
     }],
   });
   t.after(() => runtime.dispose());
-  const resolve = () => runtime.dispatchFetch('http://localhost/', { method: 'POST',
-    body: JSON.stringify({ reference: fixture.reference, trust: fixture.trust, now }) });
+  const resolve = (reset = false) => runtime.dispatchFetch('http://localhost/', { method: 'POST',
+    body: JSON.stringify({ reference: fixture.reference, trust: fixture.trust, now, reset }) });
 
   const accepted = await resolve();
   assert.equal(accepted.status, 200);
@@ -53,7 +53,7 @@ test('native Stats fetch verifies signed primaries without following either redi
 
   for (redirectFrom of [joint, base]) {
     calls.length = 0;
-    const refused = await resolve();
+    const refused = await resolve(true);
     assert.equal(refused.status, 409);
     assert.deepEqual(await refused.json(), { error: 'b_supply_basis_unverified' });
     assert.deepEqual(calls, redirectFrom === joint ? [joint] : [joint, base]);

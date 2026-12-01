@@ -16,10 +16,11 @@ export type StoredOutcome = {
 export type OutcomeControl = {
   expires_at: number; legacy_attempt_count: number | null;
 };
-export const OUTCOME_CLEANUP_MAX_ROWS = 100;
+export const OUTCOME_CLEANUP_MAX_ROWS = 1_000;
 const DB_NOW = "(CAST(strftime('%s','now') AS INTEGER)*1000+1000)";
 const CONTROL_TABLES = ["outcome_controls", "outcome_receipts", "outcome_budget"] as const;
 const SUMMARY_KEY = "producer_version,producer_code_hash,recommended_current,chosen_method,wait_recommended";
+const readyBOutcomeSchemas = new WeakSet<object>();
 
 function legacyInput(event: ValidatedKitResultEvent, now: number): KitAggregateInput {
   return {
@@ -31,7 +32,11 @@ function legacyInput(event: ValidatedKitResultEvent, now: number): KitAggregateI
 
 export class D1OutcomeStore {
   readonly db: OutcomeDatabase;
-  constructor(db: OutcomeDatabase) { this.db = db; }
+  private readonly readinessKey: object;
+  constructor(db: OutcomeDatabase, readinessKey: object = db) {
+    this.db = db;
+    this.readinessKey = readinessKey;
+  }
   async lookup(reportId: string): Promise<StoredOutcome | null> {
     const row = await this.db.prepare(
       `SELECT e.initial_commit_digest,e.raw_admitted,e.patch_revision,e.legacy_settled,e.legacy_settlement_digest,
@@ -102,6 +107,15 @@ export class D1OutcomeStore {
     now: number, nonce: string, settlement: ValidatedKitResultEvent | null, settlementDigest: string | null,
     audience?: KitAudience,
   ): Promise<boolean> {
+    const validUntil = "validUntil" in publicCopy ? publicCopy.validUntil : null;
+    if (validUntil !== null && !readyBOutcomeSchemas.has(this.readinessKey)) {
+      const ready = await this.db.prepare(
+        `SELECT 1 found FROM sqlite_schema WHERE type='trigger' AND name='outcome_reserved_event_id'
+         AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='outcome_conditional_documents')`,
+      ).first();
+      if (!ready) throw new OutcomeAnalyticsError(503, "outcome_not_ready", true);
+      readyBOutcomeSchemas.add(this.readinessKey);
+    }
     const id = event.reportId, data = extractOutcomeRawFacts(event);
     const legacy = settlement ? legacyInput(settlement, now) : null;
     const winner = `EXISTS(SELECT 1 FROM outcome_effects WHERE report_id=? AND initial_claim=? AND raw_admitted=0)`;
@@ -157,11 +171,10 @@ export class D1OutcomeStore {
       this.db.prepare(
         `UPDATE outcome_effects SET raw_admitted=CASE WHEN EXISTS(
            SELECT 1 FROM outcome_controls WHERE report_id=? AND expires_at>${DB_NOW})
-           ${"validUntil" in publicCopy ? `AND ?>${DB_NOW} AND EXISTS(SELECT 1 FROM sqlite_schema
-             WHERE type='trigger' AND name='outcome_reserved_event_id')` : ""} THEN 1 ELSE NULL END,
+           ${validUntil !== null ? `AND ?>${DB_NOW}` : ""} THEN 1 ELSE NULL END,
            attempt_applied=?,legacy_settled=?,legacy_settlement_digest=?
          WHERE report_id=? AND initial_claim=? AND raw_admitted=0 RETURNING report_id`,
-      ).bind(id, ...("validUntil" in publicCopy ? [publicCopy.validUntil] : []), known, legacy ? 1 : 0, settlementDigest, id, nonce),
+      ).bind(id, ...(validUntil !== null ? [validUntil] : []), known, legacy ? 1 : 0, settlementDigest, id, nonce),
     );
     try {
       const results = await this.db.batch(statements);

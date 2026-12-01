@@ -67,6 +67,7 @@ export type SourceObservation = {
     | "submission_rejection"
     | "delivery_health"
     | "worker_runtime"
+    | "usage_guard"
     | "observer_integrity";
   identity: Record<string, string | number>;
   fingerprintIdentity: Record<string, string | number>;

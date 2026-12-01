@@ -66,22 +66,22 @@ export const createStatsWorker = (resolveDecision?: DecisionRequestResolver): Ex
     }
   },
   scheduled(_controller, env, ctx) {
+    const now = Date.now();
     const cleanup = runStatisticsCleanupJobs({
       legacy: async () => {
         await assertQuotaAllows(env, "statistics_write");
-        await cleanupExpiredStatistics(env, Math.floor(Date.now() / 1000));
+        await cleanupExpiredStatistics(env, Math.floor(now / 1000));
       },
-      analytics: async () => {
-        const jobs = await Promise.allSettled([
-          cleanupDecisionAnalytics(env, Date.now()), cleanupOutcomeFacts(env, Date.now()),
-        ]);
-        if (jobs.some(job => job.status === "rejected")) throw new Error("analytics_cleanup_failed");
-      },
+      analytics: () => cleanupDecisionAnalytics(env, now),
+      outcomes: () => cleanupOutcomeFacts(env, now),
       reportLegacy: (error) => {
         logError("statistics_cleanup_failed", { error: errorCode(error) });
       },
       reportAnalytics: (error) => {
         logError("decision_analytics_cleanup_failed", { error: errorCode(error) });
+      },
+      reportOutcomes: (error) => {
+        logError("outcome_facts_cleanup_failed", { error: errorCode(error) });
       },
     });
     ctx.waitUntil(cleanup);

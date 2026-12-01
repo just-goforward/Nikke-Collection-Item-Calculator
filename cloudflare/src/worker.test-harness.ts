@@ -2,6 +2,7 @@ import { createExecutionContext, reset, waitOnExecutionContext } from "cloudflar
 import { env } from "cloudflare:workers";
 import { vi } from "vitest";
 import schemaSql from "../schema.sql?raw";
+import { resetQuotaGuardCacheForTests } from "./quota-guard";
 import worker from "./worker";
 
 const REQUEST_URL = "https://worker.test/api/events";
@@ -32,6 +33,7 @@ export class WorkerTestHarness {
 
   async setup() {
     await reset();
+    resetQuotaGuardCacheForTests();
     this.#database = env.DB;
     this.#guardDatabase = env.USAGE_GUARD_DB;
     this.env.DB = env.DB;
@@ -133,7 +135,7 @@ export class WorkerTestHarness {
     return Number(result?.count || 0);
   }
 
-  async setGuardAction(action: string) {
+  async setGuardAction(action: string, { invalidateCache = true } = {}) {
     if (!this.#guardDatabase) throw new Error("Usage Guard test database is not initialized.");
     const now = Date.now();
     await this.#guardDatabase
@@ -149,6 +151,7 @@ export class WorkerTestHarness {
         new Date(now + 29 * 24 * 60 * 60 * 1_000).toISOString(),
       )
       .run();
+    if (invalidateCache) resetQuotaGuardCacheForTests();
   }
 
   mockSiteverify(...outcomes: SiteverifyOutcome[]): void {

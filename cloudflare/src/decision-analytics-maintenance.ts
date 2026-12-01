@@ -31,11 +31,14 @@ export async function runDecisionAnalyticsMaintenance(
 export async function runStatisticsCleanupJobs(ports: {
   legacy(): Promise<void>;
   analytics(): Promise<void>;
+  outcomes(): Promise<void>;
   reportLegacy(error: unknown): void;
   reportAnalytics(error: unknown): void;
+  reportOutcomes(error: unknown): void;
 }): Promise<void> {
   await Promise.all([
     Promise.resolve().then(ports.legacy).catch(ports.reportLegacy),
     Promise.resolve().then(ports.analytics).catch(ports.reportAnalytics),
+    Promise.resolve().then(ports.outcomes).catch(ports.reportOutcomes),
   ]);
 }

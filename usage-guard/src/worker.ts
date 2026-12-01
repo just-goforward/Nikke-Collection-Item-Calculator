@@ -11,7 +11,10 @@ import {
   QUOTA_ACTIONS,
 } from "../../shared/d1QuotaEvidence.ts";
 import { errorCode, persistedErrorCode } from "../../shared/errorCodes.ts";
-import { effectiveUsageGuardAction, sha256Hex } from "../../shared/usageGuard.ts";
+import { canonicalPublicationJson } from "../../shared/canonicalPublicationJson.ts";
+import { timingSafeBearer } from "../../shared/constantTimeAuth.ts";
+import { sha256Hex } from "../../shared/cryptoHash.ts";
+import { effectiveUsageGuardAction } from "../../shared/usageGuard.ts";
 import type { StoredGuardState, StoredSnapshot, UsageGuardEnv } from "./types";
 
 const SIX_HOURS_MS = 6 * 60 * 60 * 1_000;
@@ -138,9 +141,9 @@ export async function recordSuccessfulEvaluation(
   evidence: D1QuotaEvidence,
   runId: string,
 ) {
-  const evidenceJson = stableJson(evidence);
+  const evidenceJson = canonicalPublicationJson(evidence);
   const evidenceHash = await sha256Hex(evidenceJson);
-  const snapshotJson = stableJson(snapshot);
+  const snapshotJson = canonicalPublicationJson(snapshot);
   const snapshotHash = await sha256Hex(snapshotJson);
   const snapshotId = await sha256Hex(`${snapshot.plan.periodStart}\n${snapshot.capturedAt}`);
   const finishedAt = new Date().toISOString();
@@ -530,34 +533,4 @@ function parseAction(value: string): CloudflareQuotaAction {
 
 function actionRank(action: CloudflareQuotaAction) {
   return QUOTA_ACTIONS.indexOf(action);
-}
-
-function stableJson(value: unknown) {
-  return JSON.stringify(sortValue(value));
-}
-
-function sortValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortValue);
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, item]) => [key, sortValue(item)]),
-  );
-}
-
-async function timingSafeBearer(request: Request, expected: string) {
-  const provided = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
-  if (!provided || !expected) return false;
-  const [providedHash, expectedHash] = await Promise.all([
-    crypto.subtle.digest("SHA-256", new TextEncoder().encode(provided)),
-    crypto.subtle.digest("SHA-256", new TextEncoder().encode(expected)),
-  ]);
-  const left = new Uint8Array(providedHash);
-  const right = new Uint8Array(expectedHash);
-  let different = left.length ^ right.length;
-  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
-    different |= (left[index] ?? 0) ^ (right[index] ?? 0);
-  }
-  return different === 0;
 }

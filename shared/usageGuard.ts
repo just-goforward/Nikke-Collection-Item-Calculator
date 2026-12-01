@@ -3,6 +3,7 @@ import {
   type CloudflareQuotaAction,
   type D1QuotaEvidence,
 } from "./d1QuotaEvidence";
+import { sha256Hex } from "./cryptoHash.ts";
 
 export type UsageGuardOperation =
   | "staging_automation"
@@ -93,7 +94,10 @@ export async function assertUsageAllowed(
   operation: UsageGuardOperation,
   nowMs = Date.now(),
 ) {
-  const state = await readUsageGuardState(db);
+  return assertUsageStateAllows(await readUsageGuardState(db), operation, nowMs);
+}
+
+export function assertUsageStateAllows(state: UsageGuardState, operation: UsageGuardOperation, nowMs: number) {
   const effectiveAction = effectiveUsageGuardAction(state, nowMs);
   if (!operationAllowed(effectiveAction, operation)) throw new UsageGuardError(effectiveAction);
   return { ...state, action: effectiveAction };
@@ -168,7 +172,4 @@ function requiredTimestamp(value: unknown) {
   return timestamp;
 }
 
-export async function sha256Hex(value: string) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
+export { sha256Hex };

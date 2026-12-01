@@ -114,3 +114,19 @@ it("enforces the native event limiter before Turnstile and D1", async () => {
     delete harness.env.EVENT_RATE_LIMITER;
   }
 });
+
+it("reuses Guard state briefly, then denies both submission paths without calling Turnstile", async () => {
+  const now = Date.now();
+  expect((await harness.submit(payload("b-cache-first-event"))).status).toBe(200);
+  await harness.setGuardAction("disable_statistics_writes", { invalidateCache: false });
+  expect((await harness.submit(payload("b-cache-second-event"))).status).toBe(200);
+  vi.mocked(Date.now).mockReturnValue(now + 60_000);
+  harness.mockSiteverify();
+  for (const submission of [payload("b-cache-third-event"), payload("b-cache-invalid-event", { recommendedUses: 0 })]) {
+    const response = await harness.submit(submission);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "telemetry_budget_disabled", retryable: false });
+  }
+  expect(harness.siteverifyForms).toHaveLength(0);
+  expect(await harness.countRows("event_ids")).toBe(2);
+});

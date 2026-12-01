@@ -1,4 +1,5 @@
 import { SUPPLY_FORECAST_REGISTRY } from "../../shared/generated/supplyForecast";
+import { timingSafeBearer } from "../../shared/constantTimeAuth.ts";
 import {
   deliveryHealthStatement,
   mapDeliveryHealth,
@@ -245,37 +246,9 @@ async function assertAdminRequest(request: Request, env: WorkerEnv) {
   if (!isAllowedOrigin(request, env)) throw new HttpError(403, "origin_not_allowed");
   if (!env.DB) throw new HttpError(500, "database_not_configured");
   if (!env.ADMIN_TOKEN) throw new HttpError(404, "not_found");
-  if (!(await tokensMatch(bearerToken(request), env.ADMIN_TOKEN)))
+  if (!(await timingSafeBearer(request, env.ADMIN_TOKEN)))
     throw new HttpError(403, "admin_forbidden");
   await assertQuotaAllows(env, "admin_read");
-}
-
-async function tokensMatch(provided: string, expected: string) {
-  const encoder = new TextEncoder();
-  const [providedHash, expectedHash] = await Promise.all([
-    crypto.subtle.digest("SHA-256", encoder.encode(provided)),
-    crypto.subtle.digest("SHA-256", encoder.encode(expected)),
-  ]);
-  if (typeof crypto.subtle.timingSafeEqual === "function")
-    return crypto.subtle.timingSafeEqual(providedHash, expectedHash);
-  return constantTimeEqual(providedHash, expectedHash);
-}
-
-function constantTimeEqual(left: ArrayBuffer, right: ArrayBuffer) {
-  const leftBytes = new Uint8Array(left);
-  const rightBytes = new Uint8Array(right);
-  let difference = leftBytes.length ^ rightBytes.length;
-  const length = Math.max(leftBytes.length, rightBytes.length);
-  for (let index = 0; index < length; index += 1) {
-    difference |= (leftBytes[index] ?? 0) ^ (rightBytes[index] ?? 0);
-  }
-  return difference === 0;
-}
-
-function bearerToken(request: Request) {
-  const value = request.headers.get("Authorization") || "";
-  const match = /^Bearer\s+(.+)$/i.exec(value);
-  return match?.[1]?.trim() || "";
 }
 
 function readWindowDays(request: Request) {

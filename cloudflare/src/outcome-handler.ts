@@ -9,7 +9,7 @@ import { clientEnvironment } from "./client-environment.ts";
 import { normalizeSourceHost } from "./normalization.ts";
 import type { KitAudience } from "./kit-result-aggregate.ts";
 import { assertMaintenance, parseProducers, type AnalyticsConfig } from "./decision-analytics-handler.ts";
-import type { D1OutcomeStore, StoredOutcome } from "./outcome-store.ts";
+import { OUTCOME_CLEANUP_MAX_ROWS, type D1OutcomeStore, type StoredOutcome } from "./outcome-store.ts";
 import type { OutcomeArchive } from "./outcome-public-store.ts";
 import { legacySettlementDigest, validateOutcomeSettlement } from "./outcome-settlement.ts";
 
@@ -47,7 +47,7 @@ export function bOutcomeConfig(env: OutcomeEnv): OutcomeConfig | null {
   if (env.B_OUTCOME_PROFILE !== "b-outcome-v1" || env.SITE_ENV !== "production" ||
       env.STATS_CAPABILITY_CUTOVER === "true" || env.OUTCOME_FACTS_ENABLED === "true" ||
       env.OUTCOME_FACTS_MAINTENANCE_ENABLED !== "true" ||
-      configuredPositive(env.OUTCOME_FACTS_MAINTENANCE_ROWS, 100) === null || !env.B_OUTCOME_PRODUCERS) return null;
+      configuredPositive(env.OUTCOME_FACTS_MAINTENANCE_ROWS, OUTCOME_CLEANUP_MAX_ROWS) === null || !env.B_OUTCOME_PRODUCERS) return null;
   const config = outcomeConfig({ ...env, DECISION_ANALYTICS_PRODUCERS: env.B_OUTCOME_PRODUCERS });
   return config?.producers.length === 1 && config.producers[0]?.producerVersion === "service-fused-h14-v1" ? config : null;
 }
@@ -94,8 +94,8 @@ export async function handleOutcomeAnalytics(request: Request, env: OutcomeEnv, 
     if (sourceHost !== undefined && !event.data.legacySettlement) return fail(400, "invalid_outcome_event");
     const audience: KitAudience | undefined = bProfile && event.data.legacySettlement
       ? { sourceHost: normalizeSourceHost(sourceHost), environment: clientEnvironment(request) } : undefined;
-    await ports.verify(request, token);
     await ports.guard();
+    await ports.verify(request, token);
     const store = ports.store(), now = ports.now();
     const previous = await store.lookup(event.reportId);
     if (previous && previous.rawAdmitted !== 1) return fail(503, "outcome_unavailable", true);

@@ -697,10 +697,9 @@ describe("Turnstile verification response handling", () => {
   });
 
   it.each(eventCases)(
-    "rejects a successful $action response with a mismatched action before quota or event writes",
+    "rejects a successful $action response with a mismatched action before event writes",
     async ({ action, mismatchedAction, payload }) => {
       const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-      await setGuardAction("disable_statistics_writes");
       mockSiteverify({ body: { success: true, action: mismatchedAction } });
 
       const response = await submit(payload());
@@ -731,7 +730,6 @@ describe("Turnstile verification response handling", () => {
     "rejects a successful response with a $label action without retrying or writing",
     async ({ body }) => {
       const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-      await setGuardAction("disable_statistics_writes");
       mockSiteverify({ body });
 
       const response = await submit(kitResultEvent("turnstile-invalid-action1"));
@@ -759,7 +757,6 @@ describe("Turnstile verification response handling", () => {
     const warningCallCount = warning.mock.calls.length;
     const payload = solverRecoveryEvent("turnstile-schema-rejected1");
     payload.event.recoveryVersion = 99;
-    await setGuardAction("disable_statistics_writes");
     mockSiteverify({ body: { success: true, action: "runtime_invariant" } });
 
     const response = await submit(payload);

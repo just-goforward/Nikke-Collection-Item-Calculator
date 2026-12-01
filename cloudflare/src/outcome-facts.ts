@@ -22,7 +22,7 @@ export function handleOutcomeRequest(
   request: Request, env: WorkerEnv, installation?: Pick<DecisionMetadataInstallation, "trust">,
 ): Promise<Response> {
   let store: D1OutcomeStore | undefined;
-  const storage = () => store ??= new D1OutcomeStore(env.DB.withSession("first-primary"));
+  const storage = () => store ??= new D1OutcomeStore(env.DB.withSession("first-primary"), env.DB);
   return handleOutcomeAnalytics(request, env, {
     now: Date.now, nonce: () => crypto.randomUUID(),
     allowed: req => isAllowedOrigin(req, env), readPayload: readJsonPayload,

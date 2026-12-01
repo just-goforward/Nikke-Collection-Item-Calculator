@@ -42,6 +42,17 @@ async function fixture(t) {
 function row(db, sql) { const value = db.sqlite.prepare(sql).get(); return value ? { ...value } : null; }
 function count(db, table) { return db.sqlite.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n; }
 
+test("outcome cleanup clears a backlog beyond the daily admission budget and health threshold", async t => {
+  const f = await fixture(t);
+  const insert = f.db.sqlite.prepare("INSERT INTO outcome_budget VALUES (?,?,?)");
+  for (let i = 0; i < 250; i++) insert.run(String(i), 1, NOW);
+  insert.run("live", 1, NOW + 1);
+  assert.equal((await f.store.health(NOW)).capped, true);
+  await f.store.cleanup(NOW, 600);
+  assert.deepEqual(await f.store.health(NOW), { lastSuccess: NOW, oldestOverdue: null, backlog: 0, capped: false });
+  assert.equal(count(f.db, "outcome_budget"), 1);
+});
+
 test("maintenance denials retain nonretryable classification while unknown health errors stay sanitized", async t => {
   const f = await fixture(t), event = commit(f.publication);
   let attempts = 0;
@@ -104,7 +115,7 @@ test("lost acknowledgement, post-patch original retry and 14-day receipt cleanup
   assert.equal(count(f.db, "event_ids"), 0);
   f.calls.length = 0;
   assert.deepEqual(await (await f.send(original)).json(), { ok: true, duplicate: true });
-  assert.deepEqual(f.calls.slice(0, 4), ["rate", "turnstile", "guard", "lookup"]);
+  assert.deepEqual(f.calls.slice(0, 4), ["rate", "guard", "turnstile", "lookup"]);
   assert.deepEqual(row(f.db, "SELECT outcome,attempt_count FROM outcome_results"), { outcome: "great", attempt_count: 1 });
   assert.deepEqual(row(f.db, "SELECT reports,attempts,known_great_reports FROM outcome_summary"),
     { reports: 1, attempts: 1, known_great_reports: 1 });
@@ -128,7 +139,13 @@ test("fresh security failures cannot use permanent dedupe as an authentication b
   await f.send(event); f.calls.length = 0;
   f.ports.verify = async () => { f.calls.push("turnstile"); throw new HttpError(403, "turnstile_failed", false); };
   assert.equal((await f.send(event)).status, 403);
-  assert.deepEqual(f.calls, ["rate", "turnstile"]);
+  assert.deepEqual(f.calls, ["rate", "guard", "turnstile"]);
+  f.calls.length = 0;
+  f.ports.guard = async () => { throw new HttpError(503, "telemetry_budget_disabled", false); };
+  const blocked = await f.send(event);
+  assert.equal(blocked.status, 503);
+  assert.deepEqual(await blocked.json(), { error: "telemetry_budget_disabled", retryable: false });
+  assert.deepEqual(f.calls, ["rate"]);
   assert.equal(row(f.db, "SELECT reports FROM outcome_summary").reports, 1);
 });
 

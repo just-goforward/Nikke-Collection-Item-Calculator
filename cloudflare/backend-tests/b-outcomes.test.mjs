@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { B_OUTCOME_ENDPOINT } from '../../shared/decisionOutcomeV4.ts';
 import { publicationBytesHash } from '../../shared/publicationBytesHash.ts';
-import { resolveBOutcomePublication } from '../src/b-outcome-publication.ts';
+import { resetBOutcomePublicationCacheForTests, resolveBOutcomePublication } from '../src/b-outcome-publication.ts';
 import { handleOutcomeAnalytics } from '../src/outcome-handler.ts';
 import { D1OutcomeStore } from '../src/outcome-store.ts';
 import { SQLiteD1 } from './sqlite-d1.mjs';
@@ -11,6 +11,7 @@ import { B_TEST_CONFIG, B_TEST_PRODUCER, signedBPrimaries } from './b-publicatio
 
 const authorities = signedBPrimaries(NOW);
 async function fixture(t) {
+  resetBOutcomePublicationCacheForTests();
   const a = await authorities, db = new SQLiteD1(NOW), store = new D1OutcomeStore(db);
   t.after(() => db.close());
   for (const file of ['../schema.sql','../decision-analytics/0002_stats_public_read_models.proposed.sql',
@@ -20,6 +21,8 @@ async function fixture(t) {
   const read = async (url, init) => {
     assert.equal(init.redirect, 'manual'); assert.equal(init.headers, undefined);
     assert.equal(init.method, 'GET'); calls.push(url);
+    if (heads.failure instanceof Error) throw heads.failure;
+    if (heads.failure) return new Response(null, {status: heads.failure});
     if (url === 'https://nikkecollection.com/api/forecast') return Response.json(heads.base);
     assert.equal(url, 'https://nikkecollection.com/api/joint-supply/v2'); return Response.json(heads.joint);
   };
@@ -86,6 +89,8 @@ test('unsigned, wrong signed basis/occurrence, expired and over-budget heads can
   assert.equal((await sendRef({...f.a.reference,conditionalStatementHash:await publicationBytesHash(f.heads.joint.statement)})).status,409);
   f.heads.joint=f.a.joint;
   assert.equal((await f.send(f.event,{...B_TEST_CONFIG,OUTCOME_FACTS_MAX_PUBLIC_ROWS:'2'})).status,503);
+  f.heads.base={...f.a.base,pointer:{...f.a.base.pointer,signature:f.a.joint.signature}};
+  assert.equal((await sendRef(f.a.reference)).status,409);
   f.heads.base={...f.a.base,remainingMs:0};
   assert.equal((await sendRef(f.a.reference)).status,409);
   assert.equal(f.one('SELECT COUNT(*) n FROM outcome_effects').n,0);
@@ -103,4 +108,24 @@ test('B config cannot activate the old cutover or borrow an unenrolled producer,
   assert.equal((await f.send(f.event,{...B_TEST_CONFIG, OUTCOME_FACTS_DAILY_WRITE_ATTEMPTS:'1'})).status,429);
   assert.equal(f.calls.length,0);
   assert.equal(f.one('SELECT COUNT(*) n FROM outcome_effects').n,0);
+});
+
+test('new B reports reuse a verified lease but never extend it through upstream failure', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.send(f.event)).status, 200);
+  f.heads.failure = 429;
+  const next = {...f.event, reportId:id(18)};
+  assert.equal((await f.send(next)).status, 200);
+  assert.equal(f.calls.length, 2);
+  const wrongSlot = {...f.a.reference, slotEnd:new Date(Date.parse(f.a.reference.slotEnd) - 1).toISOString()};
+  const mismatch = await f.send({...next, reportId:id(19), data:{...next.data,supplyReference:wrongSlot}});
+  assert.equal(mismatch.status, 409);
+  f.db.now += Math.min(f.a.base.remainingMs, f.a.joint.remainingMs);
+  for (const failure of [429, 502, new TypeError('connection closed'), new DOMException('timeout','TimeoutError')]) {
+    f.heads.failure = failure;
+    const response = await f.send({...next, reportId:id(20)});
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), {error:'b_supply_basis_unavailable', retryable:true});
+  }
+  assert.equal(f.one('SELECT COUNT(*) n FROM outcome_effects').n, 2);
 });

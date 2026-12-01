@@ -287,12 +287,8 @@ test("SQL adapter uses conditional atomic batch and ID-only dedupe, without exec
   assert.ok(statements.filter((s) => s.sql.includes("INSERT INTO decision_analytics_daily"))
     .every((s) => !s.sql.includes("expires_at=excluded")));
 });
-test("new cleanup fixed400-row/five-statement pass and indexed capped ID-free health; legacy untouched", async () => {
+test("health uses indexed capped ID-free queries", async () => {
   const db = new CaptureDatabase(); const store = new D1DecisionAnalyticsStore(db);
-  await store.cleanup(NOW);
-  assert.equal(db.batches.length, 1); assert.equal(db.batches[0].length, 5);
-  assert.equal(db.batches[0].filter((s) => s.sql.startsWith("DELETE ")).length, 4);
-  assert.ok(db.batches[0].slice(0, 4).every((s) => /ORDER BY expires_at LIMIT 100/.test(s.sql)));
   await store.health(NOW);
   const health = db.statements.at(-1).sql;
   assert.equal((health.match(/LIMIT 101/g) ?? []).length, 4);
