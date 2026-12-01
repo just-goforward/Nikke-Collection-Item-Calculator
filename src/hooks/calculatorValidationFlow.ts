@@ -16,7 +16,7 @@ import {
   monteCarloRuns,
   type SolverResult,
 } from "./calculatorShared";
-import { WorkerTaskCancelled, type WorkerTaskError } from "./solverWorkerClient";
+import type { WorkerTaskError } from "./solverWorkerClient";
 
 type MutableRef<T> = { current: T };
 
@@ -164,7 +164,6 @@ function setValidationFailed(setValidationView: ValidationViewSetter) {
 export function useValidationFlow({
   generationRef,
   latestResultRef,
-  reportRuntimeInvariant,
   setValidationView,
   validateBestAvailable,
 }: ValidationFlowOptions) {
@@ -211,30 +210,12 @@ export function useValidationFlow({
       );
     } catch (error) {
       if (!isCurrent()) return;
-      if (error instanceof WorkerTaskCancelled) {
-        if (error.cancellation.task !== "validate") {
-          console.error("Unexpected solve cancellation reached the validation flow.");
-          reportRuntimeInvariant("unexpected_validation_cancellation", "validation", "unknown");
-          setValidationFailed(setValidationView);
-          return;
-        }
-        if (error.cancellation.reason === "component_unmount") return;
-        setValidationView((current) => ({
-          ...current,
-          buttonLabel: INITIAL_VALIDATION.buttonLabel,
-          disabled: false,
-          message: message("validation.cancelled"),
-          status: "cancelled",
-        }));
-        return;
-      }
       ignoreExpectedError("validation errors are reported through the validation view", error);
       setValidationFailed(setValidationView);
     }
   }, [
     generationRef,
     latestResultRef,
-    reportRuntimeInvariant,
     setValidationView,
     validateBestAvailable,
   ]);

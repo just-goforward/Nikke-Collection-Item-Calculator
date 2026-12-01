@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { readBoundedJson } from "../../shared/boundedHttp";
 import { message } from "../i18n/locale";
 import { previewBStats, statsApiBase, statsRuntimeMode } from "../lib/statsRuntime";
 import type { StatsView } from "../ui-types";
 
 type MutableRef<T> = { current: T };
+
+// The aggregate has a fixed shape (30 level rows, three kits, bounded segments); this leaves wide headroom.
+const STATS_RESPONSE_MAX_BYTES = 256 * 1024;
 
 function warnStatsRefreshFailure(reason: string, detail?: unknown) {
   if (!import.meta.env.DEV) return;
@@ -93,7 +97,9 @@ export function useStatsQuery(queryEnabled: boolean) {
         return;
       }
       const { StatsApiResponseSchema } = await import("../schemas");
-      const parsed = StatsApiResponseSchema.safeParse(await response.json());
+      const parsed = StatsApiResponseSchema.safeParse(
+        await readBoundedJson(response, STATS_RESPONSE_MAX_BYTES, "stats_response_too_large"),
+      );
       if (!parsed.success) {
         warnStatsRefreshFailure("stats response schema validation failed", parsed.error);
         if (sequence === refreshSequenceRef.current) {

@@ -5,7 +5,6 @@ import {
   lazy,
   type ReactNode,
   Suspense,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -32,6 +31,7 @@ import CollectedCalendar from "./components/CollectedCalendar";
 import type { CalculatorAppModel } from "./hooks/calculatorAppModel";
 import { useMobileLayout } from "./hooks/useMobileLayout";
 import { useI18n } from "./i18n/locale";
+import { useLazyWithRetry } from "./lib/lazyWithRetry";
 import type { StatsRuntimeMode } from "./lib/statsRuntime";
 import { formatStagingForecastKstWindow } from "./lib/supplyForecastPresentation";
 import {
@@ -342,13 +342,8 @@ function DetailPanelFailure({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-function useRetryableDetailPanel() {
-  const [component, setComponent] = useState(createDetailPanel);
-  const retry = useCallback(() => {
-    detailPanelLoad = null;
-    setComponent(createDetailPanel());
-  }, []);
-  return { component, retry };
+function resetDetailPanel() {
+  detailPanelLoad = null;
 }
 
 export function DetailPanelRegion({
@@ -359,7 +354,7 @@ export function DetailPanelRegion({
   showSolverBackend: boolean;
 }) {
   const { actions, detailView } = calculator;
-  const { component: DetailPanelComponent, retry: retryDetailPanel } = useRetryableDetailPanel();
+  const [DetailPanelComponent, retryDetailPanel] = useLazyWithRetry(createDetailPanel, resetDetailPanel);
   const loading = calculator.resultView.type === "loading" || detailView.type === "loading";
   const preview = adaptiveShell;
   if (preview) {

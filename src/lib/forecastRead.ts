@@ -13,7 +13,7 @@ export function samePointer(a: PublicationBytes['pointer'], b: PublicationBytes[
 
 export async function readForecast(path: string, signal: AbortSignal, request: typeof fetch, layer?: 'version' | 'body') {
   const ceiling = layer === 'version' ? 4096 : CERTIFIED_RUNTIME_PAYLOAD_CEILING;
-  const source = path.startsWith(PREVIEW_LEGACY_FEED) ? 'legacy' : 'timed';
+  const source = path === PREVIEW_LEGACY_FEED || path === `${PREVIEW_LEGACY_FEED}/version` ? 'legacy' : 'timed';
   function transport(error: unknown): never {
     if (!layer) throw error;
     if (signal.aborted && signal.reason?.name !== 'TimeoutError') throw signal.reason;

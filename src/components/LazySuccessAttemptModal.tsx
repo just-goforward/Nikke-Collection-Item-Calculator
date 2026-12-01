@@ -1,6 +1,7 @@
-import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/locale";
 import { lazyModuleRetryUrl } from "../lib/lazyModuleRetry";
+import { useLazyWithRetry } from "../lib/lazyWithRetry";
 import { reloadWithoutPersonalRecovery as reloadWithLegacyInputs } from "../lib/volatileSession";
 import type { SuccessAttemptModalState } from "../ui-types";
 import { LazySectionErrorBoundary } from "./LazySectionErrorBoundary";
@@ -38,6 +39,10 @@ function createModal() {
       });
     return modalLoad;
   });
+}
+
+function resetModal() {
+  modalLoad = null;
 }
 
 function fallbackMessageKey(
@@ -107,14 +112,10 @@ function OpenModal({ modal, onSubmit }: ModalProps) {
   const [returnFocus] = useState(() =>
     document.activeElement instanceof HTMLElement ? document.activeElement : null,
   );
-  const [Modal, setModal] = useState(createModal);
+  const [Modal, retry] = useLazyWithRetry(createModal, resetModal);
   const [reloadFailed, setReloadFailed] = useState(false);
   const dismiss = () => onSubmit(null);
   useDialogFocusTrap(true, dialogRef, firstFocusRef, dismiss, returnFocus);
-  const retry = useCallback(() => {
-    modalLoad = null;
-    setModal(createModal());
-  }, []);
   const reload = () => {
     if (!reloadWithLegacyInputs()) setReloadFailed(true);
   };

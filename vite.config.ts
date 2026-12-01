@@ -14,6 +14,7 @@ import { localizedPagesPlugin } from "./scripts/localized-pages.ts";
 import { STATS_DELIVERY_HEALTH_EMIT_ENABLED } from "./shared/solverRecoveryContract.ts";
 import previewTrust from "./preview-gateway/trust.json" with { type: "json" };
 import legacy from "./site-worker/production-forecast.proposed.json" with { type: "json" };
+import { SERVICE_H14_BUILD } from "./src/serviceH14/generated/build.ts";
 
 export default defineConfig({
   ...(process.env["SOLVER_A_VITE_CACHE_DIR"]
@@ -27,6 +28,7 @@ export default defineConfig({
     __PRODUCTION_B_STATS_ENABLED__: "false",
     __APP_REVISION__: JSON.stringify(process.env["GITHUB_SHA"] ?? "local"),
     __STATS_DELIVERY_HEALTH_EMIT_ENABLED__: JSON.stringify(STATS_DELIVERY_HEALTH_EMIT_ENABLED),
+    __SERVICE_H14_CODE_HASH__: JSON.stringify(SERVICE_H14_BUILD.codeHash),
   },
   plugins: [
     {
@@ -37,7 +39,9 @@ export default defineConfig({
           throw new Error("collected_preview_stats_build_required");
         return { define: { __PREVIEW_B_STATS_ENABLED__: "true" } };
       },
-      configResolved({ base, env }) {
+      configResolved({ base, env, mode }) {
+        if (mode !== "preview-staging-stats" && env["VITE_FORECAST_RUNTIME"] !== previewTrust.environment &&
+            env["VITE_PREVIEW_LEGACY_D0"] === undefined) return;
         if (base !== "/preview/" || env["VITE_SERVICE_CERTIFIED_SOLVER"] !== "true" ||
             env["VITE_FORECAST_RUNTIME"] !== previewTrust.environment ||
             env["VITE_PREVIEW_LEGACY_D0"] !== "true" || env["VITE_FORECAST_PUBLIC_KEY_ID"] !== legacy.keyId ||

@@ -20,16 +20,22 @@ type MutableValue<T> = {
   current: T;
 };
 
+/** Interactive challenges must stay visible and above the fixed mobile bottom bar. */
+export function createTurnstileHost(): HTMLElement {
+  const host = document.createElement("div");
+  host.style.cssText =
+    "position:fixed;top:max(12px,env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);z-index:50";
+  document.body.append(host);
+  return host;
+}
+
 function turnstileContainer(kind: StatsSubmissionEvent["kind"]): HTMLElement {
   const id = `turnstileContainer-${kind}`;
-  let container = document.getElementById(id);
-  if (!container) {
-    container = document.createElement("div");
-    container.id = id;
-    container.hidden = true;
-    document.body.append(container);
-  }
-  return container;
+  const existing = document.getElementById(id);
+  if (existing) return existing;
+  const host = createTurnstileHost();
+  host.id = id;
+  return host;
 }
 
 export async function loadTurnstileApi(): Promise<TurnstileApi> {
@@ -107,8 +113,17 @@ export async function submitStatsEnvelope(
       throw new StatsSubmissionError("Statistics submission scope changed.");
     if (bKitRateLimited(envelope.event.kind)) throw new StatsSubmissionError("rate_limited", true, "rate_limited");
   };
+  const containerId = `turnstileContainer-${envelope.event.kind}`;
   try {
-    const turnstileToken = await provider.issueToken(envelope.event.kind, assertScope);
+    const existingHost = document.getElementById(containerId);
+    if (existingHost) existingHost.hidden = false;
+    let turnstileToken: string;
+    try {
+      turnstileToken = await provider.issueToken(envelope.event.kind, assertScope);
+    } finally {
+      const activeHost = document.getElementById(containerId);
+      if (activeHost) activeHost.hidden = true;
+    }
     assertScope();
     const response = await postStatsEnvelope(config, envelope, turnstileToken);
     if (!response.ok) {

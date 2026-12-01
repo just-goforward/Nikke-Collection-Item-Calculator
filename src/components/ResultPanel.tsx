@@ -1,10 +1,11 @@
-import { lazy, Suspense, useCallback, useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useDecisionReceipt } from "../analytics/DecisionPresentation";
 
 import { useAnimatedStateProgress } from "../hooks/useAnimatedStateProgress";
 import { useI18n } from "../i18n/locale";
 import type { LocalizedMessage } from "../i18n/messages.ko";
 import { lazyModuleRetryUrl } from "../lib/lazyModuleRetry";
+import { useLazyWithRetry } from "../lib/lazyWithRetry";
 import { reloadWithoutPersonalRecovery as reloadWithLegacyInputs } from "../lib/volatileSession";
 import type { LegacyRecoveryNotice } from "../lib/legacyInputRecovery";
 import type { CollectionState, Kit } from "../types";
@@ -195,6 +196,9 @@ function createRecommendation() {
     return recommendationLoad;
   });
 }
+function resetRecommendation() {
+  recommendationLoad = null;
+}
 function recommendationFallbackKey(reloadFailed: boolean) {
   if (reloadFailed) return "error.reloadInputsUnavailable" as const;
   if (recommendationRetryUrl) return "error.sectionDetail" as const;
@@ -203,12 +207,8 @@ function recommendationFallbackKey(reloadFailed: boolean) {
 
 function LazyRecommendation(props: RecommendationProps) {
   const { t } = useI18n();
-  const [Recommendation, setRecommendation] = useState(createRecommendation);
+  const [Recommendation, retry] = useLazyWithRetry(createRecommendation, resetRecommendation);
   const [reloadFailed, setReloadFailed] = useState(false);
-  const retry = useCallback(() => {
-    recommendationLoad = null;
-    setRecommendation(createRecommendation());
-  }, []);
   const reload = () => {
     if (!reloadWithLegacyInputs()) setReloadFailed(true);
   };
