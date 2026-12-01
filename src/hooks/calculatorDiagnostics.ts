@@ -3,6 +3,7 @@ import {
   SOLVER_RECOVERY_JS_PHASE2_VERSION,
 } from "../../shared/solverRecoveryContract";
 import {
+  type BCalculationEvent,
   bucketBlueShare,
   bucketCandidateCount,
   bucketMinAutonomyDays,
@@ -28,10 +29,31 @@ import {
 import type { Kit, Strategy } from "../types";
 import { RUST_MIN_EF_MEMO_TIER, RUST_PHASE2_FALLBACK_MEMO_TIER } from "../wasm/rustProductConfig";
 import { KIT_KEYS, type SolveOutcome } from "./calculatorShared";
+import type { ServiceCertifiedSolveOutcome } from "./serviceCertifiedTypes";
 import type { SolverRecoveryTrace } from "./solverRecoveryPolicy";
 
 type DiagnosticResult = SolveOutcome["result"];
 type DiagnosticBest = NonNullable<DiagnosticResult["best"]>;
+
+/** Only a returned native result, never a retained recommendation or a legacy cache hit. */
+export function makeBCalculationEvent(outcome: ServiceCertifiedSolveOutcome, locale: StatsLocale): BCalculationEvent | null {
+  const { input, certified } = outcome.result;
+  const { action, output, previewSourceStatus } = certified;
+  if (!certified.final || !certified.previewConditional || certified.interruption ||
+      certified.retainedPhysical || output.status !== "complete" || !previewSourceStatus ||
+      !Number.isFinite(output.elapsedMs) || output.elapsedMs < 0) return null;
+  return {
+    kind: "b_calculation",
+    locale,
+    grade: input.start.grade,
+    level: input.start.level,
+    kit: action?.kit ?? null,
+    recommendedUses: action?.run.count ?? 0,
+    engineProfile: output.profile.id,
+    forecastStatus: previewSourceStatus,
+    solveMsBucket: bucketSolveMs(output.elapsedMs),
+  };
+}
 
 export type RuntimeInvariantReporter = (
   code: RuntimeInvariantCode,

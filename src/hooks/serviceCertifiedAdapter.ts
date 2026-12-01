@@ -10,7 +10,9 @@ import { createServiceForecastLifecycle, prepareServiceForecast, verifiedSequenc
 import { serviceCertifiedInput } from "./serviceCertifiedInput";
 import { projectServiceCertifiedResult } from "./serviceCertifiedPresentation";
 import { PreviewCalculationError, PreviewSolverResourceError, ServiceCertifiedCancelled, type ServiceCertifiedAdapter, type ServiceCertifiedSolveOutcome } from "./serviceCertifiedTypes";
-import { retainVerifiedAcquisition } from "../analytics/decisionAcquisition";
+import { retainVerifiedAcquisition, retainVerifiedConditionalAcquisition } from "../analytics/decisionAcquisition";
+import { productionBStats } from "../lib/statsRuntime";
+import { observeDecision } from "../analytics/decisionLifecycle";
 import { readPreviewJoint } from '../lib/previewJoint';
 import { previewTimedSupply } from "./previewExpectedSupply";
 import { PreviewSourceError } from "../lib/previewSourceError";
@@ -213,6 +215,8 @@ export function createServiceCertifiedAdapter(
         if ((!legacyD0 || joint) && !rootCandidate && adaptiveShell && final.result.certified.final &&
             run.output.status === "complete")
           final.result.certified.previewTimedSupply = previewTimedSupply(requestInput);
+        if (productionBStats && rootConditional && joint)
+          observeDecision(() => retainVerifiedConditionalAcquisition(final.result, source, joint));
         if (!legacyD0 && !rootCandidate) retainVerifiedAcquisition(final.result, snapshot, publication, asOf, source, acquisitionProjection);
         return final;
       } catch (failure) {

@@ -14,6 +14,7 @@ export type ServiceH14Build = {
   nativeSourceHash: string; exactWasmHash: string; sourceManifest: ServiceH14Source[];
 };
 const tools = ['scripts/build-root-candidate.mjs','scripts/root-candidate.vite.config.ts','scripts/root-conditional-target.json','scripts/build-preview-only.mjs','scripts/service-h14-build.ts', 'scripts/service-h14-native-build.ts', 'scripts/service-h14-native-integrity.ts',
+  'scripts/root-release.vite.config.ts', 'scripts/root-stats.vite.config.ts', 'scripts/root-stats-product.mjs', 'src/lib/productionRootOrigin.ts',
   'preview-gateway/trust.json', 'site-worker/production-forecast.proposed.json',
   'scripts/service-h14-integrity.ts', 'scripts/service-h14-paths.ts', 'scripts/build-service-h14.mjs', 'scripts/service-h14-preview.mjs',
   'scripts/service-h14.vite.config.ts', 'scripts/service-h14.vitest.config.ts', 'scripts/service-h14.playwright.config.ts',
@@ -81,6 +82,7 @@ export async function deriveServiceH14Build(root: string, native: ServiceH14Nati
   for (const path of [SERVICE_H14_RETRY_POLICY.source, ...SERVICE_H14_LAZY_IMPORTS.flatMap(item => [item.importer, item.module])])
     if (!runtimePaths.includes(path)) throw new Error(`service_h14_retry_closure_missing:${path}`);
   if (runtimePaths.includes(SERVICE_H14_BUILD_FILE) || !runtimePaths.includes(SERVICE_H14_NATIVE_FILE) ||
+      !runtimePaths.includes('shared/conditionalSupplyDocument.ts') ||
       !['controller','source','adaptiveSource','adaptiveDecision','adaptiveExchange'].every(name=>runtimePaths.includes(`src/serviceH14/${name}.ts`)))
     throw new Error('service_h14_runtime_identity_closure_incomplete');
   const slabPaths=portablePins.map(pin=>{

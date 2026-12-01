@@ -1,4 +1,5 @@
 import { type RefObject, useCallback, useRef, useState } from "react";
+import { aggregateBStats } from "../lib/statsRuntime";
 import { setVolatileOutcomeRecovery as setLegacyOutcomeRecovery } from "../lib/volatileSession";
 import type { StatsSubmissionEvent } from "../lib/statsSubmissionQueue";
 import type { CollectionState, Kit, Stock } from "../types";
@@ -100,13 +101,39 @@ export function useOutcomeFlow(options: UseOutcomeFlowOptions) {
   const applyConvert = useConvertAction(options);
 
   const submitSuccessAttempt = useCallback(
-    (successAttempt: number | null, adaptive = false) => {
+    (successAttempt: number | null, adaptive = false, confirmUnknown = false) => {
       const context = terminalSuccessContextRef.current;
       terminalSuccessContextRef.current = null;
       setModal((current) => ({ ...current, open: false }));
       if (!context) return;
       const receipt = attemptReceipts.current.get(context);
       if (receipt && receipt !== options.latestResultRef.current?.certified) return;
+      if (aggregateBStats && adaptive) {
+        if (successAttempt === null && !confirmUnknown) {
+          setLegacyOutcomeRecovery(null);
+          return; // Cancel, Escape, backdrop: no game change or report.
+        }
+        const owner = attemptOwners.current.get(context), lifecycle = attemptLifecycles.current.get(context);
+        const prepared = owner !== undefined && lifecycle?.prepareOutcome
+          ? observeDecision(() => lifecycle.prepareOutcome!(owner, {
+            stock: context.stockBeforeSnapshot, action: context.best.firstAction, recommendedUses: context.run.count,
+          })) : undefined;
+        let settlement: StatsSubmissionEvent | undefined;
+        try {
+          const result = withOutcomeReportSettlement(prepared !== undefined,
+            () => applyTerminalSuccessAttempt(context, successAttempt), (event, explicit) => {
+              settlement = event;
+              if (explicit !== undefined) observeDecision(() => lifecycle?.attemptReported(owner, explicit, event));
+              else observeDecision(() => lifecycle?.retainLegacySettlement?.(owner, event));
+            });
+          if (prepared !== undefined) observeDecision(() => lifecycle!.outcomeConfirmed(owner,
+            "success", prepared, settlement, successAttempt ?? undefined));
+          setLegacyOutcomeRecovery(result ? { ...result.nextInput.start, stock: result.nextInput.stock } : null);
+          return result;
+        } finally {
+          observeDecision(() => lifecycle?.releaseOutcomePreparation?.(prepared));
+        }
+      }
       let legacySettlement: StatsSubmissionEvent | undefined;
       const settled = adaptive && successAttempt === null ? null : withOutcomeReportSettlement(reportContexts.current.has(context),
         () => applyTerminalSuccessAttempt(context, successAttempt), event => { legacySettlement = event; });

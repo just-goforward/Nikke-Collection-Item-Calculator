@@ -242,11 +242,18 @@ function StagingBanners({ statsMode }: { statsMode: StatsRuntimeMode }) {
       </aside>
     );
   }
-  if (!rootCandidate && adaptiveShell) return <><aside className={classes.stagingBanner} data-testid="preview-notice">{({
-    ko: "수집 일정 미리보기 · 공식 공지에서 확인한 일정과 계산 결과를 구분해 표시합니다. 공식 시간대별 수급 예보가 비활성 상태여도 검증된 조건부 모델은 대기를 권할 수 있습니다. 통계는 전송하지 않습니다.",
-    en: "Collected schedule preview · Confirmed schedules and calculator results are shown separately. Even when the official timed forecast is off, a verified conditional model can recommend waiting. No statistics are sent.",
-    ja: "収集日程プレビュー · 公式のお知らせで確認できた日程と計算結果を分けて表示します。公式の時刻別供給予報が無効でも、検証済みの条件付きモデルが待機を勧めることがあります。統計は送信しません。",
-  })[locale]}</aside><CollectedCalendar /></>;
+  if (!rootCandidate && adaptiveShell) return <><aside className={classes.stagingBanner} data-testid="preview-notice">
+    {({
+      ko: "수집 일정 미리보기 · 공식 공지에서 확인한 일정과 계산 결과를 구분해 표시합니다. 공식 시간대별 수급 예보가 비활성 상태여도 검증된 조건부 모델은 대기를 권할 수 있습니다.",
+      en: "Collected schedule preview · Confirmed schedules and calculator results are shown separately. Even when the official timed forecast is off, a verified conditional model can recommend waiting.",
+      ja: "収集日程プレビュー · 公式のお知らせで確認できた日程と計算結果を分けて表示します。公式の時刻別供給予報が無効でも、検証済みの条件付きモデルが待機を勧めることがあります。",
+    })[locale]}{" "}
+    {statsMode === "staging" ? ({
+      ko: "O/X 결과를 확정하면 테스트 통계에만 반영합니다. 통계 탭에는 테스트 집계가 표시되며 계산 진단이나 상세 기록은 전송하지 않습니다.",
+      en: "Confirmed O/X outcomes go only to staging statistics. The Stats tab shows staging totals. Calculation diagnostics and detailed reports are not sent.",
+      ja: "確定したO/X結果はテスト統計にのみ反映します。統計タブにはテスト集計が表示され、計算の診断や詳細記録は送信しません。",
+    })[locale] : ({ ko: "통계는 전송하지 않습니다.", en: "No statistics are sent.", ja: "統計は送信しません。" })[locale]}
+  </aside><CollectedCalendar /></>;
   if (statsMode !== "staging") return null;
 
   return (
@@ -508,7 +515,7 @@ type AppShellProps = {
   mobileActions: ReactNode;
   mobileTab: MobileTab;
   modal: SuccessAttemptModalState;
-  onSubmitSuccessAttempt: (successAttempt: number | null) => void;
+  onSubmitSuccessAttempt: (successAttempt: number | null, confirmUnknown?: boolean) => void;
   onTabChange: (tab: MobileTab) => void;
   onThemeModeChange: (themeMode: ThemeMode) => void;
   onViewTabChange: (viewTab: TopViewTab) => void;
@@ -589,6 +596,8 @@ export function AppShell({
 
 export function AppLayout({
   accountControl,
+  detailConsent,
+  correctionReport,
   calculator,
   handlers,
   mobileTab,
@@ -601,6 +610,8 @@ export function AppLayout({
   viewTab,
 }: {
   accountControl?: ReactNode;
+  detailConsent?: { checked: boolean; setConsent: (value: boolean) => void };
+  correctionReport?: { attempt: number; revision: number; checked: boolean; select: (checked: boolean) => void };
   calculator: CalculatorApp;
   handlers: AppHandlers;
   mobileTab: MobileTab;
@@ -622,6 +633,22 @@ export function AppLayout({
       banner={<StagingBanners statsMode={statsMode} />}
       hasResult={calculator.resultView.type !== "empty"}
       inputPanels={{
+        extra: detailConsent && <div className="rounded-card border border-border bg-surface p-3 text-sm">
+          <label className="flex items-start gap-2 font-semibold">
+            <input type="checkbox" data-testid="b-relational-consent" checked={detailConsent.checked}
+              aria-describedby="b-detail-disclosure" onChange={event => {
+                if (!event.currentTarget.checked) correctionReport?.select(false);
+                detailConsent.setConsent(event.currentTarget.checked);
+              }} />
+            {t("stats.detailConsent")}
+          </label>
+          <p className="mt-2 text-muted" id="b-detail-disclosure">{t("stats.detailDisclosure")}</p>
+          {correctionReport && <label key={correctionReport.revision} className="mt-2 flex items-start gap-2 font-semibold">
+            <input type="checkbox" defaultChecked={correctionReport.checked} data-testid="b-confirm-corrected-attempt"
+              onChange={event => correctionReport.select(event.currentTarget.checked)} />
+            {t("stats.confirmCorrectedAttempt", { attempt: correctionReport.attempt })}
+          </label>}
+        </div>,
         state: {
           disabled: calculator.inputLocked || calculator.stockPanel.needsStockEdit,
           state: calculator.statePanel,

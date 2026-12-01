@@ -1,0 +1,22 @@
+{
+  "name": "collection-kit-site-preview-k1r2",
+  "main": "worker/enrolled.mjs",
+  "compatibility_date": "2026-11-17",
+  "workers_dev": false,
+  "preview_urls": false,
+  "upload_source_maps": false,
+  "no_bundle": true,
+  "base_dir": "worker",
+  "rules": [{"type": "ESModule", "globs": ["**/*.mjs"], "fallthrough": false}],
+  "assets": {
+    "directory": "dist",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "not_found_handling": "none",
+    "run_worker_first": true
+  },
+  "services": [
+    {"binding": "PREVIEW_PUBLICATION", "service": "nikke-preview-auto-publisher"},
+    {"binding": "STATS_STAGING", "service": "collection-kit-stats-staging"}
+  ]
+}

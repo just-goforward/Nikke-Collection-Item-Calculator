@@ -1,5 +1,6 @@
 import { errorCode } from "../../shared/errorCodes";
 import { DECISION_ANALYTICS_ENDPOINT } from "../../shared/decisionAnalyticsV3";
+import { B_OUTCOME_ENDPOINT } from "../../shared/decisionOutcomeV4";
 import { handleAdminSolverDiagnostics } from "./admin-solver-diagnostics";
 import { cleanupDecisionAnalytics, handleDecisionEvent } from "./decision-analytics.ts";
 import { runStatisticsCleanupJobs } from "./decision-analytics-maintenance.ts";
@@ -17,7 +18,7 @@ import { assertQuotaAllows } from "./quota-guard";
 import { cleanupExpiredStatistics } from "./rate-limit";
 import { handleSchemaHealth } from "./schema-health";
 import { handleStats } from "./stats-read";
-import { cleanupOutcomeFacts } from "./outcome-facts";
+import { cleanupOutcomeFacts, handleOutcomeRequest } from "./outcome-facts";
 export { Ingest, PublicStats, RawReader, Diagnostics } from "./stats-capabilities";
 
 async function dispatchRequest(request: Request, env: WorkerEnv, resolveDecision?: DecisionRequestResolver) {
@@ -29,6 +30,7 @@ async function dispatchRequest(request: Request, env: WorkerEnv, resolveDecision
     return await handleStats(request, env);
   if (url.pathname === "/api/health" && request.method === "GET")
     return await handleSchemaHealth(request, env);
+  if (url.pathname + url.search === B_OUTCOME_ENDPOINT) return handleOutcomeRequest(request, env);
   if (url.pathname === "/api/events" && request.method === "POST")
     return await handleEvent(request, env);
   if (url.pathname === DECISION_ANALYTICS_ENDPOINT && request.method === "POST")

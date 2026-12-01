@@ -1,6 +1,7 @@
 import RootCandidateApp from "./RootCandidateApp";
 import {rootCandidate,assertRootCandidateOrigin} from "./lib/rootCandidate";
 import {initializeDecisionProduction} from "./analytics/decisionBootstrap";
+import { productionBStats } from "./lib/statsRuntime";
 import type { ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -42,10 +43,11 @@ function renderBootFailure(error: unknown) {
   app.append(panel);
 }
 
-// This isolated entry cannot select another calculator or install a production analytics provider.
+// The stats successor uses its compiled B port; the predecessor keeps its original bootstrap.
 if (rootCandidate) {
   try {
     assertRootCandidateOrigin();
-    void initializeDecisionProduction().then(() => boot(RootCandidateApp)).catch(renderBootFailure);
+    if (productionBStats) boot(App);
+    else void initializeDecisionProduction().then(() => boot(RootCandidateApp)).catch(renderBootFailure);
   } catch (error) { renderBootFailure(error); }
 } else { try { boot(App); } catch (error) { renderBootFailure(error); } }

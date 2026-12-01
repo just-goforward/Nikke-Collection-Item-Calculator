@@ -1,4 +1,5 @@
 import { useLayoutEffect } from "react";
+import { aggregateBStats } from "../lib/statsRuntime";
 import { useI18n } from "../i18n/locale";
 import type { SuccessAttemptModalState } from "../ui-types";
 import { AlignedText } from "./AlignedText";
@@ -6,7 +7,7 @@ import { KIT_LABEL_KEYS } from "./kitPresentation";
 
 type SuccessAttemptModalProps = {
   modal: SuccessAttemptModalState;
-  onSubmit: (successAttempt: number | null) => void;
+  onSubmit: (successAttempt: number | null, confirmUnknown?: boolean) => void;
   firstFocusRef: React.RefObject<HTMLButtonElement | null>;
 };
 
@@ -183,6 +184,10 @@ export default function SuccessAttemptModal({
         >
           <AttemptSelector firstFocusRef={firstFocusRef} modal={modal} onSubmit={onSubmit} />
           <WhyNeeded />
+          {aggregateBStats && <button type="button" data-testid="b-attempt-unknown"
+            className={`${classes.interactive} ${classes.directButton}`} onClick={() => onSubmit(null, true)}>
+            {t("result.confirmUnknownAttempt")}
+          </button>}
           <ModalActions onDismiss={dismiss} />
         </form>
       </div>

@@ -5,7 +5,9 @@ import type { MobileTab } from "./components/MobileChrome";
 import type { CalculatorAppModel } from "./hooks/calculatorAppModel";
 import { useAppShellNavigation } from "./hooks/useAppShellNavigation";
 import { useCalculatorApp } from "./hooks/useCalculatorApp";
-import { statsRuntimeMode } from "./lib/statsRuntime";
+import { productionBStats, statsRuntimeMode } from "./lib/statsRuntime";
+import { useStats } from "./hooks/useStats";
+import { useBOutcomePort } from "./analytics/useBOutcomePort";
 import type { Grade, Stock } from "./types";
 import { useDecisionPort } from "./analytics/useDecisionPort";
 import { DecisionPresentation } from "./analytics/DecisionPresentation";
@@ -54,11 +56,13 @@ export default function App({ decision }: { decision?: Parameters<typeof useDeci
   const [pendingOutcome, setPendingOutcome] = useState<"success" | "fail" | null>(null);
   const shell = useAppShellNavigation<InputSnapshot>();
   const { mobileTab, setMobileViewTab, viewTab } = shell;
-  const binding = useDecisionPort(decision);
+  const stats = useStats(shell.statsVisible);
+  const detail = useBOutcomePort(stats);
+  const binding = useDecisionPort(productionBStats ? detail.port : decision);
   const isMobile = useMobileLayout();
   const openResultOnCalculate = adaptiveShell && isMobile;
   const model = useCalculatorApp(
-    shell.statsVisible,
+    stats,
     binding.lifecycle,
     openResultOnCalculate ? () => setMobileViewTab("result", true) : undefined,
   );
@@ -98,6 +102,8 @@ export default function App({ decision }: { decision?: Parameters<typeof useDeci
   };
   return <DecisionPresentation.Provider value={{ lifecycle: binding.lifecycle, owner: binding.owner, eligible }}><AppLayout
     accountControl={null}
+    {...(detail.port?.providerReady() ? { detailConsent: detail } : {})}
+    {...(detail.checked && calculator.correctionReport ? { correctionReport: calculator.correctionReport } : {})}
     calculator={calculator} handlers={observedHandlers} mobileTab={mobileTab}
     pendingOutcome={pendingOutcome} onTabChange={(tab) => setMobileViewTab(tab)}
     onPendingOutcomeChange={(value) => {

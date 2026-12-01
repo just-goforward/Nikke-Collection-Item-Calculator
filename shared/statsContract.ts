@@ -1,3 +1,5 @@
+import type { Grade, Kit } from "./game";
+
 export const SOLVER_DIAGNOSTIC_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
 export type SolverDiagnosticVersion = (typeof SOLVER_DIAGNOSTIC_VERSIONS)[number];
 export const SOLVER_DIAGNOSTIC_VERSION: SolverDiagnosticVersion = 8;
@@ -101,6 +103,23 @@ export const SOLVE_MS_BUCKETS = [
   "2500_5000",
   "5000_plus",
 ] as const;
+
+// This profile counts completed, executed joint B results only. Legacy cost,
+// comparison, search and recovery metrics are not measured by this event.
+export const B_CALCULATION_ENGINE_PROFILE = "service-fused-h14-v1" as const;
+export const B_CALCULATION_FORECAST_STATUSES = ["healthy", "uncertain"] as const;
+export const B_CALCULATION_MAX_USES = 10;
+export type BCalculationEvent = {
+  kind: "b_calculation";
+  locale: StatsLocale;
+  grade: Grade;
+  level: number;
+  kit: Kit | null;
+  recommendedUses: number;
+  engineProfile: typeof B_CALCULATION_ENGINE_PROFILE;
+  forecastStatus: (typeof B_CALCULATION_FORECAST_STATUSES)[number];
+  solveMsBucket: (typeof SOLVE_MS_BUCKETS)[number];
+};
 export const COMPARISON_BUCKETS = ["yes", "no", "unknown", "not_applicable"] as const;
 export const MEMO_TIER_BUCKETS = [
   "16",

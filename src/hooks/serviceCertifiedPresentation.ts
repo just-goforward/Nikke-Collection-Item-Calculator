@@ -104,15 +104,10 @@ function previewNonDateStatus(adaptive: ServiceH14Output["adaptive"]) {
   return "comparisonUnavailable";
 }
 
-export function serviceCertifiedViews(
-  input: SolverInput,
-  value: ServiceCertifiedResult,
-): { result: ResultView; detail: DetailView } {
-  const views = serviceCertifiedBaseViews(input, value);
+/** Same bounded evidence and date eligibility for B presentation and its outcome record. */
+export function presentedWait(value: ServiceCertifiedResult) {
   const { output, final } = value;
-  const legacyD0 = value.previewLegacyD0 === true;
-  const preview = adaptiveShell;
-  const partial = preview && !!output.current && output.status === "incomplete" &&
+  const partial = adaptiveShell && !!output.current && output.status === "incomplete" &&
     (value.interruption === "resource" || value.interruption === "memory" || value.interruption === "deadline") &&
     output.records.length > 0 && output.records.every((row, day) => row.day === day);
   const prefix = partial && final ? output.prefixDecision : undefined;
@@ -122,8 +117,20 @@ export function serviceCertifiedViews(
   const adaptive = verifiedPrefix?.verdict ?? certifiedAdaptive(value);
   const waitDay = waitDays(adaptive, verifiedPrefix?.horizon ?? 14);
   const nextAt = adaptive?.nextAt;
-  const waitAt = preview && waitDay !== undefined && typeof nextAt === "string" &&
+  const waitAt = adaptiveShell && waitDay !== undefined && typeof nextAt === "string" &&
     Number.isFinite(Date.parse(nextAt)) && new Date(nextAt).toISOString() === nextAt ? nextAt : undefined;
+  return { partial, verifiedPrefix, adaptive, waitDay, waitAt };
+}
+
+export function serviceCertifiedViews(
+  input: SolverInput,
+  value: ServiceCertifiedResult,
+): { result: ResultView; detail: DetailView } {
+  const views = serviceCertifiedBaseViews(input, value);
+  const { output, final } = value;
+  const legacyD0 = value.previewLegacyD0 === true;
+  const preview = adaptiveShell;
+  const { partial, verifiedPrefix, adaptive, waitDay, waitAt } = presentedWait(value);
   const previewStatus = waitAt !== undefined ? "date" : previewNonDateStatus(adaptive);
   if (value.userRequestedDecision && adaptive && views.detail.type === "metrics" &&
       ((preview ? waitAt !== undefined : adaptive.actionable === "wait") || value.action)) views.detail.focusRequestedSummary = true;

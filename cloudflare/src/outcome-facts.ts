@@ -3,6 +3,8 @@ import {
 } from "../../shared/decisionOutcomeV4.ts";
 import { normalizePublishedSupplyReference } from "../../shared/decisionSupplyReference.ts";
 import type { SupplyForecastCandidate } from "../../shared/supplyForecastCandidate.ts";
+import { B_CONDITIONAL_PROJECTION_POLICY } from "../../shared/publicSupplyReference.ts";
+import { resolveBOutcomePublication } from "./b-outcome-publication.ts";
 import type { DecisionMetadataInstallation } from "./decision-analytics-publication.ts";
 import type { WorkerEnv } from "./env.ts";
 import { trustedClientIp } from "./client-ip.ts";
@@ -32,6 +34,11 @@ export function handleOutcomeRequest(
     guard: () => assertQuotaAllows(env, "statistics_write").then(() => undefined),
     store: storage,
     authorize: async (event, config) => {
+      const ref = event.data.supplyReference;
+      if (ref.projectionPolicyVersion === B_CONDITIONAL_PROJECTION_POLICY) {
+        await assertQuotaAllows(env, "production_forecast_automation");
+        return resolveBOutcomePublication(ref, config);
+      }
       if (!installation || installation.trust.environment !== env.SITE_ENV)
         throw new OutcomeAnalyticsError(503, "outcome_not_ready");
       const publication = await resolveOutcomePublication(
@@ -41,7 +48,7 @@ export function handleOutcomeRequest(
       const normalized = normalizePublishedSupplyReference({
         publicationContentHash: publication.contentHash,
         candidate: publication.signedCandidate as SupplyForecastCandidate,
-      }, event.data.supplyReference);
+      }, ref);
       return prepareOutcomePublication(publication, normalized, config);
     },
     respond: (body, status) => jsonResponse(request, env, body, status),

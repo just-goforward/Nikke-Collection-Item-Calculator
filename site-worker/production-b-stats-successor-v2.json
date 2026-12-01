@@ -1,0 +1,26 @@
+{
+  "profile": "production-b-stats-successor-v2",
+  "historicalSource": "3d5786ff93ac1a56d3a650019f84ef64a41018f9",
+  "historicalEnrollmentSha256": "950422dfe31f33bac0632d46736f0bfed819855845b43e5b22b596eec6279c56",
+  "recovery": {
+    "site": {
+      "version": "35859c4b-e095-4612-a84e-aa8c34dab53d",
+      "deployment": "b446527c-1e6d-4a2b-bef2-571cc976c81d"
+    },
+    "receiver": {
+      "version": "aa8a110e-05ac-48c6-811e-fad5f510c307",
+      "deployment": "77b3e5ef-95c4-4608-bb9d-85ef266de958"
+    }
+  },
+  "receiverBuilds": [
+    "670227ca951c6390ec4bfc94705f645378720de51edab254bafa3e5ec3a5f951",
+    "4632bb9312f83b39b10cea7cbd3e1bf60ce9a8094c1f9377e5878d6a0509379a"
+  ],
+  "receiverModuleSha256": "5d0ece139cc401abff4ef5d807c377f409628b00a8458b934c124a08976fa493",
+  "nativeSourceHash": "d53899b40ec00ca49ac9eec0af46c149c0f0380eaabbea3e08c7ce20c18064b0",
+  "nativeWasmSha256": "7e839b1c2651cf1aeda9afc9af9b8acaffce4928e368185978e34bfa8e3275a5",
+  "currentForecastSha256": "173b5c542bb3da896782de13d5dcb233e3977c0161f3df295eb6f6a120b64445",
+  "conditionalTargetSha256": "492e44e3aef56e296a333991c23056629e7ca893f585d671f4aac8df30cf270e",
+  "operationalSourceSetSha256": "d279b63be17ffbd6fad3709bc3ef067069282df11311607b7395aaa9189437db",
+  "publicationApproved": false
+}

@@ -61,7 +61,7 @@ export type CalculatorAppModel = {
     applyConvert: () => Promise<ConvertApplyResult | null>;
     runMonteCarloValidation: () => Promise<void>;
     retryStats: () => void;
-    submitSuccessAttempt: (attempt: number | null) => void;
+    submitSuccessAttempt: (attempt: number | null, confirmUnknown?: boolean) => void;
   };
 };
 

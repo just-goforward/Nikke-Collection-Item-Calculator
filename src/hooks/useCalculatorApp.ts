@@ -1,6 +1,7 @@
 import { adaptiveShell, rootCandidate } from "../lib/rootCandidate";
 import { useCallback, useRef, useState } from "react";
 import { observeDecision, type DecisionLifecycle } from "../analytics/decisionLifecycle";
+import { confirmedCorrectionAttempt, confirmCorrectionAttempt, isOutcomeReportPending } from "../analytics/acceptedOutcome";
 import type {
   DetailView,
   LoadingView,
@@ -33,7 +34,7 @@ import { useValidationCoordinator, useValidationFlow } from "./calculatorValidat
 import { useCalculatorState } from "./useCalculatorState";
 import { useOutcomeFlow } from "./useOutcomeFlow";
 import { usePendingStatsEvent } from "./usePendingStatsEvent";
-import { useStats } from "./useStats";
+import type { CalculatorStats } from "./useStats";
 import { useTheme } from "./useTheme";
 import { SERVICE_CERTIFIED_SOLVER } from "../lib/serviceCertified";
 import { useServiceCertifiedSolver as useCalculatorSolver } from "./useServiceCertifiedSolver";
@@ -89,7 +90,7 @@ function stockCorrectionView(
 }
 
 export function useCalculatorApp(
-  statsQueryEnabled = false,
+  stats: CalculatorStats,
   lifecycle?: DecisionLifecycle,
   onManualCalculationAccepted?: () => void,
 ) {
@@ -119,7 +120,6 @@ export function useCalculatorApp(
   const { pendingStatsEvent, pendingStatsEventRef, setPendingStatsEvent } = usePendingStatsEvent();
   const { recordStateFeedback, stateFeedback } = useStateFeedbackNotifier();
   const updateProgress = useSolverProgressLoading(setLoading);
-  const stats = useStats(statsQueryEnabled);
   const reportRuntimeInvariant = useCallback<RuntimeInvariantReporter>(
     (code, component, lane) => {
       try {
@@ -233,6 +233,7 @@ export function useCalculatorApp(
 
   const calculatorState = useCalculatorState({
     onBeforeInputMutation: () => {
+      if (pendingStatsEventRef.current) confirmCorrectionAttempt(pendingStatsEventRef.current, null);
       if (adaptiveShell) resetOutcomeRef.current?.();
       if (observerOwner !== undefined) {
         observeDecision(lifecycle ? () => lifecycle.explicitAction?.(observerOwner, "input_edit") : undefined);
@@ -306,18 +307,18 @@ export function useCalculatorApp(
     solveBestAvailable,
   });
   const ownsRenderedOutcome = captureCalculationOwnership();
-  const submitOwnedSuccessAttempt = useCallback((attempt: number | null) => {
+  const submitOwnedSuccessAttempt = useCallback((attempt: number | null, confirmUnknown = false) => {
     if (readOnlyRef.current || !ownsRenderedOutcome() || checkForecastBoundary?.() === false) return;
     const latest = latestResultRef.current;
     const parent = latest?.certified;
     const parentInputHash = physicalParentHash(parent);
-    if (parentInputHash && attempt !== null) {
+    if (parentInputHash && (attempt !== null || confirmUnknown)) {
       const input = latest?.input, stock = calculatorState.stateRef.current.stock;
-      if (!input || !parent?.action || !Number.isInteger(attempt) || attempt < 1 || attempt > parent.action.run.count ||
+      if (!input || !parent?.action || (attempt !== null && (!Number.isInteger(attempt) || attempt < 1 || attempt > parent.action.run.count)) ||
           !sameState(currentStateSnapshot(),input.start) || stock.blue !== input.stock.blue ||
           stock.purple !== input.stock.purple || stock.yellow !== input.stock.yellow) return;
     }
-    const settled = outcomeFlow.submitSuccessAttempt(attempt, !!parentInputHash);
+    const settled = outcomeFlow.submitSuccessAttempt(attempt, !!parentInputHash, confirmUnknown);
     if (settled && parentInputHash) void solveAndRenderInput(settled.nextInput, {
       ...(!parent?.retainedPhysical ? {parentInputHash} : {}), previousAction:settled.previousAction, failureContext:"outcome",
     });
@@ -356,7 +357,7 @@ export function useCalculatorApp(
     setValidationView,
   });
 
-  return makeCalculatorAppModel({
+  const model = makeCalculatorAppModel({
     applyConvertAndCalculate,
     applyOutcomeAndMaybeCalculate,
     calculatorState,
@@ -379,4 +380,12 @@ export function useCalculatorApp(
     theme,
     validationView: SERVICE_CERTIFIED_SOLVER ? { ...validationView, disabled: true } : validationView,
   });
+  const revision = inputRevisionRef.current;
+  const correctionReport = correctionResolution.status === "valid" && pendingStatsEvent && isOutcomeReportPending(pendingStatsEvent)
+    ? { attempt: correctionResolution.successAttempt, revision,
+      checked: confirmedCorrectionAttempt(pendingStatsEvent) === correctionResolution.successAttempt, select(checked: boolean) {
+      if (pendingStatsEventRef.current === pendingStatsEvent && inputRevisionRef.current === revision)
+        confirmCorrectionAttempt(pendingStatsEvent, checked ? correctionResolution.successAttempt : null);
+    } } : undefined;
+  return { ...model, correctionReport };
 }

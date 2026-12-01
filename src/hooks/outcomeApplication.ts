@@ -1,3 +1,4 @@
+import { aggregateBStats } from "../lib/statsRuntime";
 import { useCallback } from "react";
 import { capturePreparedOutcome } from "../analytics/acceptedOutcome";
 import { message } from "../i18n/locale";
@@ -145,7 +146,10 @@ export function useOutcomeApplication(options: OutcomeApplicationOptions) {
       };
       const prepared = prepareOutcome(currentOptions);
       if (!prepared || (latestResultRef.current?.certified && outcome === "fail" && prepared.run.noGreatSuccessProbability === 0)) return null;
-      capturePreparedOutcome(prepared.currentStock, prepared.best.firstAction, prepared.run.count);
+      // The adaptive residual picker still offers Cancel. Capture this B batch
+      // only when its owner explicitly confirms a known or unknown attempt.
+      if (!(aggregateBStats && prepared.adaptiveBatch && outcome === "success" && prepared.run.count > 1))
+        capturePreparedOutcome(prepared.currentStock, prepared.best.firstAction, prepared.run.count);
       return outcome === "success"
         ? applySuccessfulOutcome(prepared, currentOptions)
         : applyFailedOutcome(prepared, currentOptions);

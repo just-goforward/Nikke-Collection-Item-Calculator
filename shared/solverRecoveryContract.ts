@@ -51,6 +51,7 @@ export const STATS_DELIVERY_EVENT_KINDS = [
   "runtime_invariant",
   "solver_diagnostic",
   "solver_recovery",
+  "b_calculation",
 ] as const;
 export type StatsDeliveryEventKind = (typeof STATS_DELIVERY_EVENT_KINDS)[number];
 

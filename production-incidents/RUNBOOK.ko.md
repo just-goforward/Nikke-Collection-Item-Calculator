@@ -261,3 +261,38 @@ node scripts/ci/incident-owner-activate.mjs activate "$until_epoch" "$intended_p
 **전파와 읽기 전용 조정:** 창 만료는 각 배타적 intent 직전에 검사한다. ACK 뒤 목표 상태가 아직 보이지 않으면 즉시 및 1·3·7초 대기 후, 최대 네 번 읽기만 한다(개별 요청 제한 별도). 전파가 더 늦으면 쓰기를 반복하지 않는다. 이후 `node scripts/ci/incident-owner-activate.mjs reconcile "$until_epoch" 4< "$registered_graph_reader_file"`로 장부와 live 상태를 다시 대조한다. 다른 Site 복구 deployment라면 마지막에 `"$root_restore_run_id"` 인수를 추가한다. 이 모드는 FD 0·3·5/쓰기 권한 없이 동작하고 기록도 변경하지 않는다. 누락 ACK·중간 충돌은 이 명령으로도 소유권을 추정하지 않는다. `read-only-reconciled`는 관측된 제어면/HTTP 상태이지 전역 cron 발송 증명이 아니다.
 
 **장기 보관:** 새 보호 실행의 terminal `state.json`은 별도 `attest-root-state` 작업에서 GitHub 서명을 받는다. 보관자는 성공 직후 원본 byte를 0700 소유자 단독 디렉터리에 보관하고, 그 디렉터리에서 `gh attestation download state.json --repo just-goforward/Nikke-Collection-Item-Calculator`로 받은 digest 명의 파일을 `state.sigstore.jsonl`로 보관한다(두 파일 모두 0600, 심볼릭/하드 링크 금지). Actions artifact가 만료되어도 `ROOT_RESTORE_ARCHIVE`를 그 디렉터리로 명시하면 restore run 인수와 함께 재사용한다. 대체 경로는 자동으로 시도하지 않는다. 원래 서명 workflow/보호 SHA/main/호스팅 runner/repo·owner ID/run·attempt, 성공한 보호 job·환경 승인, 장부의 handoff·manifest와 **현재** Site 및 소유한 정확한 route/cron/Worker를 확인한다. 저장된 서명은 과거 결과의 진위만 증명한다. 장부·서명·현재 소유권 중 하나라도 없어졌다면 삭제 금지. Site의 읽기 전용 사후 검증은 [별도 절차](../docs/candidate-toolchain.md#after-an-acknowledged-write)를 따른다.
+
+### B 통계 후보: 두 빌드를 받는 수신기와 복구 순서
+
+`GET /stats`와 이 수신기는 별개다. 수신기는 루트 계산기의 재계산 실패만 기록한다. `/preview/`의 통계 제출이나 시험 장애를 보내 수신기를 검증하지 않는다.
+
+| 대상 | 복구 기준 |
+|---|---|
+| 기존 운영 Site | 버전 `35859c4b-e095-4612-a84e-aa8c34dab53d`, 보고 빌드 `670227ca951c6390ec4bfc94705f645378720de51edab254bafa3e5ec3a5f951` |
+| 기존 운영 수신기 | 버전 `aa8a110e-05ac-48c6-811e-fad5f510c307`, `worker.js` SHA-256 `924bc0aa4ddb4c37351b4551c2d55696c5d0c50e14bef355d605a4af4109ed17`. 기존 빌드만 받는다. |
+| 후속 수신기 | 추가로 허용하는 유일한 빌드 `4632bb9312f83b39b10cea7cbd3e1bf60ce9a8094c1f9377e5878d6a0509379a`. 보고서의 원래 빌드를 `incidents`와 `notifications`에 보존한다. 비공개 canary 대상은 늘리지 않는다. |
+
+**준비:** GitHub의 `Reproduce sealed B and Undo recovery contracts`는 과거 서명 소스 자체를 검증한다. 현재 소스의 두 빌드 허용·D1·발송·복구 시험과 `worker.js` 바이트 대조도 각각 통과해야 한다. PR의 격리 증거 및 `receiver-module-<run>-<attempt>`는 운영 승인이나 배포 영수증이 아니다. 구 Undo U/A 장부를 수정하거나 재사용하지 않는다.
+
+새 계약은 `site-worker/production-b-stats-successor-v2.json`이다. 보호 `main`의 검토자는 **실제 병합 SHA**와 계약 파일의 원본 SHA-256을 검토하고, 별도 `ROOT_B_STATS_SOURCE_APPROVAL_SHA256`을 등록한다. 값은 `sha256(JSON.stringify(["production-b-stats-source-review-v2","just-goforward/Nikke-Collection-Item-Calculator",mainSHA,contractSHA256]))`의 UTF-8 기준이다. 소스 CI는 이 값을 만들거나 등록하지 않는다. 서명·보호된 현재 `main`의 성공 검증이 없으면 비활성 업로드도 진행하지 않는다. 이 값 자체는 운영 트래픽을 옮길 권한이 아니다.
+
+**비활성 업로드와 전환은 다른 작업이다.** 운영 비활성 업로드에는 검토·승인된 소스와 해당 Worker 전용 쓰기 권한을 사용한다. 승인된 모듈만 `deploy=false`로 한 번 업로드하고 기존 두 secret은 해당 구버전에서 상속한다. 메타데이터(호환 날짜 `2026-08-14`, 단일 `worker.js`, D1·limiter·`INCIDENT_BUILD`·`PUBLIC_INGRESS`)는 기존 버전과 같다. ACK의 **새 버전 UUID**로 해당 모듈·바인딩을 다시 읽고, 활성 deployment와 비율·route·cron·Site·preview가 그대로인지 확인한다. ACK가 없으면 다시 업로드하지 않는다. 활성화·Site 전환·실제 장애 POST/DM은 이 작업에 포함되지 않는다.
+
+변경 창에서 원본 모듈을 `$module`(로컬 파일), 새 보호 `main`의 성공 source run을 `$run`, 종료 epoch를 `$until`(1시간 이내)로 지정한다. 토큰은 비공개 파일로만 공급하며 셸 추적을 끈다. 단일 Worker Editor, 별도 정책 reader, 등록된 graph reader 중 어느 하나라도 검증되지 않으면 중지한다.
+
+```sh
+set +x
+node production-incidents/upload-public-compat.mjs preflight "$module" "$run" "$until" \
+  < "$editor_file" 3< "$policy_reader_file" 4< "$graph_reader_file"
+# 전용 창을 확보한 운영자만 1회. route·cron·D1·트래픽 변경 없음.
+node production-incidents/upload-public-compat.mjs upload "$module" "$run" "$until" \
+  < "$editor_file" 3< "$policy_reader_file" 4< "$graph_reader_file"
+```
+
+**나중에 별도 승인으로 전환할 때:** 수신기를 두 빌드 호환 버전으로 먼저 바꾸고 실제 활성 버전을 확인한 뒤에만 Site를 바꾼다. Site에 문제가 있으면 **기존 Site부터 복원하고 수신기는 호환 버전으로 유지**한다. 새 빌드로 열렸던 탭은 복원 후에도 보고할 수 있고, 이미 수락된 알림은 원래 빌드로 발송해야 한다.
+
+수신기까지 구버전으로 복원할 수 있는 조건은 다음과 같다.
+
+1. 운영 Site가 정확한 기존 버전으로 단독 복원됐고, 새 빌드로 열린 탭이나 진행 중 요청에서 더는 후보 보고가 들어오지 않음을 보장한다. D1에 지금 대기 건이 없거나 일정 시간이 경과했다는 사실은 이 보장이 아니다. 보장할 수 없으면 **호환 수신기 유지가 정상 복구 상태**다.
+2. 그 조건이 유지되는 변경 창에서 `node production-incidents/receiver-restore-guard.mjs sql`이 출력하는 SELECT를 운영 장애 D1의 primary에서 읽는다. 한 결과 행을 `node production-incidents/receiver-restore-guard.mjs check`의 stdin으로 전달한다. 이 검사는 D1 상태만 판단한다. 실패하면 재발송·상태 강제 변경·행 삭제 없이 조사하며 구 수신기로 복원하지 않는다.
+3. 두 조건과 별도 운영 승인이 있을 때만 기존 UUID `aa8a110e-05ac-48c6-811e-fad5f510c307`을 100%로 복원한다. 새 deployment ID 및 기존 모듈·바인딩·route·cron을 다시 읽는다. 이 복구는 수신기 설치 철거가 아니므로 route 삭제, cron 해제, D1 migration 또는 시험 DM을 실행하지 않는다.

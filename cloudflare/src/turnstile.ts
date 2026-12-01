@@ -1,11 +1,9 @@
+import type { StatsDeliveryEventKind } from "../../shared/solverRecoveryContract";
 import { HttpError } from "./http-error";
 import { logWarn } from "./logger";
 
 type TurnstileEventKind =
-  | "kit_result"
-  | "runtime_invariant"
-  | "solver_diagnostic"
-  | "solver_recovery"
+  | StatsDeliveryEventKind
   | "decision_episode"
   | "decision_outcome_v4";
 
