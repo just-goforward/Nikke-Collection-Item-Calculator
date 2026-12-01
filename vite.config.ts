@@ -22,6 +22,8 @@ export default defineConfig({
   base: "/preview/",
   define: {
     __ISOLATED_ROOT_CANDIDATE__: "false",
+    __PRODUCTION_ROOT_SITE__: "false",
+    __PREVIEW_B_STATS_ENABLED__: "false",
     __PRODUCTION_B_STATS_ENABLED__: "false",
     __APP_REVISION__: JSON.stringify(process.env["GITHUB_SHA"] ?? "local"),
     __STATS_DELIVERY_HEALTH_EMIT_ENABLED__: JSON.stringify(STATS_DELIVERY_HEALTH_EMIT_ENABLED),
@@ -29,6 +31,12 @@ export default defineConfig({
   plugins: [
     {
       name: "preview-only-trust",
+      config(_config, { mode, command }) {
+        if (mode !== "preview-staging-stats") return;
+        if (command !== "build" || previewTrust.keyId !== "preview-collected-timed-v1")
+          throw new Error("collected_preview_stats_build_required");
+        return { define: { __PREVIEW_B_STATS_ENABLED__: "true" } };
+      },
       configResolved({ base, env }) {
         if (base !== "/preview/" || env["VITE_SERVICE_CERTIFIED_SOLVER"] !== "true" ||
             env["VITE_FORECAST_RUNTIME"] !== previewTrust.environment ||

@@ -1,5 +1,5 @@
 import { useLayoutEffect } from "react";
-import { productionBStats } from "../lib/statsRuntime";
+import { aggregateBStats } from "../lib/statsRuntime";
 import { useI18n } from "../i18n/locale";
 import type { SuccessAttemptModalState } from "../ui-types";
 import { AlignedText } from "./AlignedText";
@@ -184,7 +184,7 @@ export default function SuccessAttemptModal({
         >
           <AttemptSelector firstFocusRef={firstFocusRef} modal={modal} onSubmit={onSubmit} />
           <WhyNeeded />
-          {productionBStats && <button type="button" data-testid="b-attempt-unknown"
+          {aggregateBStats && <button type="button" data-testid="b-attempt-unknown"
             className={`${classes.interactive} ${classes.directButton}`} onClick={() => onSubmit(null, true)}>
             {t("result.confirmUnknownAttempt")}
           </button>}

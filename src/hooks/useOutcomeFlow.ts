@@ -1,5 +1,5 @@
 import { type RefObject, useCallback, useRef, useState } from "react";
-import { productionBStats } from "../lib/statsRuntime";
+import { aggregateBStats } from "../lib/statsRuntime";
 import { setVolatileOutcomeRecovery as setLegacyOutcomeRecovery } from "../lib/volatileSession";
 import type { StatsSubmissionEvent } from "../lib/statsSubmissionQueue";
 import type { CollectionState, Kit, Stock } from "../types";
@@ -108,7 +108,7 @@ export function useOutcomeFlow(options: UseOutcomeFlowOptions) {
       if (!context) return;
       const receipt = attemptReceipts.current.get(context);
       if (receipt && receipt !== options.latestResultRef.current?.certified) return;
-      if (productionBStats && adaptive) {
+      if (aggregateBStats && adaptive) {
         if (successAttempt === null && !confirmUnknown) {
           setLegacyOutcomeRecovery(null);
           return; // Cancel, Escape, backdrop: no game change or report.

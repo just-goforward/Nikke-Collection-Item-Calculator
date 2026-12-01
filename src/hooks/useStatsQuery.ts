@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { message } from "../i18n/locale";
-import { statsApiBase, statsRuntimeMode } from "../lib/statsRuntime";
+import { previewBStats, statsApiBase, statsRuntimeMode } from "../lib/statsRuntime";
 import type { StatsView } from "../ui-types";
 
 type MutableRef<T> = { current: T };
@@ -79,7 +79,8 @@ export function useStatsQuery(queryEnabled: boolean) {
     activeRequestRef.current = controller;
     try {
       const response = await fetch(`${base}/api/stats`, {
-        cache: fresh ? "no-store" : "default",
+        cache: previewBStats || fresh ? "no-store" : "default",
+        redirect: previewBStats ? "error" : "follow",
         credentials: "omit",
         headers: { Accept: "application/json" },
         signal: controller.signal,
@@ -152,7 +153,7 @@ export function useStatsQuery(queryEnabled: boolean) {
       cancelStatsRefresh(refreshTimerRef, refreshSequenceRef, activeRequestRef);
       return;
     }
-    if (hasLoadedRef.current && !dirtyRef.current) return;
+    if (!previewBStats && hasLoadedRef.current && !dirtyRef.current) return;
     if (statsRuntimeMode() !== "demo" && !statsApiBase()) {
       setStatsView(unconfiguredStatsView());
       dirtyRef.current = false;

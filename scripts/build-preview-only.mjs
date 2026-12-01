@@ -13,17 +13,28 @@ import legacy from '../site-worker/production-forecast.proposed.json' with {type
 const root = fileURLToPath(new URL('../', import.meta.url));
 assert.equal(resolve(process.cwd()), resolve(root));
 assert.equal(process.version, 'v26.13.1');
-assert.equal(process.argv.length, 3, 'pass independently generated candidate identity receipt; trust is pinned in source');
+const stats = process.argv[3] === '--staging-stats';
+assert.equal(process.argv.length, stats ? 4 : 3, 'Usage: build-preview-only.mjs <candidate identity receipt> [--staging-stats]');
 const expected=JSON.parse(await readFile(process.argv[2],'utf8'));
 const synthetic = trust.keyId === 'adaptive-smoke-ephemeral';
+if (stats) assert(!synthetic, 'staging stats require the collected preview trust');
 if (!synthetic) assert.deepEqual(trust, {environment:'staging',channel:'timed-v1',
   keyId:'preview-collected-timed-v1',publicKeyBase64:'vcdhuMhEy5YvAeBe623ptckFODhwZJc+qdOLWOFJczQ='});
+// All deployed locale documents match the mobile-swap release, not the bare
+// e9379b92 revision string in its HTML. The stats successor changes the solver.
+const predecessor = {
+  serviceCodeHash: '48dabaa008117fea46d3d9eb535b0d08195383292acba0e446857ebce7be79a3',
+  nativeWasmSha256: '9d1f05f5bfee2b2e317c778741aedbaab179f1897a645770d9854d3bc6be8bc5',
+};
+const { cleanStatsSource } = stats ? await import('./root-stats-product.mjs') : {};
+const source = stats ? cleanStatsSource(root) : 'e9379b92d6ab18d91b0ab46fb59cbd8048660c7a';
+await mkdir(join(root, '.artifacts'), {recursive:true});
 const run = await mkdtemp(join(root, '.artifacts/service-h14-run.'));
 const build = join(run, 'build');
 const output = join(run, 'dist-preview');
 const env = {
   PATH: process.env.PATH, HOME: process.env.HOME, SERVICE_H14_RUN: run,
-  GITHUB_SHA: 'e9379b92-preview', VITE_SERVICE_CERTIFIED_SOLVER: 'true', VITE_FORECAST_RUNTIME: 'staging',
+  GITHUB_SHA: stats ? source : 'e9379b92-preview', VITE_SERVICE_CERTIFIED_SOLVER: 'true', VITE_FORECAST_RUNTIME: 'staging',
   VITE_PREVIEW_LEGACY_D0: 'true', VITE_FORECAST_PUBLIC_KEY_ID: legacy.keyId, VITE_FORECAST_PUBLIC_KEY_BASE64: legacy.publicKeyBase64,
   VITE_FORECAST_TIMED_V1_PUBLIC_KEY_ID: trust.keyId, VITE_FORECAST_TIMED_V1_PUBLIC_KEY_BASE64: trust.publicKeyBase64,
 };
@@ -33,16 +44,23 @@ function invoke(args) {
   if (child.status !== 0) throw Error(child.stdout + child.stderr);
   return child.stdout;
 }
-const identity = JSON.parse(invoke(['scripts/service-h14-build.ts', '--identity']));
+const identity = stats ? await (await import('./service-h14-integrity.ts')).assertServiceH14Build(resolve(root))
+  : JSON.parse(invoke(['scripts/service-h14-build.ts', '--identity']));
 assert.equal(expected.status,'NONDEPLOYABLE_SERVICE_CANDIDATE');
 assert.equal(expected.policy,'adaptive-next-batch-balanced-v1');
 assert.equal(identity.policy,expected.policy);
 assert.equal(identity.codeHash,expected.codeHash);
 const wasmHash = expected.exactWasmHash;
-assert.equal(wasmHash,'9d1f05f5bfee2b2e317c778741aedbaab179f1897a645770d9854d3bc6be8bc5');
+if (stats) {
+  assert.equal(wasmHash, '7e839b1c2651cf1aeda9afc9af9b8acaffce4928e368185978e34bfa8e3275a5');
+  assert.equal(identity.nativeSourceHash, 'd53899b40ec00ca49ac9eec0af46c149c0f0380eaabbea3e08c7ce20c18064b0');
+} else {
+  assert.equal(wasmHash, predecessor.nativeWasmSha256);
+}
 assert.equal(identity.nativeSourceHash,expected.nativeSourceHash);
 assert.equal(identity.exactWasmHash, wasmHash);
-await writeFile(join(run, 'vite.log'), invoke(['node_modules/vite/bin/vite.js', 'build', '--configLoader', 'native', '--outDir', build]));
+await writeFile(join(run, 'vite.log'), invoke(['node_modules/vite/bin/vite.js', 'build', '--configLoader', 'native',
+  ...(stats ? ['--mode', 'preview-staging-stats'] : []), '--outDir', build]));
 const runtime = JSON.parse(await readFile(join(build,'.vite/forecast-runtime.json')));
 assert.equal(runtime.mode,'staging');
 assert.deepEqual(runtime.timedV1, { keyId: trust.keyId, publicKeyBase64: trust.publicKeyBase64 });
@@ -98,7 +116,20 @@ for (const [path,expectedFile] of Object.entries(manifest)) {
   assert.equal(bytes.length,expectedFile.bytes,path);
   assert.equal(createHash('sha256').update(bytes).digest('hex'),expectedFile.sha256,path);
 }
-const receipt = { baseCommit:'e9379b92d6ab18d91b0ab46fb59cbd8048660c7a',scope:'/preview/',environment:'staging',syntheticForecast:synthetic,
+let enrollment;
+if (stats) {
+  const vite = JSON.parse(await readFile(join(build,'.vite/manifest.json')));
+  const entry = '/preview/' + vite['index.html'].file;
+  assert(vite['index.html'].isEntry && Object.hasOwn(manifest, entry), 'missing preview stats entry');
+  for (const dir of ['', 'en/', 'ja/']) {
+    const html = await readFile(join(output,'preview',dir,'index.html'),'utf8');
+    assert(html.includes(`src="${entry}"`) && !html.includes('COLLECTION_STATS_CONFIG'), dir);
+  }
+  assert.equal(cleanStatsSource(root), source, 'preview stats source changed during packaging');
+  enrollment = { profile:'preview-staging-aggregate-b-v1', uploadAuthorized:false, entry, predecessor,
+    stats:{ read:'/preview/api/stats', write:'/preview/api/events', eventKinds:['kit_result'], detailedReports:false } };
+}
+const receipt = { ...enrollment, baseCommit:source,scope:'/preview/',environment:'staging',syntheticForecast:synthetic,
   publication:synthetic?'local-disposable-signature-only':'collected-preview-only', calendarRead:'/preview/api/collected-calendar', timedRead:'/preview/api/collected-forecast/timed-v1', runtime,
   conditionalJoint:{read:'/preview/api/joint-supply/v2',domain:'nikke.preview.conditional-joint-supply.v2',status:'partial',solverAuthority:'scoped-model-only'},
   conditionalSupply:{read:'/preview/api/supply',domain:'nikke.preview.conditional-supply.v1',solverAuthority:false},

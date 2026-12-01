@@ -4,7 +4,7 @@ import { ignoreExpectedError } from "./errorHandling";
 import { bKitRateLimited, noteBKitRateLimit } from "./bKitRateLimit";
 import {
   makeStatsEventId,
-  productionBStats,
+  aggregateBStats,
   type StatsSubmissionConfig,
   statsSourceHost,
   statsSubmissionConfig,
@@ -112,7 +112,7 @@ export async function submitStatsEnvelope(
     assertScope();
     const response = await postStatsEnvelope(config, envelope, turnstileToken);
     if (!response.ok) {
-      if (productionBStats && envelope.event.kind === "kit_result" && response.status === 429)
+      if (aggregateBStats && envelope.event.kind === "kit_result" && response.status === 429)
         noteBKitRateLimit(response.headers.get("Retry-After"));
       throw await readStatsError(response);
     }

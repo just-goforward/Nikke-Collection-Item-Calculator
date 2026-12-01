@@ -9,6 +9,8 @@ import { build } from 'esbuild';
 // No browser request is forwarded, including requests addressed to production.
 const origin = 'https://nikkecollection.com';
 const detailPath = '/api/events?profile=b-outcome-v1';
+const previewStatsPath = '/preview/api/stats';
+const previewEventsPath = '/preview/api/events';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const productionAlias = fileURLToPath(new URL('../src/lib/productionRootOrigin.ts', import.meta.url));
 const solverFixture = fileURLToPath(new URL('./b-confirmed-stats-solver.fixture.ts', import.meta.url));
@@ -17,6 +19,7 @@ const profiles = {
   public: { path: '/en/', root: true, enabled: true },
   sealedRoot: { path: '/en/', root: true, enabled: false },
   preview: { path: '/preview/en/', root: false, enabled: false },
+  previewStats: { path: '/preview/en/', root: false, enabled: false, previewStats: true },
 };
 const bundles = new Map();
 let browser;
@@ -32,6 +35,7 @@ before(async () => {
           VITE_SERVICE_CERTIFIED_SOLVER: 'true', VITE_FORECAST_RUNTIME: profile.root ? 'bundled' : 'staging' }),
         __APP_REVISION__: '"b-stats-regression"', __ISOLATED_ROOT_CANDIDATE__: 'false',
         __PRODUCTION_ROOT_SITE__: String(profile.root), __PRODUCTION_B_STATS_ENABLED__: String(profile.enabled),
+        __PREVIEW_B_STATS_ENABLED__: String(profile.previewStats === true),
         __STATS_DELIVERY_HEALTH_EMIT_ENABLED__: 'false',
       },
       plugins: [{ name: 'b-stats-fixture', setup(plugin) {
@@ -50,9 +54,14 @@ after(() => browser?.close());
 
 const turnstile = `(() => {
   const widgets = new Map();
+  window.testStatsSiteKeys = [];
   let sequence = 0;
   window.turnstile = {
-    render(_node, options) { widgets.set(options.action, options.callback); return options.action; },
+    render(_node, options) {
+      window.testStatsSiteKeys.push(options.sitekey);
+      widgets.set(options.action, options.callback);
+      return options.action;
+    },
     execute(action) { queueMicrotask(() => widgets.get(action)('local-b-stats-test-token-' + ++sequence + ':' + action)); },
     reset() {}, remove(action) { widgets.delete(action); },
   };
@@ -68,6 +77,14 @@ function statsResponse(updated) {
   };
 }
 
+function previewStatsResponse(settled) {
+  const { summary, ...response } = statsResponse(false);
+  const events = 7 + settled, attempts = [13, 17, 19][settled], greatSuccesses = settled === 2 ? 3 : 2;
+  return { ...response, summary: { ...summary, events, attempts, greatSuccesses,
+    greatSuccessRate: greatSuccesses / attempts, todayEvents: settled, todayAttempts: attempts - 13,
+    todayGreatSuccesses: greatSuccesses - 2, mostUsedKitPieces: attempts * 10 } };
+}
+
 async function withProfile(profile, scenario, { retry = false, fixedTime, respondToSettlement,
   respondToDetail = () => ({ json: { ok: true, duplicate: false } }) } = {}) {
   const context = await browser.newContext({ locale: 'en-US', serviceWorkers: 'block',
@@ -75,7 +92,10 @@ async function withProfile(profile, scenario, { retry = false, fixedTime, respon
   const page = await context.newPage();
   page.setDefaultTimeout(5_000);
   if (fixedTime !== undefined) await page.clock.setFixedTime(new Date(fixedTime));
+  if (profile.previewStats) await context.addCookies([{ name: 'private-preview-session', value: 'fixture', url: origin }]);
   const posts = [], settlements = [], calculations = [], details = [], reads = [], violations = [], errors = [];
+  const forecasts = [];
+  let previewSettled = 0;
   let updated = false, tokenScriptLoads = 0;
   page.on('pageerror', error => errors.push(error.message));
   await context.routeWebSocket('**/*', socket => { violations.push('WebSocket'); socket.close(); });
@@ -85,7 +105,7 @@ async function withProfile(profile, scenario, { retry = false, fixedTime, respon
       tokenScriptLoads++;
       return route.fulfill({ contentType: 'text/javascript', body: turnstile });
     }
-    if (url.href === origin + detailPath && method === 'POST') {
+    if (!profile.previewStats && url.href === origin + detailPath && method === 'POST') {
       const body = request.postDataJSON();
       posts.push(body);
       details.push(body);
@@ -93,7 +113,21 @@ async function withProfile(profile, scenario, { retry = false, fixedTime, respon
       return response ? route.fulfill(response) : route.abort('connectionreset');
     }
     if (url.origin === origin && !url.search && !url.hash) {
-      if (method === 'POST' && url.pathname === '/api/events') {
+      if (profile.previewStats && method === 'POST' && url.pathname === previewEventsPath) {
+        const body = request.postDataJSON();
+        const headers = await request.allHeaders();
+        if (body?.event?.kind !== 'kit_result' || headers.origin !== origin ||
+            !headers['content-type']?.startsWith('application/json') || headers.cookie || headers.authorization) {
+          violations.push('preview POST must be a same-origin credential-free kit_result');
+          return route.abort();
+        }
+        posts.push(body);
+        settlements.push(body);
+        const response = await respondToSettlement(body, settlements.length);
+        if ((response.status ?? 200) === 200 && response.json?.ok === true) previewSettled++;
+        return route.fulfill(response);
+      }
+      if (!profile.previewStats && method === 'POST' && url.pathname === '/api/events') {
         const body = request.postDataJSON();
         posts.push(body);
         if (body?.event?.kind === 'b_calculation') {
@@ -121,13 +155,20 @@ async function withProfile(profile, scenario, { retry = false, fixedTime, respon
           </script><script type="module" src="/calculator.js"></script></head><body><div id="app"></div></body></html>` });
         if (url.pathname === '/calculator.js') return route.fulfill({ contentType: 'text/javascript', body: bundles.get(profile) });
         if (url.pathname === '/decision-production-catalog.json') return route.fulfill({ contentType: 'application/json', body: catalog });
-        if (url.pathname === '/api/stats') {
+        if (url.pathname === (profile.previewStats ? previewStatsPath : '/api/stats')) {
+          const headers = await request.allHeaders();
+          if (profile.previewStats && (headers.accept !== 'application/json' || headers.cookie || headers.authorization)) {
+            violations.push('preview GET must be credential-free and request JSON');
+            return route.abort();
+          }
           reads.push(url.pathname);
-          return route.fulfill({ json: statsResponse(updated) });
+          return route.fulfill({ json: profile.previewStats ? previewStatsResponse(previewSettled) : statsResponse(updated) });
         }
-        if (profile === profiles.preview && ['/preview/api/collected-calendar',
-          '/preview/api/collected-forecast/timed-v1/version'].includes(url.pathname))
+        if ((profile === profiles.preview || profile.previewStats) && ['/preview/api/collected-calendar',
+          '/preview/api/collected-forecast/timed-v1/version'].includes(url.pathname)) {
+          forecasts.push(url.pathname);
           return route.fulfill({ status: 503, json: { error: 'preview_feed_unavailable' } });
+        }
         if (/^\/(?:preview\/)?fonts\/[\w./-]+\.css$/.test(url.pathname))
           return route.fulfill({ contentType: 'text/css', body: '' });
         if (url.pathname === '/favicon.ico') return route.fulfill({ status: 404 });
@@ -139,7 +180,7 @@ async function withProfile(profile, scenario, { retry = false, fixedTime, respon
   try {
     await page.goto(origin + profile.path);
     await expect(page.locator('#calculateButton')).toBeVisible();
-    await scenario({ page, posts, settlements, calculations, details, reads, tokenScriptLoads: () => tokenScriptLoads });
+    await scenario({ page, posts, settlements, calculations, details, reads, forecasts, tokenScriptLoads: () => tokenScriptLoads });
   } finally {
     await context.close();
     assert.deepEqual(violations, [], 'no unrecognized network activity');
@@ -654,3 +695,78 @@ for (const [label, profile] of [['preview', profiles.preview], ['older root prof
     });
   });
 }
+
+test('enrolled preview reads staging totals and refreshes only after confirmed X and O are acknowledged',
+  { timeout: 20_000 }, async () => {
+    const xAck = Promise.withResolvers();
+    const oAck = Promise.withResolvers();
+    try {
+      await withProfile(profiles.previewStats, async ({ page, posts, settlements, reads, forecasts, tokenScriptLoads }) => {
+        const stats = page.locator('#globalStatsPanel');
+        const showStats = () => Promise.all([
+          page.waitForResponse(response => response.url() === origin + previewStatsPath && response.status() === 200),
+          page.locator('#desktop-tab-stats').click(),
+        ]);
+        const showCalculator = () => page.locator('#desktop-tab-calc').click();
+        const before = '13 attempts / 7 result records · 2 Super Successes';
+        await expect(detailConsent(page)).toHaveCount(0);
+        await showStats();
+        await expect(stats).toContainText(before);
+        await showCalculator();
+        await expect.poll(() => forecasts).toContain('/preview/api/collected-calendar');
+        await calculate(page, batchStart, batchStock);
+        await stageOutcome(page, false);
+        await expect(confirmation(page, false)).toBeVisible();
+        await expectPostCount(page, posts, 0);
+        assert.equal(tokenScriptLoads(), 0, 'calculation and unconfirmed X never load the submission transport');
+        await confirmation(page, false).click();
+        await expect.poll(() => settlements.length).toBe(2); // invalid HTTP 200 ACK, then retry
+        assert.deepEqual(await page.evaluate(() => window.testStatsSiteKeys), ['0x4AAAAAADW5XM4osvVaOofe']);
+        await expect(page.locator('#blueStock')).toHaveValue('10');
+        for (const post of settlements) assertEnvelope(post, batchFailure);
+        assert.equal(settlements[0].eventId, settlements[1].eventId);
+        assert.notEqual(settlements[0].turnstileToken, settlements[1].turnstileToken);
+        await expectPostCount(page, reads, 1);
+        await showStats();
+        await expect(stats).toContainText(before);
+        await expectPostCount(page, reads, 2); // reopening preview statistics always reads; the X retry is still pending
+
+        xAck.resolve({ json: { ok: true, duplicate: true } });
+        const afterX = '17 attempts / 8 result records · 2 Super Successes';
+        await expect(stats).toContainText(afterX);
+        await expectPostCount(page, reads, 3);
+        await showCalculator();
+        await calculate(page, batchStart, batchStock);
+        await stageOutcome(page, true);
+        await confirmation(page, true).click();
+        const choices = modal(page).locator('.attempt-choice-button');
+        await expect(choices).toHaveCount(4);
+        await expectPostCount(page, posts, 2); // confirming O without an attempt choice is not a settlement
+        await choices.nth(1).click();
+        await expect(page.locator('#blueStock')).toHaveValue('30');
+        await expect.poll(() => settlements.length).toBe(3);
+        assertEnvelope(settlements[2], batchSuccess);
+        assert.notEqual(settlements[2].eventId, settlements[1].eventId);
+        await expectPostCount(page, reads, 3);
+        await showStats();
+        await expect(stats).toContainText(afterX);
+        await expectPostCount(page, reads, 4); // tab reopen reads the prior totals until O is acknowledged
+        oAck.resolve({ json: { ok: true } });
+        await expect(stats).toContainText('19 attempts / 9 result records · 3 Super Successes');
+        await wakeOutbox(page);
+        await expectPostCount(page, posts, 3);
+        assert.deepEqual(reads, Array(5).fill(previewStatsPath));
+      }, { respondToSettlement: (_body, count) => count === 1 ? { json: { ok: false } }
+        : count === 2 ? xAck.promise : oAck.promise });
+    } finally {
+      xAck.resolve({ json: { ok: true, duplicate: true } });
+      oAck.resolve({ json: { ok: true } });
+    }
+
+    await withProfile(profiles.public, async ({ page, posts, reads }) => {
+      await page.locator('#desktop-tab-stats').click();
+      await expect(page.locator('#globalStatsPanel')).toContainText(baselineStats);
+      assert.deepEqual(reads, ['/api/stats']);
+      await expectPostCount(page, posts, 0);
+    });
+  });

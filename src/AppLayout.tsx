@@ -242,11 +242,18 @@ function StagingBanners({ statsMode }: { statsMode: StatsRuntimeMode }) {
       </aside>
     );
   }
-  if (!rootCandidate && adaptiveShell) return <><aside className={classes.stagingBanner} data-testid="preview-notice">{({
-    ko: "수집 일정 미리보기 · 공식 공지에서 확인한 일정과 계산 결과를 구분해 표시합니다. 공식 시간대별 수급 예보가 비활성 상태여도 검증된 조건부 모델은 대기를 권할 수 있습니다. 통계는 전송하지 않습니다.",
-    en: "Collected schedule preview · Confirmed schedules and calculator results are shown separately. Even when the official timed forecast is off, a verified conditional model can recommend waiting. No statistics are sent.",
-    ja: "収集日程プレビュー · 公式のお知らせで確認できた日程と計算結果を分けて表示します。公式の時刻別供給予報が無効でも、検証済みの条件付きモデルが待機を勧めることがあります。統計は送信しません。",
-  })[locale]}</aside><CollectedCalendar /></>;
+  if (!rootCandidate && adaptiveShell) return <><aside className={classes.stagingBanner} data-testid="preview-notice">
+    {({
+      ko: "수집 일정 미리보기 · 공식 공지에서 확인한 일정과 계산 결과를 구분해 표시합니다. 공식 시간대별 수급 예보가 비활성 상태여도 검증된 조건부 모델은 대기를 권할 수 있습니다.",
+      en: "Collected schedule preview · Confirmed schedules and calculator results are shown separately. Even when the official timed forecast is off, a verified conditional model can recommend waiting.",
+      ja: "収集日程プレビュー · 公式のお知らせで確認できた日程と計算結果を分けて表示します。公式の時刻別供給予報が無効でも、検証済みの条件付きモデルが待機を勧めることがあります。",
+    })[locale]}{" "}
+    {statsMode === "staging" ? ({
+      ko: "O/X 결과를 확정하면 테스트 통계에만 반영합니다. 통계 탭에는 테스트 집계가 표시되며 계산 진단이나 상세 기록은 전송하지 않습니다.",
+      en: "Confirmed O/X outcomes go only to staging statistics. The Stats tab shows staging totals. Calculation diagnostics and detailed reports are not sent.",
+      ja: "確定したO/X結果はテスト統計にのみ反映します。統計タブにはテスト集計が表示され、計算の診断や詳細記録は送信しません。",
+    })[locale] : ({ ko: "통계는 전송하지 않습니다.", en: "No statistics are sent.", ja: "統計は送信しません。" })[locale]}
+  </aside><CollectedCalendar /></>;
   if (statsMode !== "staging") return null;
 
   return (

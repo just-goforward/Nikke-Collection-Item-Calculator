@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { statsSubmissionConfig } from "../lib/statsRuntime";
+import { previewBStats, statsSubmissionConfig } from "../lib/statsRuntime";
 import { bKitRateLimited } from "../lib/bKitRateLimit";
 import {
   type BrowserStatsOutbox,
@@ -192,6 +192,8 @@ export function useStatsSubmission(onKitResultCommitted: () => void) {
 
   const queueStatsEvent = useCallback(
     (event: StatsSubmissionEvent, reportId?: string): void => {
+      // This staging receiver serves the existing O/X aggregate, not the B diagnostic or detail ledgers.
+      if (previewBStats && event.kind !== "kit_result") return;
       if (!statsEndpoint || statsSubmissionConfig()?.endpoint !== statsEndpoint) return;
       submitEnvelope(makeStatsSubmissionEnvelope(event, reportId), true);
     },

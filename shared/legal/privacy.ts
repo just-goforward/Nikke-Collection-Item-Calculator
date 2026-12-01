@@ -81,6 +81,7 @@ export const PRIVACY_POLICY = {
             items: [
               "운영 로그는 통상 요청의 약 10%를 무작위로 기록하며, 도메인 이전 점검 기간(2026년 10월 28일 무렵 종료 예정)에는 일시적으로 모든 요청을 기록합니다.",
               "상세 기록을 선택하지 않아도 운영 B는 계산 완료 시 진단을, 집계 가능한 O/X 확정 시 일반 결과 통계를 보냅니다. 이용자 수는 세지 않고 집계에 이용자별 식별자를 연결하지 않습니다.",
+              "통계 시험용 프리뷰에서 O/X를 확정하면 일반 결과 통계를 별도의 테스트 DB에 보냅니다. 프리뷰의 통계 탭은 이 테스트 집계만 표시합니다. 운영 통계에는 반영하지 않으며, 프리뷰에서는 상세 결과나 계산 완료 진단을 보내지 않습니다.",
             ],
           },
         ],
@@ -310,6 +311,7 @@ export const PRIVACY_POLICY = {
             items: [
               "Operational logs normally record a random sample of about 10% of requests; during the domain-migration check period (expected to end around October 28, 2026), all requests are temporarily recorded.",
               "Even if detailed reports are off, production B sends diagnostics on calculation completion and ordinary result statistics when you confirm an eligible O/X result. We do not count users or link aggregates to a per-user identifier.",
+              "In the statistics preview, confirming O/X sends ordinary result statistics to a separate test database. The preview Stats tab displays those test totals only. Preview results do not affect production statistics; preview does not submit detailed reports or calculation diagnostics.",
             ],
           },
         ],
@@ -539,6 +541,7 @@ export const PRIVACY_POLICY = {
             items: [
               "運用ログは通常、リクエストの約10%を無作為に記録し、ドメイン移行の点検期間(2026年10月28日ごろ終了予定)中は一時的にすべてのリクエストを記録します。",
               "詳細記録を選択しなくても、本番Bは計算完了時に診断を、集計可能なO/Xの確定時に通常の結果統計を送信します。利用者数は数えず、集計値に利用者ごとの識別子を関連付けません。",
+              "統計テスト用のプレビューでO/Xを確定すると、通常の結果統計を別のテスト用データベースに送信します。プレビューの統計タブに表示されるのはテストの集計のみです。本番統計には加算されず、詳細結果や計算完了時の診断情報も送信されません。",
             ],
           },
         ],

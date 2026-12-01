@@ -17,7 +17,7 @@ export default defineConfig({
           TURNSTILE_SECRET_KEY: "test-turnstile-secret",
           TURNSTILE_ALLOWED_HOSTNAMES: "test.example",
         },
-        d1Databases: ["DB", "USAGE_GUARD_DB"],
+        d1Databases: ["DB", "STAGING_TEST_DB", "USAGE_GUARD_DB"],
         ratelimits: {
           READ_RATE_LIMITER: {
             namespace_id: "419104",

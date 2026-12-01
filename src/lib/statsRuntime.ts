@@ -5,8 +5,11 @@ import { rootCandidate } from "./rootCandidate";
 
 declare const __PRODUCTION_ROOT_SITE__: boolean;
 declare const __PRODUCTION_B_STATS_ENABLED__: boolean;
+declare const __PREVIEW_B_STATS_ENABLED__: boolean;
 export const productionBStats = typeof __PRODUCTION_ROOT_SITE__ !== "undefined" && __PRODUCTION_ROOT_SITE__ &&
   typeof __PRODUCTION_B_STATS_ENABLED__ !== "undefined" && __PRODUCTION_B_STATS_ENABLED__;
+export const previewBStats = typeof __PREVIEW_B_STATS_ENABLED__ !== "undefined" && __PREVIEW_B_STATS_ENABLED__;
+export const aggregateBStats = productionBStats || previewBStats;
 
 export type StatsRuntimeMode =
   | "production"
@@ -92,6 +95,12 @@ function isLocalHost(hostname?: string): boolean {
 }
 
 export function statsRuntimeMode(): StatsRuntimeMode {
+  if (previewBStats) {
+    if (rootCandidate || import.meta.env?.BASE_URL !== "/preview/" || window.location.origin !== SITE_ORIGIN ||
+        !/^\/preview\/(?:en\/|ja\/)?$/.test(window.location.pathname)) return "disabled";
+    const params = new URLSearchParams(window.location.search);
+    return params.has("demoStats") || params.has("statsEnv") ? "disabled" : "staging";
+  }
   if (import.meta.env?.BASE_URL === "/preview/") return "disabled";
   if (productionBStats && (window.location.origin !== SITE_ORIGIN ||
       !/^\/(?:en\/|ja\/)?$/.test(window.location.pathname))) return "disabled";
@@ -110,6 +119,7 @@ function usesStatsEndpoint(mode: StatsRuntimeMode): mode is "production" | "stag
 export function statsApiBase(): string {
   const mode = statsRuntimeMode();
   if (!usesStatsEndpoint(mode)) return "";
+  if (previewBStats) return `${SITE_ORIGIN}/preview`;
 
   const parsed = parsedStatsConfig();
   if (!parsed.success) return "";
@@ -118,10 +128,12 @@ export function statsApiBase(): string {
 }
 
 export function statsSubmissionConfig(): StatsSubmissionConfig | null {
-  // Only the separately enrolled production asset may submit conditional B settlements.
+  // A root build and a preview build cannot borrow each other's enrollment.
   if (rootCandidate && !productionBStats) return null;
   const mode = statsRuntimeMode();
   if (!usesStatsEndpoint(mode)) return null;
+  // This is the public staging widget, not the production widget or an HTML override.
+  if (previewBStats) return { endpoint: `${SITE_ORIGIN}/preview`, turnstileSiteKey: "0x4AAAAAADW5XM4osvVaOofe" };
 
   const parsed = parsedStatsConfig();
   if (!parsed.success) return null;
@@ -132,6 +144,7 @@ export function statsSubmissionConfig(): StatsSubmissionConfig | null {
 }
 
 export function makeStatsEventId(): string {
+  if (previewBStats) return window.crypto.randomUUID(); // Secure-context preview; legacy receiver requires 16–80 characters.
   const randomPart =
     window.crypto && typeof window.crypto.getRandomValues === "function"
       ? Array.from(window.crypto.getRandomValues(new Uint32Array(2)))
