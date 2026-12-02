@@ -99,8 +99,16 @@ it('runs all policies, reuses configured supply across stock edits, and drops it
   expect(cold.m2).toMatchObject({ available: true, scope: 'single-stage-log-residual', certifiedFullTree: false,
     action: { kind: 'use', kit: 'yellow', count: 1 }, p15: 1, expectedPieces: 10, yellowDepletion: 1 });
   expect(cold.saa).toMatchObject({ available: true, scope: 'sampled-saa', certifiedFullTree: false, transitions: expect.any(Number) });
+  expect(cold.saaRb).toMatchObject({ available: true, scope: 'sampled-saa', certifiedFullTree: false,
+    transitions: expect.any(Number), endpointCells: expect.any(Number), selectedFollowUpEpoch: expect.any(Number) });
   expect(cold.cem).toMatchObject({ available: true, scope: 'parameterized-cem', certifiedFullTree: false,
     transitions: expect.any(Number), capped: false, completedGenerations: 2 });
+  expect(cold.cemFixed).toMatchObject({ available: true, scope: 'parameterized-cem', certifiedFullTree: false,
+    transitions: expect.any(Number), endpointCells: expect.any(Number), completedGenerations: expect.any(Number) });
+  expect(cold.adaptiveWait).toMatchObject({ available: true, scope: 'multi-epoch-outer-bound', certifiedFullTree: false,
+    method: 'marginalExtremalV1', epochsUsed: 10, deltaLower: expect.any(Number), deltaUpper: expect.any(Number) });
+  if (!cold.adaptiveWait?.available) throw new Error('expected adaptiveWait');
+  expect(cold.adaptiveWait.deltaLower).toBeLessThanOrEqual(cold.adaptiveWait.deltaUpper);
   const warm = await compare(context, { ...options, recourseEpsilon: '1/400' });
   expect(warm.cache).toEqual({ recourseHit: true, v4SupplyHit: true });
   expect(warm.recourse).toMatchObject({ economicOnlyWait: true, actionable: 'no-material-wait', cacheHit: true });
@@ -125,7 +133,8 @@ it('runs all policies, reuses configured supply across stock edits, and drops it
   const noRaid = { ...context, baseSnapshot: { ...baseSnapshot, soloRounds: [] } };
   const fallback = await compare(noRaid);
   expect(fallback.raidClock).toBeNull();
-  expect(fallback.saa.available || fallback.cem.available || fallback.recourse.available).toBe(false);
+  expect(fallback.saa.available || fallback.cem.available || fallback.recourse.available
+    || fallback.adaptiveWait?.available || fallback.saaRb?.available || fallback.cemFixed?.available).toBe(false);
   expect(fallback.batch.cap10.p15).toBe(1);
   const recurringYellow = toNumber(certifiedRecurringRate(baseSnapshot)[2]);
   expect(fallback.m2.available && fallback.m2.expectedLoss).toBeCloseTo(Math.log((10 + recurringYellow) / recurringYellow));
@@ -144,7 +153,8 @@ it('isolates an oversized encoded supply request from single-stage and first-epo
       events: joint.events.filter(e => e.at === '2026-12-02T20:00:00.000Z') } } });
   const unavailable = { available: false, reason: 'supply_payload_too_large' };
   expect(post.mock.calls[0]?.[0]).toMatchObject({ type: 'previewComparisonResult',
-    result: { recourse: { available: true }, m2: { available: true }, saa: unavailable, cem: unavailable } });
+    result: { recourse: { available: true }, m2: { available: true },
+      adaptiveWait: unavailable, saa: unavailable, saaRb: unavailable, cem: unavailable, cemFixed: unavailable } });
 });
 
 it('routes D0-only comparison and clear without closing the certified worker channel', async () => {
@@ -162,7 +172,8 @@ it('routes D0-only comparison and clear without closing the certified worker cha
   const reply = await exchange({ type: 'previewComparison', id: 1, options, context: { ...context, mode: 'legacy-d0' } });
   const unavailable = { available: false, reason: 'legacy_d0_only' };
   expect(reply).toMatchObject({ type: 'previewComparisonResult', id: 1, result: { raidClock: null,
-    batch: { cap10: { p15: 1 }, nMax: { p15: 1 } }, recourse: unavailable, m2: unavailable, saa: unavailable, cem: unavailable } });
+    batch: { cap10: { p15: 1 }, nMax: { p15: 1 } }, recourse: unavailable, adaptiveWait: unavailable,
+    m2: unavailable, saa: unavailable, saaRb: unavailable, cem: unavailable, cemFixed: unavailable } });
   expect(await exchange({ type: 'previewComparisonClear', id: 2 })).toEqual({ type: 'previewComparisonCleared', id: 2 });
   const client = new ServiceH14Client({ createWorker: () => ({
     runtime: 'browser', postMessage: send, terminate() {}, listen(onMessage) {

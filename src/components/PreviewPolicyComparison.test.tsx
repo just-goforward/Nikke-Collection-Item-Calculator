@@ -114,6 +114,26 @@ describe("PreviewPolicyComparison", () => {
     expect(html).not.toContain("preview-comparison-cutoff-status");
   });
 
+  it("renders B-2 multi-epoch outer bound and RB-endpoint/fixed-J1 reactive rows with explicit scopes", () => {
+    const html = render(createElement(PreviewComparisonReport, { result: result({
+      adaptiveWait: {
+        available: true, scope: "multi-epoch-outer-bound", certifiedFullTree: false,
+        method: "marginalExtremalV1", deltaLower: 0.09, deltaUpper: 0.1,
+        mathematical: "wait", practical: "wait", actionable: "wait",
+        roundingAllowance: 1e-9, omittedMass: 0, endpointCells: 1200, epochsUsed: 10, elapsedMs: 12,
+      },
+      saaRb: { available: true, scope: "sampled-saa", certifiedFullTree: false, action: { kind: "wait" },
+        transitions: 18, endpointCells: 2400, selectedFollowUpEpoch: 2, elapsedMs: 4 },
+      cemFixed: { available: true, scope: "parameterized-cem", certifiedFullTree: false,
+        action: { kind: "use", kit: "blue", count: 1 }, transitions: 40, capped: false, completedGenerations: 2, elapsedMs: 8 },
+    }) }));
+    expect(scopes(section(html, "preview-comparison-recourse"))).toEqual(["firstEpoch", "firstEpoch", "multiEpochBound"]);
+    expect(scopes(section(html, "preview-comparison-reactive"))).toEqual(["sampled", "sampled", "sampled", "sampled"]);
+    expect(html).toContain("다중 에폭 외측 상·하한 · 정확점 미인증");
+    expect(html).toContain("SAA (RB-endpoint)");
+    expect(html).toContain("CEM (fixed-J1)");
+  });
+
   it("reruns with changed toggles and publishes only the latest run", async () => {
     const runs: { options: PreviewComparisonOptions; signal: AbortSignal; job: ReturnType<typeof deferred> }[] = [];
     const states: ComparisonState[] = [];

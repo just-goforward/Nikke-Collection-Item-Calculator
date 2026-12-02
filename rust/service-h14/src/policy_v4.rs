@@ -14,6 +14,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::cell::{Cell, OnceCell, RefCell};
 use num_bigint::BigUint;
 use std::rc::Rc;
+mod adaptive_wait;
+mod endpoint;
+mod rb_endpoint;
+mod fixed_cem;
+use endpoint::Endpoint;
 
 type Triple = [f64; 3];
 const DAY: f64 = 86_400_000.0;
@@ -722,11 +727,18 @@ fn recourse(m: &ReactiveModel, o: &Observation) -> Action {
 }
 
 #[derive(Default, Clone, Copy)]
-struct Score { successes: usize, loss: f64, pieces: u64 }
+struct Score { successes: usize, loss: f64, pieces: u64, j: f64 }
 
 impl Score {
     fn compare(&self, b: &Self) -> Ordering {
         self.successes.cmp(&b.successes).then_with(|| b.loss.total_cmp(&self.loss)).then_with(|| b.pieces.cmp(&self.pieces))
+    }
+    fn rank(&self,b:&Self,fixed:bool)->Ordering {
+        if !fixed {return self.compare(b);}
+        self.j.total_cmp(&b.j).then(self.successes.cmp(&b.successes)).then(b.pieces.cmp(&self.pieces))
+    }
+    fn finish_j(&mut self,won:bool,elapsed:i64) {
+        self.j += u8::from(won) as f64-elapsed as f64/DAY/400.;
     }
 }
 
@@ -787,7 +799,7 @@ fn play(
 
 fn simulate(
     m: &ReactiveModel, o: &Observation, sample: Sampler, first: Option<Action>,
-    choose: impl Fn(&Observation) -> Action, used: &mut u64, cap: u64,
+    mut choose: impl FnMut(&Observation) -> Result<Action>, used: &mut u64, cap: u64, fixed:bool,
 ) -> Result<Score> {
     let mut sum = 0.;
     let cdf: Vec<_> = o.belief.weights.iter().map(|w| { sum += w; sum }).collect();
@@ -797,10 +809,11 @@ fn simulate(
         let u = draws(sample.seed, sample.stream, i);
         let c = category(&cdf, u(0,0));
         let mut index = 0;
-        play(m, o.clone(), first, |o| Ok(choose(o)),
+        let end = play(m, o.clone(), first, &mut choose,
             |e| m.epochs()[e].laws[c].sample(u(1,e)),
             || { let x = u(2,index); index += 1; x },
             || { if *used >= cap { return Err(CAP); } *used += 1; Ok(()) }, &mut score, None)?;
+        if fixed {score.finish_j(end.sid==TERMINAL,m.at(end.received)-m.as_of);}
     }
     Ok(score)
 }
@@ -808,6 +821,7 @@ fn simulate(
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CemOptions {
+    mode: Option<CemMode>,
     seed: i64, generations: usize, population: usize, elite_count: usize,
     training_scenarios: usize, validation_scenarios: usize, max_transitions: Option<u64>,
 }
@@ -815,33 +829,55 @@ struct CemOptions {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CemPolicy {
-    parameters: [f64;9], completed_generations: usize, capped: bool, transitions: Counts,
+    parameters: Vec<f64>, completed_generations: usize, capped: bool, transitions: Counts,
 }
 
 #[derive(Default, Serialize)]
 struct Counts { training: u64, validation: u64, planning: u64, inference: u64, decisions: u64 }
 
-fn train_cem_policy(m: &ReactiveModel, opts: CemOptions) -> Result<CemPolicy> {
+#[derive(Clone,Copy,Deserialize)]
+enum CemMode { #[serde(rename="fixedInteriorJ1")] Fixed }
+
+fn train_cem_policy(m:&ReactiveModel, opts:CemOptions, v:&mut Endpoint)->Result<CemPolicy>{
+    if opts.mode.is_some() {
+        train(m,opts,fixed_cem::BASE,|o,w| fixed_cem::act(m,o,w,v))
+    } else {
+        train(m,opts,BASELINE,|o,w| Ok(parameterized(m,o,w)))
+    }
+}
+
+fn cem_action(m:&ReactiveModel,o:&Observation,w:&[f64],mode:Option<CemMode>,v:&mut Endpoint)->Result<Action>{
+    if !w.iter().all(|x| x.is_finite()) {return Err("invalid_cem_parameters");}
+    if mode.is_some() {
+        fixed_cem::act(m,o,w.try_into().map_err(|_| "invalid_cem_parameters")?,v)
+    } else {
+        Ok(parameterized(m,o,w.try_into().map_err(|_| "invalid_cem_parameters")?))
+    }
+}
+
+fn train<const N:usize>(m: &ReactiveModel, opts: CemOptions, base:[f64;N],
+    mut choose:impl FnMut(&Observation,&[f64;N])->Result<Action>) -> Result<CemPolicy> {
     if opts.seed.unsigned_abs() > MAX_SAFE || opts.elite_count == 0 || opts.elite_count > opts.population ||
         opts.training_scenarios == 0 || opts.validation_scenarios == 0 { return Err("invalid_cem_search"); }
-    let mut policy = CemPolicy { parameters: BASELINE, completed_generations: 0, transitions: Counts::default(), capped: false };
+    let mut policy = CemPolicy { parameters: base.to_vec(), completed_generations: 0, transitions: Counts::default(), capped: false };
     let cap = opts.max_transitions.unwrap_or(u64::MAX);
     let counts = &mut policy.transitions;
-    let eval = |w: &[f64;9], phase, counts: &mut Counts| {
+    let fixed=opts.mode.is_some();
+    let mut eval = |w: &[f64;N], phase, counts: &mut Counts| {
         let (n, available, used) = match phase {
             Stream::Training => (opts.training_scenarios, cap-counts.validation, &mut counts.training),
             _ => (opts.validation_scenarios, cap-counts.training, &mut counts.validation),
         };
         simulate(m,&m.initial,Sampler { seed:opts.seed, stream:phase, scenarios:n },None,
-            |o| parameterized(m,o,w),used,available)
+            |o| choose(o,w),used,available,fixed)
     };
     let result = (|| {
         if cap == 0 { return Err(CAP); }
-        let mut validation = eval(&BASELINE, Stream::Validation, counts)?;
-        let mut mean = BASELINE;
-        let mut sd = [1.;9];
+        let mut validation = eval(&base, Stream::Validation, counts)?;
+        let mut mean = base;
+        let mut sd = [1.;N];
         for g in 0..opts.generations {
-            let mut candidates: Vec<([f64;9],Score)> = Vec::new();
+            let mut candidates: Vec<([f64;N],Score)> = Vec::new();
             let u = draws(opts.seed,Stream::Parameters,g);
             for i in 0..opts.population {
                 m.budget.tick()?;
@@ -850,14 +886,14 @@ fn train_cem_policy(m: &ReactiveModel, opts: CemOptions) -> Result<CemPolicy> {
                 let params = from_fn(|j| mean[j] + sd[j] * (-2.*reference_log::ln(u(i,2*j))).sqrt()
                     * (std::f64::consts::TAU * u(i,2*j+1)).cos());
                 let value = eval(&params, Stream::Training, counts)?;
-                if candidates.iter().all(|(_,v)| value.compare(v).is_gt()) {
+                if candidates.iter().all(|(_,v)| value.rank(v,fixed).is_gt()) {
                     let v = eval(&params, Stream::Validation, counts)?;
-                    if v.compare(&validation).is_gt() { policy.parameters = params; validation = v; }
+                    if v.rank(&validation,fixed).is_gt() { policy.parameters = params.to_vec(); validation = v; }
                 }
                 candidates.push((params,value));
             }
-            admit(candidates.len().saturating_mul(std::mem::size_of::<([f64;9],Score)>()))?;
-            candidates.sort_by(|a,b| b.1.compare(&a.1));
+            admit(candidates.len().saturating_mul(std::mem::size_of::<([f64;N],Score)>()))?;
+            candidates.sort_by(|a,b| b.1.rank(&a.1,fixed));
             let elites = &candidates[..opts.elite_count];
             let n = elites.len() as f64;
             mean = from_fn(|j| elites.iter().map(|c| c.0[j]).sum::<f64>() / n);
@@ -871,23 +907,30 @@ fn train_cem_policy(m: &ReactiveModel, opts: CemOptions) -> Result<CemPolicy> {
 }
 
 #[derive(Clone, Copy, Deserialize)]
-struct SaaOptions { seed: i64, scenarios: usize }
+struct SaaOptions { seed: i64, scenarios: usize, mode:Option<SaaMode> }
+#[derive(Clone,Copy,Deserialize)]
+enum SaaMode { #[serde(rename="rbEndpointV1")] Rb }
 
-struct SaaPolicy { options: SaaOptions, planning: u64 }
+struct SaaPolicy { options: SaaOptions, planning: u64, endpoint:Endpoint, follow:usize }
 
 fn create_saa_policy(options: SaaOptions) -> Result<SaaPolicy> {
     if options.scenarios == 0 || options.seed.unsigned_abs() > MAX_SAFE { return Err("invalid_saa_sample"); }
-    Ok(SaaPolicy { options, planning: 0 })
+    Ok(SaaPolicy { options, planning: 0, endpoint:Endpoint::default(), follow:0 })
 }
 
 impl SaaPolicy {
     fn act(&mut self, m: &ReactiveModel, o: &Observation) -> Result<Action> {
+        if self.options.mode.is_some() {
+            let (act,e)=rb_endpoint::act(m,o,self.options,&mut self.endpoint)?;
+            self.follow=e;
+            return Ok(act);
+        }
         if o.sid == TERMINAL || o.stock.iter().all(|&x| x < 10) { return Ok(Action::Wait); }
         let mut best = Action::Wait;
         let mut value: Option<Score> = None;
         for first in m.legal_actions(o) {
             let sample = Sampler { seed:self.options.seed, stream:Stream::Planning, scenarios:self.options.scenarios };
-            let v = simulate(m,o,sample,Some(first),|o| recourse(m,o),&mut self.planning,u64::MAX)?;
+            let v = simulate(m,o,sample,Some(first),|o| Ok(recourse(m,o)),&mut self.planning,u64::MAX,false)?;
             if value.is_none_or(|b| v.compare(&b).is_gt() ||
                 (v.compare(&b).is_eq() && best == Action::Wait && first != Action::Wait)) {
                 value = Some(v); best = first;
@@ -1037,10 +1080,16 @@ fn benchmark(input: Benchmark, budget: SharedBudget) -> Result<Json> {
             }
             BenchPolicy::Cem { options } => {
                 let start = bench_ms();
-                let trained = train_cem_policy(&m,options)?;
+                let mut v=Endpoint::default();
+                let trained = train_cem_policy(&m,options,&mut v)?;
                 let train_ms = bench_ms()-start;
-                let mut result = eval(Box::new(|o| Ok(parameterized(&m,o,&trained.parameters))))?;
+                let mut result = eval(Box::new(|o| cem_action(&m,o,&trained.parameters,options.mode,&mut v)))?;
                 result["training"] = json!(trained);
+                if options.mode.is_some() {
+                    result["training"]["mode"]=json!("fixedInteriorJ1");
+                    result["endpointCells"]=json!(v.cells);
+                    result["prefixEvaluations"]=json!(v.prefixes);
+                }
                 result["trainMs"] = json!(train_ms);
                 result
             }
@@ -1055,6 +1104,10 @@ fn benchmark(input: Benchmark, budget: SharedBudget) -> Result<Json> {
                     Ok(act)
                 }))?;
                 result["planningTransitions"] = json!(policy.planning);
+                if options.mode.is_some() {
+                    result["endpointCells"]=json!(policy.endpoint.cells);
+                    result["prefixEvaluations"]=json!(policy.endpoint.prefixes);
+                }
                 result
             }
             BenchPolicy::SolverB { prices } => {
@@ -1068,7 +1121,7 @@ fn benchmark(input: Benchmark, budget: SharedBudget) -> Result<Json> {
                     let mut s = o.sid;
                     let mut stock = o.stock;
                     let mut len = 1;
-                    let limit = legal_batch_max(s,stock,k).min(10).min(m.batch_limit);
+                    let limit = legal_batch_max(s,stock,k).min(m.batch_limit);
                     while len < limit {
                         let [p,_,n] = m.edges[s][k];
                         if p == 1000 { break; }
@@ -1090,9 +1143,10 @@ fn benchmark(input: Benchmark, budget: SharedBudget) -> Result<Json> {
 #[serde(tag="op", rename_all="camelCase", rename_all_fields="camelCase")]
 enum Command {
     ConfigureSupply { epochs: Vec<EpochInput>, prior: Vec<WireQ> },
+    AdaptiveWaitBound { problem: Problem },
     M2Solve { sid: usize, stock: Units, gain: Triple, #[serde(default)] stop_policy: StopPolicy, #[serde(default)] first_action_only: bool },
     CemTrain { problem: Problem, options: CemOptions, observation: Option<Observed> },
-    CemAct { problem: Problem, parameters: [f64;9], observation: Option<Observed> },
+    CemAct { problem: Problem, parameters: Vec<f64>, mode:Option<CemMode>, observation: Option<Observed> },
     SaaAct { problem: Problem, options: SaaOptions, observation: Option<Observed> },
     Benchmark(Benchmark),
 }
@@ -1108,6 +1162,7 @@ pub(crate) fn handle_v4_command(req: V4CommandRequest) -> Result<Json> {
     let budget = req.limits.budget()?;
     admit(0)?;
     match req.command {
+        Command::AdaptiveWaitBound { problem } => adaptive_wait::bound(&ReactiveModel::new(problem,budget)?),
         Command::ConfigureSupply { epochs,prior } => {
             let supply = Supply::compile(epochs.into_iter(),prior,&budget)?;
             SUPPLY.with(|s| s.replace(Some(supply)));
@@ -1118,22 +1173,41 @@ pub(crate) fn handle_v4_command(req: V4CommandRequest) -> Result<Json> {
         Command::CemTrain { problem, options, observation } => {
             let m = ReactiveModel::new(problem,budget)?;
             let o = m.observation(observation)?;
-            let mut trained = train_cem_policy(&m,options)?;
-            let action = parameterized(&m,&o,&trained.parameters);
+            let mut v=Endpoint::default();
+            let mut trained = train_cem_policy(&m,options,&mut v)?;
+            let action = cem_action(&m,&o,&trained.parameters,options.mode,&mut v)?;
             trained.transitions.decisions += 1;
             let mut result = json!(trained);
+            if options.mode.is_some() {
+                result["mode"]=json!("fixedInteriorJ1");
+                result["endpointCells"]=json!(v.cells);
+                result["prefixEvaluations"]=json!(v.prefixes);
+            }
             result["action"] = action.json();
             Ok(result)
         }
-        Command::CemAct { problem, parameters, observation } => {
+        Command::CemAct { problem, parameters, observation, mode } => {
             let m = ReactiveModel::new(problem,budget)?;
-            Ok(json!({"action":parameterized(&m,&m.observation(observation)?,&parameters).json()}))
+            let mut v=Endpoint::default();
+            let mut r=json!({"action":cem_action(&m,&m.observation(observation)?,&parameters,mode,&mut v)?.json()});
+            if mode.is_some() {
+                r["mode"]=json!("fixedInteriorJ1");
+                r["endpointCells"]=json!(v.cells);
+                r["prefixEvaluations"]=json!(v.prefixes);
+            }
+            Ok(r)
         }
         Command::SaaAct { problem, options, observation } => {
             let m = ReactiveModel::new(problem,budget)?;
             let mut p = create_saa_policy(options)?;
             let action = p.act(&m,&m.observation(observation)?)?;
-            Ok(json!({"action":action.json(),"planningTransitions":p.planning}))
+            let mut r=json!({"action":action.json(),"planningTransitions":p.planning});
+            if options.mode.is_some() {
+                r["endpointCells"]=json!(p.endpoint.cells);
+                r["prefixEvaluations"]=json!(p.endpoint.prefixes);
+                r["selectedFollowUpEpoch"]=json!(p.follow);
+            }
+            Ok(r)
         }
         Command::Benchmark(input) => benchmark(input,budget),
     }
@@ -1148,6 +1222,79 @@ mod tests {
     }
 
     fn fraction(n: usize, d: usize) -> Json { json!(wire(&Q::new(n.into(),d.into()))) }
+    fn endpoint_problem() -> Json {
+        json!({"sid":570,"stock":[19,0,0],"asOf":0,"deadline":10*86400000,
+            "batchLimit":15,"prior":[fraction(1,1)],"epochs":(1..=10).map(|day|
+                json!({"at":day*86400000,"byCohort":[certain([match day {1=>1,2=>10,_=>0},0,0])]})).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn rb_matches_python_before_and_after_receipt() {
+        for (observed,n) in [(Json::Null,1),(json!({"sid":570,"stock":[20,0,0],"receipts":[[1,0,0]]}),2)] {
+            let r=command(json!({"op":"saaAct","problem":endpoint_problem(),"observation":observed,
+                "options":{"mode":"rbEndpointV1","seed":20261203,"scenarios":4}}));
+            assert_eq!(r["action"],json!({"kit":0,"batchLen":n}));
+            assert_eq!(r["selectedFollowUpEpoch"],2);
+            assert_eq!(r["endpointCells"],31*4);
+            assert!(r["prefixEvaluations"].as_u64().unwrap()>0);
+        }
+    }
+
+    #[test]
+    fn endpoint_matches_two_attempt_rational_tree_and_rejects_oversize() {
+        let m=ReactiveModel::new(serde_json::from_value(endpoint_problem()).unwrap(),Limits::default().budget().unwrap()).unwrap();
+        let mut v=Endpoint::default();
+        v.ensure(&m,570,[29,0,0]).unwrap();
+        assert!((v.val(570,[29,0,0])-19./100.).abs()<1e-15);
+        assert_eq!(v.ensure(&m,570,[usize::MAX;3]),Err(endpoint::LIMIT));
+        assert_eq!(v.ensure(&m,570,[1_500_000,0,0]),Err(endpoint::LIMIT));
+        m.budget.work.set(0);
+        assert_eq!(v.ensure(&m,570,[30,0,0]),Err(endpoint::LIMIT));
+    }
+
+    #[test]
+    fn endpoint_incremental_growth_matches_oneshot_without_recharging() {
+        let m_inc=ReactiveModel::new(serde_json::from_value(endpoint_problem()).unwrap(),Limits::default().budget().unwrap()).unwrap();
+        let m_one=ReactiveModel::new(serde_json::from_value(endpoint_problem()).unwrap(),Limits::default().budget().unwrap()).unwrap();
+        let mut inc=Endpoint::default();
+        for hi in [[20,10,10],[40,20,10],[60,30,20]] { inc.ensure(&m_inc,500,hi).unwrap(); }
+        let mut one=Endpoint::default();
+        one.ensure(&m_one,500,[60,30,20]).unwrap();
+        assert_eq!(inc.cells, one.cells);
+        assert_eq!(m_inc.budget.work.get(), m_one.budget.work.get());
+        for s in [500, 550, 570, 599, 600] {
+            for b in (0..=60).step_by(10) {
+                for p in (0..=30).step_by(10) {
+                    for y in (0..=20).step_by(10) {
+                        assert_eq!(inc.val(s,[b,p,y]).to_bits(), one.val(s,[b,p,y]).to_bits());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_training_round_trips_and_selects_interior_length() {
+        let mut p=endpoint_problem();
+        p["stock"]=json!([150,0,0]);
+        let r=command(json!({"op":"cemTrain","problem":p,"options":{"mode":"fixedInteriorJ1","seed":17,
+            "trainingScenarios":2,"validationScenarios":2,"generations":1,"population":2,"eliteCount":1}}));
+        assert_eq!(r["parameters"].as_array().unwrap().len(),15);
+        let mut req=json!({"op":"cemAct","problem":p,"mode":r["mode"],"parameters":r["parameters"]});
+        assert_eq!(command(req.clone())["action"],r["action"]);
+        let mut w=[0.;15]; w[0]=1.; w[6]=0.5;
+        req["parameters"]=json!(w);
+        assert_eq!(command(req)["action"],json!({"kit":0,"batchLen":8}));
+    }
+
+    #[test]
+    fn fixed_ranking_charges_failure_elapsed_time() {
+        let mut a=Score {successes:1,..Score::default()};
+        a.finish_j(true,0); a.finish_j(false,500*86400000i64);
+        let b=Score::default();
+        assert!(a.rank(&b,true).is_lt());
+        assert!(a.rank(&b,false).is_gt());
+    }
     fn solve(s: usize, stock: Units, gain: Triple) -> Json {
         command(json!({"op":"m2Solve","sid":s,"stock":stock,"gain":gain}))
     }
@@ -1385,6 +1532,18 @@ mod tests {
         assert_eq!(capped["transitions"]["training"].as_u64().unwrap()+capped["transitions"]["validation"].as_u64().unwrap(),100);
         let s = command(json!({"op":"saaAct","problem":problem,"options":{"seed":17,"scenarios":24}}));
         assert_eq!(s,json!({"action":{"kit":1,"batchLen":2},"planningTransitions":355}));
+    }
+
+    #[test]
+    fn solver_b_confirmations_respect_configured_limit() {
+        let prices = [fraction(1,1),fraction(1,1),fraction(1,1)];
+        for (limit, count) in [(10,2.),(15,1.)] {
+            let r = command(json!({"op":"benchmark","problem":{"sid":570,"stock":[150,0,0],
+                "asOf":0,"deadline":0,"batchLimit":limit,"prior":[fraction(1,1)],"epochs":[]},
+                "scenarios":[{"rollSeed":2,"receipts":[],"recovery":[]}],"prices":prices,
+                "policies":{"B":{"kind":"solverB","prices":prices}}}));
+            assert_eq!(r["B"]["metrics"]["convenience"]["batchConfirmations"],count);
+        }
     }
 
     #[test]

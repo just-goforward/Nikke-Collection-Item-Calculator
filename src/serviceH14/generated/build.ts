@@ -3,9 +3,9 @@ export const SERVICE_H14_BUILD = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "eb81ea6b3c11ccdcd70a0a255a564b1bb28d23281e6ff2f5ca36cfce290d2e0d",
-  "nativeSourceHash": "651588d202e08846b9abe98aa4c3a36a1bbf81d7e5a714f08584b4ab938a008d",
-  "exactWasmHash": "4a0383039233c18fd09426e4f783b7fa09e87737e9e859faf4111e1b8979b4c0",
+  "codeHash": "c3cea32203bf92645dae3be16ef748819413cae809802951efbbdc9b60bd4704",
+  "nativeSourceHash": "7964f8b061d586b1606f36bd773f2c40e9ef3eb0405dfcc33672d7438599d1a8",
+  "exactWasmHash": "d1a1fee60eb45aba1a7b34871667850abe5d2f39e424adc025d3c0a7d2ef3e61",
   "sourceManifest": [
     {
       "path": "forecast-collector/fixtures/official-solo-history/1950871.json",
@@ -248,8 +248,8 @@ export const SERVICE_H14_BUILD = {
       "sha256": "4392c1e92f2946bdb6bbd85520a5d46abd5a086b725041c94a0b5e11aeaa5413"
     },
     {
-      "path": "public/wasm/service-fused-h14-4a0383039233c18fd09426e4f783b7fa09e87737e9e859faf4111e1b8979b4c0.wasm",
-      "sha256": "4a0383039233c18fd09426e4f783b7fa09e87737e9e859faf4111e1b8979b4c0"
+      "path": "public/wasm/service-fused-h14-d1a1fee60eb45aba1a7b34871667850abe5d2f39e424adc025d3c0a7d2ef3e61.wasm",
+      "sha256": "d1a1fee60eb45aba1a7b34871667850abe5d2f39e424adc025d3c0a7d2ef3e61"
     },
     {
       "path": "rust/certified/Cargo.lock",
@@ -425,7 +425,23 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "rust/service-h14/src/policy_v4.rs",
-      "sha256": "eddab0f11a0fed8578aa73542de909684a4791d5431eacc819322fcd6144f1d7"
+      "sha256": "09ab3b2b1de95b05964b3503fa3ad9f84b97e8afb079f0fa70de8332a027cbc5"
+    },
+    {
+      "path": "rust/service-h14/src/policy_v4/adaptive_wait.rs",
+      "sha256": "448ace9d2f8b407f1d66f9e982c99f7f372fd5fd7dcfd263cf60891471d26cac"
+    },
+    {
+      "path": "rust/service-h14/src/policy_v4/endpoint.rs",
+      "sha256": "de19daffb9f3f3399eb5e336aa05de643f3b238bd75fc712123bde37dc0654e6"
+    },
+    {
+      "path": "rust/service-h14/src/policy_v4/fixed_cem.rs",
+      "sha256": "5f3a4649132763ea47f79944e366e57ccc0feb80c0da4668e1e8666c096c9c03"
+    },
+    {
+      "path": "rust/service-h14/src/policy_v4/rb_endpoint.rs",
+      "sha256": "6e3b2fa9a3b3eda086130cf6d61d1f9abaebe0b2368fb8927211fc14e1a02b7d"
     },
     {
       "path": "rust/service-h14/src/reachability.rs",
@@ -509,7 +525,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "scripts/build-preview-only.mjs",
-      "sha256": "3d0fb3f49e009b7df8fdc1f83db655d22345f78e137027c5e9794adbf476e885"
+      "sha256": "ecced2f1350b8d915069dfe75f77dcf516872015dcb82c646033544a7747fc05"
     },
     {
       "path": "scripts/build-root-candidate.mjs",
@@ -721,7 +737,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "shared/generated/certifiedEngineBuild.ts",
-      "sha256": "d37dc048ec48463d61a22beecac601fbf7da4cf5751032f3e7d27417e38561c2"
+      "sha256": "71f93ff1306bcea58e39b4c899f83bb0cf558472c272801a74422ac35f4d49bd"
     },
     {
       "path": "shared/generated/certifiedForecastAuthority.ts",
@@ -1017,7 +1033,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/components/PreviewPolicyComparison.tsx",
-      "sha256": "c05de69a9fa0bbb451d4de6979ed86066ed6bdd9314f0702e835051a8fdd4c57"
+      "sha256": "679acc105351db98517246402bebf46bfc4b0d23efd93dd84a21ffaab55020d7"
     },
     {
       "path": "src/components/PreviewSupply.tsx",
@@ -1205,11 +1221,11 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/hooks/serviceCertifiedInput.ts",
-      "sha256": "638dc917be9f25ef80d44675360a280ee0c87654bbc574e0cb14732615203e65"
+      "sha256": "f5e8da8550553ecc69d75b082d9a42a3bc13641416c3fe07bff2ad311bd34bcb"
     },
     {
       "path": "src/hooks/serviceCertifiedPresentation.ts",
-      "sha256": "ab0083b50c27e9a6e2060a4d72ef5d9db8b46f85f16721381df1e892748d2439"
+      "sha256": "43439fb3228625a18eac4f3ce405bed5693b1d1c07c1922703a5d47aa814de83"
     },
     {
       "path": "src/hooks/serviceCertifiedTypes.ts",
@@ -1381,7 +1397,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/lib/rootCandidate.ts",
-      "sha256": "5c134e9107cda52378c1bdf8ef201dbce2ae16a9fa589758cb833d284425a014"
+      "sha256": "f58ed0e85d71ae7bcb67bfaeac86b67e0ea8f036bbaf46d9ae1f0d313fe2b94a"
     },
     {
       "path": "src/lib/runtimeForecast.ts",
@@ -1521,7 +1537,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/serviceH14/generated/native.json",
-      "sha256": "bdce5a46bfc46339ebadecbb5197d6e53fb8c68ea3e17359fa8e491138037e76"
+      "sha256": "a858979e6c0178e7cc621452596532e0b8c57f2c9c6709c2a687249f95b61223"
     },
     {
       "path": "src/serviceH14/generated/portableTollPin.ts",
@@ -1569,7 +1585,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/serviceH14/previewComparisonWorker.ts",
-      "sha256": "016245f96878745bacbcbc05e2f6b29f04a3fd91dd2070a8927aa0024ab9fcb2"
+      "sha256": "de5bab2b18ce9719fff37752ea068df7a0e2e32dae4c834bf5f45844c04b9e64"
     },
     {
       "path": "src/serviceH14/priceChain.ts",

@@ -75,7 +75,7 @@ assert.equal(next.uploadAuthorized, false);
 assert.equal(next.baseCommit, source, 'the gateway and enrolled client must come from the same clean source');
 assert.deepEqual(next.stats, { read: '/preview/api/stats', write: '/preview/api/events', eventKinds: ['kit_result'], detailedReports: false });
 assert.deepEqual(next.predecessor, { serviceCodeHash: previous.serviceCodeHash, nativeWasmSha256: previous.nativeWasmSha256 });
-assert.equal(next.nativeWasmSha256, '4a0383039233c18fd09426e4f783b7fa09e87737e9e859faf4111e1b8979b4c0');
+assert.equal(next.nativeWasmSha256, 'd1a1fee60eb45aba1a7b34871667850abe5d2f39e424adc025d3c0a7d2ef3e61');
 assert.equal(next.files[`/preview/wasm/service-fused-h14-${next.nativeWasmSha256}.wasm`]?.sha256, next.nativeWasmSha256);
 assert.match(next.entry, /^\/preview\/assets\/[\w-]+\.js$/);
 assert(Object.hasOwn(next.files, next.entry));

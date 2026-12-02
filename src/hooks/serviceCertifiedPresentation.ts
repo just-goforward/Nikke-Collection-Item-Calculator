@@ -1,5 +1,4 @@
-import { adaptiveShell } from "../lib/rootCandidate";
-import { admittedBatchLimit } from "./serviceCertifiedInput";
+import { adaptiveShell, admittedBatchLimit } from "../lib/rootCandidate";
 import { REQUIRED_EXP } from "../../shared/game";
 import { conditionalCurrent } from "../../shared/conditionalCurrent";
 import type { ServiceH14Output } from "../serviceH14/types";

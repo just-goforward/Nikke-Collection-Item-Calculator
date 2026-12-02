@@ -14,7 +14,7 @@ import type {
 import type { createPreviewComparisonClient } from "../serviceH14/previewComparisonClient";
 import { KIT_LABEL_KEYS } from "./kitPresentation";
 
-type Scope = "currentExact" | "firstEpoch" | "singleStage" | "sampled";
+type Scope = "currentExact" | "firstEpoch" | "multiEpochBound" | "singleStage" | "sampled";
 
 const copy = {
   ko: {
@@ -24,10 +24,11 @@ const copy = {
     stopPolicy: "중단 정책", stop: { allowed: "중단 허용", "only-when-no-action": "가능한 행동이 없을 때만 중단" },
     epsilon: "Recourse ε", rerun: "다시 계산", running: "비교 계산 중…", error: "비교를 계산하지 못했습니다.",
     unavailable: "사용 불가", scope: "인증 범위",
-    scopes: { currentExact: "현재 재고 정확", firstEpoch: "1-에폭 정확 · 전체 경로 미인증", singleStage: "단일 단계 근사", sampled: "표본/파라미터 근사" },
+    scopes: { currentExact: "현재 재고 정확", firstEpoch: "1-에폭 정확 · 전체 경로 미인증", multiEpochBound: "다중 에폭 외측 상·하한 · 정확점 미인증", singleStage: "단일 단계 근사", sampled: "표본/파라미터 근사" },
     axis1: "축 1 · Recourse (지금 vs 대기)", now: "지금", wait: "대기", economicWait: "P=1 경제적 대기", equalEconomicWait: "동일 확률 경제적 대기",
+    adaptiveWait: "다중 에폭 대기 구간 (B-2)", deltaRange: "Δ 구간", practical: "실용",
     nextReceipt: "다음 수급 (KST)", verdict: "판정", mathematical: "수학적", actionable: "실행",
-    verdicts: { wait: "대기", "use-now": "지금 사용", ambiguous: "불확정", "no-material-wait": "유의미한 대기 이득 없음" },
+    verdicts: { wait: "대기", "use-now": "지금 사용", use_now: "지금 사용", ambiguous: "불확정", unresolved: "불확정", "no-material-wait": "유의미한 대기 이득 없음", no_material_wait: "유의미한 대기 이득 없음", within_tolerance: "허용 오차 이내" },
     axis2: "축 2 · 배치 (cap=10 vs n_max)", policy: "정책", action: "행동", confirmations: "확인 횟수", wastedExp: "낭비 EXP",
     axis3m2: "축 3 · M2", logLoss: "로그 손실", yellowDepletion: "노랑 소진",
     axis3reactive: "축 3 · SAA & CEM", transitions: "전이 수",
@@ -47,10 +48,11 @@ const copy = {
     stopPolicy: "Stop policy", stop: { allowed: "Stopping allowed", "only-when-no-action": "Stop only when no action is available" },
     epsilon: "Recourse ε", rerun: "Recalculate", running: "Calculating comparison…", error: "The comparison could not be calculated.",
     unavailable: "Unavailable", scope: "Certification scope",
-    scopes: { currentExact: "Exact for current stock", firstEpoch: "1-epoch exact · full path not certified", singleStage: "Single-stage approximation", sampled: "Sampled/parameterized approximation" },
+    scopes: { currentExact: "Exact for current stock", firstEpoch: "1-epoch exact · full path not certified", multiEpochBound: "Multi-epoch outer bound · point not certified", singleStage: "Single-stage approximation", sampled: "Sampled/parameterized approximation" },
     axis1: "Axis 1 · Recourse (now vs wait)", now: "Now", wait: "Wait", economicWait: "P=1 economic WAIT", equalEconomicWait: "Equal-P economic WAIT",
+    adaptiveWait: "Multi-epoch wait bound (B-2)", deltaRange: "Δ interval", practical: "Practical",
     nextReceipt: "Next receipt (KST)", verdict: "Verdict", mathematical: "Mathematical", actionable: "Actionable",
-    verdicts: { wait: "Wait", "use-now": "Use now", ambiguous: "Ambiguous", "no-material-wait": "No material wait benefit" },
+    verdicts: { wait: "Wait", "use-now": "Use now", use_now: "Use now", ambiguous: "Ambiguous", unresolved: "Unresolved", "no-material-wait": "No material wait benefit", no_material_wait: "No material wait benefit", within_tolerance: "Within tolerance" },
     axis2: "Axis 2 · Batch (cap=10 vs n_max)", policy: "Policy", action: "Action", confirmations: "Confirmations", wastedExp: "Wasted EXP",
     axis3m2: "Axis 3 · M2", logLoss: "Log loss", yellowDepletion: "Yellow depletion",
     axis3reactive: "Axis 3 · SAA & CEM", transitions: "Transitions",
@@ -70,10 +72,11 @@ const copy = {
     stopPolicy: "停止ポリシー", stop: { allowed: "停止を許可", "only-when-no-action": "行動がないときのみ停止" },
     epsilon: "Recourse ε", rerun: "再計算", running: "比較を計算中…", error: "比較を計算できませんでした。",
     unavailable: "利用不可", scope: "認証範囲",
-    scopes: { currentExact: "現在の在庫で厳密", firstEpoch: "1エポック厳密 · 全経路は未認証", singleStage: "単一段階の近似", sampled: "標本/パラメータ近似" },
+    scopes: { currentExact: "現在の在庫で厳密", firstEpoch: "1エポック厳密 · 全経路は未認証", multiEpochBound: "多エポック外側上下界 · 厳密点未認証", singleStage: "単一段階の近似", sampled: "標本/パラメータ近似" },
     axis1: "軸1 · Recourse（今すぐ vs 待機）", now: "今すぐ", wait: "待機", economicWait: "P=1 経済的待機", equalEconomicWait: "同確率の経済的待機",
+    adaptiveWait: "多エポック待機区間 (B-2)", deltaRange: "Δ 区間", practical: "実用",
     nextReceipt: "次の受取 (KST)", verdict: "判定", mathematical: "数学的", actionable: "実行",
-    verdicts: { wait: "待機", "use-now": "今すぐ使用", ambiguous: "未確定", "no-material-wait": "待機による有意な利得なし" },
+    verdicts: { wait: "待機", "use-now": "今すぐ使用", use_now: "今すぐ使用", ambiguous: "未確定", unresolved: "未確定", "no-material-wait": "待機による有意な利得なし", no_material_wait: "待機による有意な利得なし", within_tolerance: "許容誤差内" },
     axis2: "軸2 · バッチ（cap=10 vs n_max）", policy: "ポリシー", action: "行動", confirmations: "確認回数", wastedExp: "無駄になるEXP",
     axis3m2: "軸3 · M2", logLoss: "対数損失", yellowDepletion: "黄の枯渇",
     axis3reactive: "軸3 · SAA & CEM", transitions: "遷移数",
@@ -167,7 +170,7 @@ export function PreviewComparisonReport({ result }: { result: PreviewComparisonR
   const action = (value: PreviewComparisonAction) => value.kind === "use"
     ? `${t(KIT_LABEL_KEYS[value.kit])} × ${formatCount(value.count, "use")}` : c.actions[value.kind];
   const ms = (value: number) => `${formatNumber(value, 0)} ms`;
-  const { recourse, m2, raidClock } = result;
+  const { recourse, adaptiveWait, m2, raidClock } = result;
   const batchRow = (row: PreviewComparisonBatchRow) => <tr key={String(row.cap)} className="border-t border-border">
     <th scope="row">{row.cap === 10 ? "cap=10" : "n_max"}</th>
     <td>{action(row.action)}</td>
@@ -211,6 +214,14 @@ export function PreviewComparisonReport({ result }: { result: PreviewComparisonR
         <th scope="row">{c.now} / {c.wait}</th><td>{c.unavailable}: <code>{recourse.reason}</code></td>
         <ScopeCell scope="firstEpoch" c={c} />
       </tr></tbody></table>}
+      {adaptiveWait && <table className={`${table} mt-2`} data-testid="preview-comparison-adaptive-wait"><tbody><tr className="border-t border-border">
+        <th scope="row">{c.adaptiveWait}</th>
+        {adaptiveWait.available ? <>
+          <td>{c.deltaRange}: [{formatNumber(adaptiveWait.deltaLower, 4)}, {formatNumber(adaptiveWait.deltaUpper, 4)}]</td>
+          <td>{c.practical}: {c.verdicts[adaptiveWait.practical]} · {c.actionable}: {c.verdicts[adaptiveWait.actionable]}</td>
+        </> : <td colSpan={2}>{c.unavailable}: <code>{adaptiveWait.reason}</code></td>}
+        <ScopeCell scope="multiEpochBound" c={c} />
+      </tr></tbody></table>}
     </AxisSection>
     <AxisSection title={c.axis2} testId="preview-comparison-batch">
       <table className={table}>
@@ -233,7 +244,12 @@ export function PreviewComparisonReport({ result }: { result: PreviewComparisonR
     <AxisSection title={c.axis3reactive} testId="preview-comparison-reactive">
       <table className={table}>
         <thead><tr>{[c.policy, c.action, c.transitions, c.scope].map(h => <th scope="col" key={h}>{h}</th>)}</tr></thead>
-        <tbody>{reactiveRow("SAA", result.saa)}{reactiveRow("CEM", result.cem)}</tbody>
+        <tbody>
+          {reactiveRow("SAA", result.saa)}
+          {result.saaRb && reactiveRow("SAA (RB-endpoint)", result.saaRb)}
+          {reactiveRow("CEM", result.cem)}
+          {result.cemFixed && reactiveRow("CEM (fixed-J1)", result.cemFixed)}
+        </tbody>
       </table>
     </AxisSection>
     <AxisSection title={c.provenance} testId="preview-comparison-provenance">

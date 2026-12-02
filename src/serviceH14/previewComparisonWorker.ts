@@ -53,6 +53,16 @@ type M2Reply = {
   firstKit: KitIndex | null; policyPreservingBatchLen: number; p15: WireQ; expectedLoss: number | 'Infinity';
   pieces: WireQ; depletion: [WireQ, WireQ, WireQ];
 };
+type AdaptiveWaitReply =
+  | { applicable: false; reason: string }
+  | {
+      applicable: true; method: string;
+      delta: { lower: number; upper: number };
+      mathematical: 'wait' | 'use_now' | 'unresolved';
+      practical: 'wait' | 'use_now' | 'within_tolerance' | 'unresolved';
+      actionable: 'wait' | 'no_material_wait' | 'unresolved';
+      roundingAllowance: number; omittedMass: number; endpointCells: number; epochsUsed: number;
+    };
 type ReactiveAction = 'WAIT' | { kit: KitIndex; batchLen: number };
 const value = (w: WireQ) => toNumber(fromWire(w));
 const use = (kit: KitIndex, count: number): PreviewComparisonAction => ({ kind: 'use', kit: KIT_ORDER[kit], count });
@@ -100,7 +110,8 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
       mode: context.mode, asOf: context.asOf, stopPolicy, recourseEpsilon, batch, cache };
     if (context.mode === 'legacy-d0') {
       const unavailable = { available: false, reason: 'legacy_d0_only' } as const;
-      return { ...common, raidClock: null, recourse: unavailable, m2: unavailable, saa: unavailable, cem: unavailable,
+      return { ...common, raidClock: null, recourse: unavailable, adaptiveWait: unavailable,
+        m2: unavailable, saa: unavailable, saaRb: unavailable, cem: unavailable, cemFixed: unavailable,
         totalElapsedMs: performance.now() - began };
     }
     const first = epochs[0];
@@ -139,12 +150,32 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
       }
       return { available: true, sid, stock, asOf, deadline: raid.cutoff, gain: numericGain, useCachedSupply: true, batchLimit: 15 } as const;
     });
+    const adaptiveWait = !problem.available ? problem : isolate(() => {
+      const start = performance.now();
+      const r = v4<AdaptiveWaitReply>({ op: 'adaptiveWaitBound', problem });
+      if (!r.applicable) return { available: false, reason: r.reason } as const;
+      return { available: true, scope: 'multi-epoch-outer-bound', certifiedFullTree: false,
+        method: r.method, deltaLower: r.delta.lower, deltaUpper: r.delta.upper,
+        mathematical: r.mathematical, practical: r.practical, actionable: r.actionable,
+        roundingAllowance: r.roundingAllowance, omittedMass: r.omittedMass,
+        endpointCells: r.endpointCells, epochsUsed: r.epochsUsed,
+        elapsedMs: performance.now() - start } as const;
+    });
     const saa = !problem.available ? problem : isolate(() => {
       const start = performance.now();
       const r = v4<{ action: ReactiveAction; planningTransitions: number }>({ op: 'saaAct', problem,
         options: { scenarios: 16, seed: 20261203 } });
       return { available: true, scope: 'sampled-saa', certifiedFullTree: false,
         action: reactive(r.action), transitions: r.planningTransitions, elapsedMs: performance.now() - start } as const;
+    });
+    const saaRb = !problem.available ? problem : isolate(() => {
+      const start = performance.now();
+      const r = v4<{ action: ReactiveAction; endpointCells: number; prefixEvaluations: number; selectedFollowUpEpoch: number }>({
+        op: 'saaAct', problem, options: { mode: 'rbEndpointV1', scenarios: 16, seed: 20261203 } });
+      return { available: true, scope: 'sampled-saa', certifiedFullTree: false,
+        action: reactive(r.action), transitions: r.prefixEvaluations,
+        endpointCells: r.endpointCells, selectedFollowUpEpoch: r.selectedFollowUpEpoch,
+        elapsedMs: performance.now() - start } as const;
     });
     const cem = !problem.available ? problem : isolate(() => {
       const start = performance.now();
@@ -157,10 +188,21 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
         capped: r.capped, completedGenerations: r.completedGenerations,
         elapsedMs: performance.now() - start } as const;
     });
+    const cemFixed = !problem.available ? problem : isolate(() => {
+      const start = performance.now();
+      const r = v4<{ action: ReactiveAction; capped: boolean; completedGenerations: number; endpointCells: number;
+        transitions: { training: number; validation: number } }>({ op: 'cemTrain', problem,
+        options: { mode: 'fixedInteriorJ1', seed: 20261202, generations: 2, population: 6, eliteCount: 2,
+          trainingScenarios: 8, validationScenarios: 8, maxTransitions: 12_000 } });
+      return { available: true, scope: 'parameterized-cem', certifiedFullTree: false,
+        action: reactive(r.action), transitions: r.transitions.training + r.transitions.validation,
+        capped: r.capped, completedGenerations: r.completedGenerations, endpointCells: r.endpointCells,
+        elapsedMs: performance.now() - start } as const;
+    });
     return { ...common, raidClock: raid ? { round: raid.round, cutoffAt: new Date(raid.cutoff).toISOString(),
         cutoffStatus: raid.status, scopedConditional: context.mode === 'conditional-joint',
         preCutoffEpochs: epochs.length, gRaid: numericGain } : null,
-      recourse, m2, saa, cem, totalElapsedMs: performance.now() - began };
+      recourse, adaptiveWait, m2, saa, saaRb, cem, cemFixed, totalElapsedMs: performance.now() - began };
   }
 
   async function handle(request: PreviewComparisonWorkerRequest) {

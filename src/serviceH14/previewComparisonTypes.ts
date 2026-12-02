@@ -74,6 +74,28 @@ export type PreviewComparisonM2Summary =
       reason: string;
     };
 
+export type PreviewComparisonAdaptiveWaitSummary =
+  | {
+      available: true;
+      scope: 'multi-epoch-outer-bound';
+      certifiedFullTree: false;
+      method: string;
+      deltaLower: number;
+      deltaUpper: number;
+      mathematical: 'wait' | 'use_now' | 'unresolved';
+      practical: 'wait' | 'use_now' | 'within_tolerance' | 'unresolved';
+      actionable: 'wait' | 'no_material_wait' | 'unresolved';
+      roundingAllowance: number;
+      omittedMass: number;
+      endpointCells: number;
+      epochsUsed: number;
+      elapsedMs: number;
+    }
+  | {
+      available: false;
+      reason: string;
+    };
+
 export type PreviewComparisonReactivePolicySummary =
   | {
       available: true;
@@ -83,6 +105,8 @@ export type PreviewComparisonReactivePolicySummary =
       transitions: number;
       capped?: boolean;
       completedGenerations?: number;
+      endpointCells?: number;
+      selectedFollowUpEpoch?: number;
       elapsedMs: number;
     }
   | {
@@ -112,9 +136,12 @@ export type PreviewComparisonResult = {
     elapsedMs: number;
   };
   recourse: PreviewComparisonRecourseSummary;
+  adaptiveWait?: PreviewComparisonAdaptiveWaitSummary;
   m2: PreviewComparisonM2Summary;
   saa: PreviewComparisonReactivePolicySummary;
+  saaRb?: PreviewComparisonReactivePolicySummary;
   cem: PreviewComparisonReactivePolicySummary;
+  cemFixed?: PreviewComparisonReactivePolicySummary;
   cache: {
     recourseHit: boolean;
     v4SupplyHit: boolean;

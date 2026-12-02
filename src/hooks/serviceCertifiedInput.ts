@@ -1,15 +1,14 @@
 import { isCertifiedEventClaimable, type CertifiedSupplySnapshot } from "../../shared/certifiedSupply";
 import type { PublicationBytes } from "../../shared/forecastPublicationBytes";
-import { adaptiveShell, rootCandidate } from "../lib/rootCandidate";
+import {
+  admittedBatchLimit,
+  DEFAULT_BATCH_LIMIT,
+  PREVIEW_N_MAX_BATCH_LIMIT,
+} from "../lib/rootCandidate";
 import type { ServiceH14Input } from "../serviceH14/types";
 import type { SolverInput } from "../types";
 
-export const PREVIEW_N_MAX_BATCH_LIMIT = 15;
-export const DEFAULT_BATCH_LIMIT = 10;
-
-export function admittedBatchLimit(): number {
-  return adaptiveShell && !rootCandidate ? PREVIEW_N_MAX_BATCH_LIMIT : DEFAULT_BATCH_LIMIT;
-}
+export { admittedBatchLimit, DEFAULT_BATCH_LIMIT, PREVIEW_N_MAX_BATCH_LIMIT };
 
 /** Pure request projection. Forecast selection belongs to preparation, not this boundary. */
 export function serviceCertifiedInput(
