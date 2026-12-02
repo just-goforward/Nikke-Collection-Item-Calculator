@@ -1,7 +1,7 @@
 # Rust implementation of the finite-inventory solver kernels used by the browser product and
 # research benchmarks. Build to wasm32 and verify against the TypeScript solver parity suite.
 #
-# TOOLCHAIN: Rust 1.99.1 (root rust-toolchain.toml). Validated against 1.98.1 for min-E[f], phase2,
+# TOOLCHAIN: see root rust-toolchain.toml. Previously validated against 1.98.1 for min-E[f], phase2,
 # dynamic-gain ABI, cache lifecycle, WASM page growth, and existing product parity tests.
 # To reproduce:
 #   rustup target add wasm32-unknown-unknown

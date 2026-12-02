@@ -24,19 +24,19 @@ pnpm install --frozen-lockfile
 pnpm install --frozen-lockfile --offline
 node node_modules/@playwright/test/cli.js install chromium
 export CARGO_HOME="$D/cargo"
-cargo +1.99.1 fetch --locked --manifest-path rust/service-h14/Cargo.toml
-cargo +1.99.1 metadata --offline --locked --manifest-path rust/service-h14/Cargo.toml --format-version 1 >/dev/null
+cargo +1.100.1 fetch --locked --manifest-path rust/service-h14/Cargo.toml
+cargo +1.100.1 metadata --offline --locked --manifest-path rust/service-h14/Cargo.toml --format-version 1 >/dev/null
 ```
 
 With Chromium installed, `node --test e2e/stock-undo.test.mjs` checks that immediate focus, typing and Calculate use the restored stock after Undo. It is an offline component regression, not a package or release qualification.
 
 To regenerate the workspace lock after intentional manifest changes, use `pnpm install --no-frozen-lockfile` before the frozen checks. Retain the release-age gate and the exact lifecycle allowlist; do not automatically exempt freshly published versions. Production website packaging has its own identity, trust and artifact validation steps. Installing dependencies alone does not authenticate or release the site.
 
-## Selection boundaries (2026-11-22)
+## Selection boundaries (2026-12-02)
 
 - Node 26.13.1 is the current 26 LTS release (not 27 alpha); its bundled npm is 11.20.0, not the selected npm 12.2.3. The Site CI bootstrap independently checks the npm tarball and linux-x64 pnpm binary archive before exposing either on PATH. The separate budget-watch and rollback workflows explicitly check out immutable historical tooling at `37311d5e1935c24f0aca764cf17ab9069e170792`; they still consume that snapshot's npm/lock, not this workspace.
-- All eight pnpm importers are installed. Stable direct npm releases are selected except `blake3-wasm@2.1.5` (3.0.0 requires unpublished `@c4312/blake3-internal@2.1.7`, registry 404), and `fast-check@4.10.2` (4.11.0 would require a release-age exception). `miniflare@5.20261119.0-beta` is the exact dependency of both Wrangler 4.166.0 and the Cloudflare Vitest plugin 1.9.0; the older v4 `latest` tag is not their runtime. `node-domexception@1.0.0` is a deprecated transitive dependency, not an ignored installation failure.
-- Rust stable 1.100.0 was available. The reference certified asset stays on 1.99.0, the H14 native build and root default stay on 1.99.1. Replacing them or their Cargo locks changes the input to native provenance and is not a dependency-only refresh of the validated solver. `rust/certified` and `rust/service-h14` have the same 16 locked registry dependencies; `rust/solver-rs` has none. Compared with crates.io stable, `num-bigint` 0.4.8 vs 0.5.1 is an exact-pin/major-line constraint; `itoa` 1.0.18 vs 1.0.19 and `syn` 3.0.9 vs 3.0.10 are intentionally retained transitive pins, not known-incompatible updates. The other 13 match. A native attestation for the changed JS inputs must be regenerated using the real Rust build; never relabel prior bytes or their historical build receipt.
+- All eight pnpm importers are installed. Stable direct npm releases are selected except `blake3-wasm@2.1.5` (3.0.0 requires unpublished `@c4312/blake3-internal@2.1.7`, registry 404). `miniflare@5.20261127.1-beta` is the exact dependency of both Wrangler 4.169.1 and the Cloudflare Vitest plugin 1.10.1; the older v4 `latest` tag is not their runtime. `node-domexception@1.0.0` is a deprecated transitive dependency, not an ignored installation failure.
+- Root and H14 Rust builds use `1.100.1` (`rust-toolchain.toml`, `rust/service-h14/rust-toolchain.toml`) with `lto = "fat"` and `codegen-units = 1` on `rust/service-h14`, reducing the release WASM by 29.8% with exact parity. `rust/certified` and `rust/service-h14` share 16 locked registry dependencies (`itoa` 1.0.19, `syn` 3.0.10; `num-bigint` stays on `0.4.8` for compatibility with `num-rational` `0.4.2`); `rust/solver-rs` has none. A native attestation for changed inputs must be regenerated using the real Rust build; never relabel prior bytes or their historical build receipt.
 - Full per-importer registry/installed inventory, all Cargo locks and per-version OSV queries are in the main evidence directory `.artifacts/production-root-candidate/dependencies/inventory.json`; `audit.json` contains the pnpm advisory results. These are point-in-time scans, not guarantees of absence of vulnerabilities.
 
 ## Production B stats successor (build only)

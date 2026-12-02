@@ -91,7 +91,7 @@ function scoreWindow(input:ServiceH14Input,admission:ServiceH14Admission,out:Ser
         // Its entire path followed by immediate optimal play attains p0.
         let s:StateId=sid;
         let normalMass=ONE,earlySuccess=ZERO;
-        const cap=Math.min(current.uses,input.batchLimit??10,10,Math.floor(input.stock[k]!/10));
+        const cap=Math.min(current.uses,input.batchLimit??10,Math.floor(input.stock[k]!/10));
         const nextLevel=sid-input.exp/100+(sid<150?10:30);
         for(limit=0;limit<cap;){
           const [p,great,normal]=EDGES[s][k as 0|1|2];limit++;

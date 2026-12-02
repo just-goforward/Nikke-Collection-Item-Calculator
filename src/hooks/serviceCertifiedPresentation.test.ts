@@ -54,4 +54,57 @@ describe("serviceCertifiedViews", () => {
     expect(detail.previewEvidence?.prefixMetrics).toEqual([]);
     expect(detail.previewEvidence?.lastDay).toBeNull();
   });
+
+  it("admits batchLimit 15 on /preview/ and keeps 10 on non-preview root and isolated root candidate", async () => {
+    const { serviceCertifiedInput } = await import("./serviceCertifiedInput");
+    const snapshot = { events: [] } as never;
+    const previewReq = serviceCertifiedInput(input, snapshot, "2026-12-02T00:00:00.000Z");
+    expect(previewReq.batchLimit).toBe(15);
+
+    vi.resetModules();
+    vi.stubEnv("BASE_URL", "/");
+    const rootMod = await import("./serviceCertifiedInput");
+    const rootReq = rootMod.serviceCertifiedInput(input, snapshot, "2026-12-02T00:00:00.000Z");
+    expect(rootReq.batchLimit).toBe(10);
+
+    vi.resetModules();
+    vi.stubEnv("BASE_URL", "/preview/");
+    vi.stubGlobal("__ISOLATED_ROOT_CANDIDATE__", true);
+    try {
+      const isolatedMod = await import("./serviceCertifiedInput");
+      const isolatedReq = isolatedMod.serviceCertifiedInput(input, snapshot, "2026-12-02T00:00:00.000Z");
+      expect(isolatedReq.batchLimit).toBe(10);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("accepts a certified 15-use SR blue batch when batchLimit is 15 and rejects it under batchLimit 10", async () => {
+    const { projectServiceCertifiedResult } = await import("./serviceCertifiedPresentation");
+    const sr5Input = {
+      start: { grade: "SR", level: 5, exp: 0 },
+      stock: { blue: 150, purple: 40, yellow: 15 },
+      strategy: "supply",
+    } as SolverInput;
+    const out15 = {
+      status: "complete",
+      reason: null,
+      profile: { policy: "adaptive-next-batch-balanced-v1" },
+      accuracy: { practical: true },
+      decision: { status: "no_wait_basis", day: null },
+      current: {
+        status: "use_certified", kit: "blue", uses: 15, pieces: 150, optimalActionMask: 1,
+        value: { display: { successP: 0.1978, expectedTotalConsumptionC: 189.4 } },
+      },
+      records: Array.from({ length: 15 }, (_, day) => ({ day, value: { p: interval(0.1978), c: interval(189.4) } })),
+      forecastIdentity: { forecastId: "forecast", snapshotRevision: "revision" },
+    } as unknown as ServiceH14Output;
+
+    const accepted = projectServiceCertifiedResult(sr5Input, out15, true, false, 15);
+    expect(accepted.result.certified.action?.kit).toBe("blue");
+    expect(accepted.result.certified.action?.run.count).toBe(15);
+
+    expect(() => projectServiceCertifiedResult(sr5Input, out15, true, false, 10))
+      .toThrow("service_certified_action_contract");
+  });
 });

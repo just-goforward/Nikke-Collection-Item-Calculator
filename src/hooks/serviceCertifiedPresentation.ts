@@ -1,4 +1,5 @@
 import { adaptiveShell } from "../lib/rootCandidate";
+import { admittedBatchLimit } from "./serviceCertifiedInput";
 import { REQUIRED_EXP } from "../../shared/game";
 import { conditionalCurrent } from "../../shared/conditionalCurrent";
 import type { ServiceH14Output } from "../serviceH14/types";
@@ -36,13 +37,14 @@ export function projectServiceCertifiedResult(
   output: ServiceH14Output,
   final: boolean,
   verifiedPrefix = false,
+  batchLimit = admittedBatchLimit(),
 ): ServiceCertifiedSolveOutcome {
   let action: ServiceCertifiedResult["action"] = null;
   // The signed OFF route has D0 physical evidence, never a wait verdict.
   const d0 = final && output.status === "withheld" && output.reason === "legacy_current_only";
   const preview = adaptiveShell;
   const choice = final ? conditionalCurrent(output, input.start,
-    [input.stock.blue, input.stock.purple, input.stock.yellow], {legacyD0:d0, verifiedPrefix:preview && verifiedPrefix, currentBatch:preview}) : null;
+    [input.stock.blue, input.stock.purple, input.stock.yellow], {legacyD0:d0, verifiedPrefix:preview && verifiedPrefix, currentBatch:preview, batchLimit}) : null;
   const allowed = choice && (preview || (d0 && choice.kind === "conditional-current") ||
     choice.kind === "strict" || choice.kind === "practical" ||
     (choice.kind === "conditional-current" && output.adaptive?.actionable === "unresolved"));

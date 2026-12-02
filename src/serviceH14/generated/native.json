@@ -7,27 +7,27 @@
     "joint": 2,
     "currentBatch": 2
   },
-  "sourceHash": "bf81e2a640a53bfc0e88f2d193fc9e865d90db7e8efb4b1bd49e1df2aaebc2d2",
+  "sourceHash": "651588d202e08846b9abe98aa4c3a36a1bbf81d7e5a714f08584b4ab938a008d",
   "sources": [
     {
       "path": "package.json",
-      "sha256": "037d1a149feca9e921e4390cb60ed9b81c9a218102e6e5c44f1051e032052d70"
+      "sha256": "86dce2c3c51a12fd95cf80e18f55ae3e78cfbf711ec51900bd063e06ecab6544"
     },
     {
       "path": "pnpm-lock.yaml",
-      "sha256": "7f64a8950a2c4f0cb8b1ca7b4711227b900d20fbd17acb4899ecaa29ba719100"
+      "sha256": "de984716653404f7a2cd949837946cc0e870390875daa963a423b77c454a594a"
     },
     {
       "path": "pnpm-workspace.yaml",
-      "sha256": "e21734e329c7a9e77b2a6342fb8485c3569845515e7d891f23388cc26127d6ad"
+      "sha256": "c02b71c35ac9b77f779294b20fe9d1f79d0318ce9cc6cd92adf0708ad9e47c70"
     },
     {
       "path": "rust/service-h14/Cargo.lock",
-      "sha256": "951551f0a3b100a52c39fd6a4ff9624c956eeaa01330d9d1b9ae95a7858d60f5"
+      "sha256": "1b6bbeeeb794f067514bb55d207cb6fce3b81ec784bed0c676de50572d9538f2"
     },
     {
       "path": "rust/service-h14/Cargo.toml",
-      "sha256": "f8a36c71ee171a799cba8ce044465ad195fac9b9d1310191ca8a4a90d784366f"
+      "sha256": "d8f080f87d1f4e6c2ddd67e8c205b03b50fc661fb0810e5560908ed6d765d003"
     },
     {
       "path": "rust/service-h14/build.rs",
@@ -35,7 +35,7 @@
     },
     {
       "path": "rust/service-h14/rust-toolchain.toml",
-      "sha256": "95173fd0391cf563c57c42d33d4b7ccaa67ed4606aa06326d310b6fe3fe789d2"
+      "sha256": "9cfefec8915ed0719a69c9376432510bd885beefd46712ee4e9cb8639c5bf084"
     },
     {
       "path": "rust/service-h14/src/allocation.rs",
@@ -183,11 +183,11 @@
     },
     {
       "path": "scripts/service-h14-native-build.ts",
-      "sha256": "2e0f3abc3868213124898104b1d899db7f7f37f71b5a17f628ea4610d86fe735"
+      "sha256": "fc4678939b1b61c712735d8f83eeb41c215c92991718de78952132db466beddb"
     },
     {
       "path": "scripts/service-h14-native-integrity.ts",
-      "sha256": "84cc52f841b5e644670cb3c8d5a3b28cb7553fdca3af59d8320cd67cdf22b5e3"
+      "sha256": "3e1a84635a009d4979977cc4be2f2ee24aba7c444c50e21f56da04c9c902a3b8"
     },
     {
       "path": "scripts/service-h14-paths.ts",
@@ -199,12 +199,12 @@
     }
   ],
   "wasm": {
-    "sha256": "982dd1d71bc3ac1c2cbeb0a208ab8519c92dbd55a9fd5e154b198ac4cf881b38",
-    "byteLength": 2534975,
-    "assetPath": "/wasm/service-fused-h14-982dd1d71bc3ac1c2cbeb0a208ab8519c92dbd55a9fd5e154b198ac4cf881b38.wasm"
+    "sha256": "4a0383039233c18fd09426e4f783b7fa09e87737e9e859faf4111e1b8979b4c0",
+    "byteLength": 1779337,
+    "assetPath": "/wasm/service-fused-h14-4a0383039233c18fd09426e4f783b7fa09e87737e9e859faf4111e1b8979b4c0.wasm"
   },
   "toolchain": {
-    "rust": "1.99.1",
+    "rust": "1.100.1",
     "node": "26.13.1",
     "target": "wasm32-unknown-unknown",
     "profile": "release",

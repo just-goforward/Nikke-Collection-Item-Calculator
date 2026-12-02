@@ -136,7 +136,7 @@ function verifyTransport(root, directory, sha, digest, run, attempt, restored, a
   if (!/^[a-f0-9]{40}$/.test(sha ?? "") || !/^[0-9]+$/.test(run ?? "") ||
       !/^[0-9]+$/.test(attempt ?? "") || manifest.version !== (archived ? 2 : 1) ||
       manifest.sha !== sha || manifest.run !== run || manifest.attempt !== attempt ||
-      manifest.wrangler !== "4.166.0")
+      manifest.wrangler !== "4.169.1")
     throw new Error("Release identity mismatch");
   const files = inventory(directory);
   delete files["manifest.json"];
@@ -218,7 +218,7 @@ function sealTransport(root, directory, sha, env, execute, archived) {
   cpSync(join(root, "dist"), join(directory, "dist"), { recursive: true, dereference: false });
   const files = inventory(directory);
   const bytes = JSON.stringify({ version: archived ? 2 : 1, sha, run: env.GITHUB_RUN_ID,
-    attempt: env.GITHUB_RUN_ATTEMPT, wrangler: "4.166.0", files, provenance });
+    attempt: env.GITHUB_RUN_ATTEMPT, wrangler: "4.169.1", files, provenance });
   writeFileSync(join(directory, "manifest.json"), bytes, { flag: "wx" });
   const digest = hash(bytes);
   verifyTransport(root, directory, sha, digest, env.GITHUB_RUN_ID, env.GITHUB_RUN_ATTEMPT, false, archived);

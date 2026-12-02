@@ -168,7 +168,7 @@ export function createServiceCertifiedAdapter(
           onCurrent: (output) => {
             if (legacyD0 || rootCandidate || !acceptingCurrent || !owns() || active.signal.aborted || !checkForecastBoundary()) return;
             try {
-              checkpoint = (bindings.projectResult ?? projectServiceCertifiedResult)(input, output, false);
+              checkpoint = (bindings.projectResult ?? projectServiceCertifiedResult)(input, output, false, false, requestInput.batchLimit ?? 10);
               if (adaptiveShell) checkpoint.result.certified.previewSourceStatus = snapshot.sourceStatus;
               onCurrent?.(checkpoint.result);
               retainVerifiedAcquisition(checkpoint.result, snapshot, publication, asOf, source, acquisitionProjection);
@@ -203,7 +203,7 @@ export function createServiceCertifiedAdapter(
         if(outputMode==="result" && interruption && run.output.status==="incomplete" && !prefix)
           throw new ServiceH14RuntimeError("binding","service_h14_partial_receipt_mismatch");
         const final = (bindings.projectResult ?? projectServiceCertifiedResult)(
-          input, run.output, outputMode === "result" && (interruption === null || prefix), prefix,
+          input, run.output, outputMode === "result" && (interruption === null || prefix), prefix, requestInput.batchLimit ?? 10,
         );
         if(joint) final.result.certified.previewConditional=true;
         else if (legacyD0) final.result.certified.previewLegacyD0 = true;
