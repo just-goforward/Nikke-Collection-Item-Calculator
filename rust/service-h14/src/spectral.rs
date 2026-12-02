@@ -68,19 +68,24 @@ impl Ledger {
 /// This fits the generic radix-plus-twiddle certificate without larger bounds.
 pub(crate) fn transform(input: &[Complex], output: &mut [Complex], roots: &[Complex],
     inverse: bool, ledger: &mut Ledger, kind: Category) -> Result<()> {
+    transform_prefix(input,output,roots,inverse,ledger,kind,input.len())
+}
+fn transform_prefix(input: &[Complex], output: &mut [Complex], roots: &[Complex],
+    inverse: bool, ledger: &mut Ledger, kind: Category, extent: usize) -> Result<()> {
     let n = input.len();
     if n == 0 || n > 300 || output.len() != n || roots.len() != n {
         return Err("joint_source_contract");
     }
     fn recurse(input: &[Complex], offset: usize, stride: usize, out: &mut [Complex],
-        roots: &[Complex], inverse: bool, ledger: &mut Ledger, kind: Category, values: &mut [Complex; 300]) -> Result<()> {
+        roots: &[Complex], inverse: bool, ledger: &mut Ledger, kind: Category, values: &mut [Complex; 300], extent: usize) -> Result<()> {
         let n = out.len();
-        if n == 1 { out[0] = input[offset]; return Ok(()); }
+        if offset >= extent { out.fill(Complex::ZERO); return Ok(()); }
+        if n == 1 || stride >= extent-offset { out.fill(input[offset]); return Ok(()); }
         let radix = [2, 3, 5].into_iter().find(|r| n % r == 0).ok_or("joint_source_contract")?;
         let m = n / radix;
         for j in 0..radix {
             recurse(input, offset + j * stride, stride * radix,
-                &mut out[j * m..(j + 1) * m], roots, inverse, ledger, kind, values)?;
+                &mut out[j * m..(j + 1) * m], roots, inverse, ledger, kind, values, extent)?;
         }
         // Children are finished before the parent butterfly needs scratch.
         values[..n].copy_from_slice(out);
@@ -153,7 +158,7 @@ pub(crate) fn transform(input: &[Complex], output: &mut [Complex], roots: &[Comp
         }
         Ok(())
     }
-    recurse(input, 0, 1, output, roots, inverse, ledger, kind, &mut [Complex::ZERO; 300])
+    recurse(input, 0, 1, output, roots, inverse, ledger, kind, &mut [Complex::ZERO; 300], extent)
 }
 
 pub(crate) const RAW: [usize; 3] = [300, 120, 80];
@@ -259,16 +264,22 @@ pub(crate) const SMALL: usize = 30 * 12 * 8;
 /// A sparse axis uses at most five terms, hence no more error than one
 /// generic radix-five stage. All nonzero inputs are disjoint grid cells.
 fn sparse_axis(input: &[Complex], output: &mut [Complex], roots: &[Complex],
-    ledger: &mut Ledger) -> Result<()> {
+    limit: usize, filtered: bool, ledger: &mut Ledger) -> Result<()> {
     let mut indices = [0usize; 5];
     let mut count = 0;
     for (i, value) in input.iter().enumerate() {
+        ledger.charge(Category::Forward, 2)?;
         if value.re == 0.0 && value.im == 0.0 { continue; }
-        if count == 5 { return transform(input, output, roots, false, ledger, Category::Forward); }
+        if count == 5 {
+            let last = input[i..].iter().rposition(|v| v.re != 0.0 || v.im != 0.0).unwrap()+i;
+            ledger.charge(Category::Forward,(2*(input.len()-last)+1) as u64)?;
+            return transform_prefix(input, output, roots, false, ledger, Category::Forward,last+1);
+        }
         indices[count] = i;
         count += 1;
     }
-    for (k, out) in output.iter_mut().enumerate() {
+    for (k, out) in output[..limit].iter_mut().enumerate() {
+        if filtered && !active(k, roots.len()) { continue; }
         let mut sum = Complex::ZERO;
         for (j, &i) in indices[..count].iter().enumerate() {
             ledger.charge(Category::Forward, 2)?; // exponent multiply and modulo
@@ -281,19 +292,37 @@ fn sparse_axis(input: &[Complex], output: &mut [Complex], roots: &[Complex],
     }
     Ok(())
 }
-/// Atoms must be sorted by (z mod80,y mod120). Values retain RAW residues.
-/// Only the real x-transform is full; subsequent axes retain x=0..150.
-/// Initial zero z planes are never transformed along y.
+pub(super) fn active(k: usize, n: usize) -> bool { k == 0 || k % (n / 10) != 0 }
+pub(super) fn half_size(stops: [usize;3]) -> usize {
+    if stops[0] == 0 { RAW[1]*RAW[2] } else { HALF }
+}
+pub(super) struct PlanePlan { first: usize, occupied: [[bool;120];2], limits: [usize;3], filtered: bool }
+
+/// Filter zeros are skipped only on transformed axes, never on physical coordinates.
 pub(crate) fn forward_half(atoms: &[([u64; 3], u64)], output: &mut [Complex],
-    roots: [&[Complex]; 3], ledger: &mut Ledger, check: impl Fn() -> Result<()>) -> Result<()> {
-    if output.len() != HALF || roots.iter().zip(RAW).any(|(a, n)| a.len() != n) {
+    roots: [&[Complex]; 3], filtered: bool, stops: [usize; 3], ledger: &mut Ledger, check: impl Fn() -> Result<()>) -> Result<()> {
+    if output.len() != half_size(stops) || roots.iter().zip(RAW).any(|(a, n)| a.len() != n) {
         return Err("joint_source_contract");
     }
     output.fill(Complex::ZERO);
+    let plan = forward_lines(atoms,roots,filtered,stops,ledger,&check,|y,z,row| {
+        for (x,&value) in row.iter().enumerate() {
+            if !filtered || active(x,300) { output[(x*120+y)*80+z] = value; }
+        }
+    })?;
+    for (x,plane) in output.chunks_exact_mut(120*80).enumerate() {
+        if !filtered || active(x,300) { plan.transform(plane,roots,ledger,&check)?; }
+    }
+    Ok(())
+}
+pub(super) fn forward_lines(atoms: &[([u64;3],u64)], roots: [&[Complex];3], filtered: bool,
+    stops: [usize;3], ledger: &mut Ledger, check: impl Fn()->Result<()>,
+    mut line: impl FnMut(usize,usize,&[Complex])) -> Result<PlanePlan> {
     let mut input = [Complex::ZERO; 300];
     let mut transformed = [Complex::ZERO; 300];
     let mut integers = [0u64; 300];
-    let mut occupied = [false; 80];
+    let mut occupied = [[false; 120]; 2];
+    let limits: [usize; 3] = std::array::from_fn(|k| if stops[k] == 0 { 1 } else { [151,120,80][k] });
     let mut start = 0;
     let mut previous = None;
     while start < atoms.len() {
@@ -303,6 +332,7 @@ pub(crate) fn forward_half(atoms: &[([u64; 3], u64)], output: &mut [Complex],
         let key = (z, y);
         if previous.is_some_and(|p| p >= key) { return Err("joint_source_contract"); }
         previous = Some(key);
+        ledger.charge(Category::Forward, 600)?;
         integers.fill(0);
         let mut end = start;
         while end < atoms.len() && ((atoms[end].0[2] % 80) as usize, (atoms[end].0[1] % 120) as usize) == key {
@@ -312,32 +342,45 @@ pub(crate) fn forward_half(atoms: &[([u64; 3], u64)], output: &mut [Complex],
                 .filter(|&v| v <= 1u64 << 63).ok_or("joint_source_contract")?;
             end += 1;
         }
-        ledger.charge(Category::Conversion, 600)?;
-        for x in 0..300 { input[x] = Complex { re: (integers[x] as f64) * (1.0 / 9_223_372_036_854_775_808.0), im: 0.0 }; }
-        sparse_axis(&input, &mut transformed, roots[0], ledger)?;
-        for x in 0..151 { output[(x * 120 + y) * 80 + z] = transformed[x]; }
-        occupied[z] = true;
+        for x in 0..300 {
+            input[x] = if integers[x] == 0 { Complex::ZERO } else {
+                ledger.charge(Category::Conversion, 2)?;
+                Complex { re: (integers[x] as f64) * (1.0 / 9_223_372_036_854_775_808.0), im: 0.0 }
+            };
+        }
+        sparse_axis(&input, &mut transformed, roots[0], limits[0], filtered, ledger)?;
+        line(y,z,&transformed[..limits[0]]);
+        occupied[0][y] = true;
+        occupied[1][z] = true;
         start = end;
     }
-    for z in 0..80 {
-        if !occupied[z] { continue; }
-        for x in 0..151 {
-            check()?;
-            for y in 0..120 { input[y] = output[(x * 120 + y) * 80 + z]; }
-            sparse_axis(&input[..120], &mut transformed[..120], roots[1], ledger)?;
-            for y in 0..120 { output[(x * 120 + y) * 80 + z] = transformed[y]; }
+    let planes = occupied.map(|p| p.iter().filter(|&&v| v).count());
+    let first = if limits[1] * planes[1] <= limits[2] * planes[0] { 1 } else { 2 };
+    Ok(PlanePlan { first, occupied, limits, filtered })
+}
+impl PlanePlan {
+    pub(super) fn transform(&self, output: &mut [Complex], roots: [&[Complex];3], ledger: &mut Ledger,
+        check: impl Fn()->Result<()>) -> Result<()> {
+        let Self {first,occupied,limits,filtered} = self;
+        let (first,filtered) = (*first,*filtered);
+        let mut input = [Complex::ZERO;120];
+        let mut transformed = [Complex::ZERO;120];
+        for axis in [first, 3-first] {
+            let other = 3-axis;
+            let (stride, step) = if axis == 1 { (80, 1) } else { (1, 80) };
+            for j in 0..if axis == first { RAW[other] } else { limits[other] } {
+                if axis == first && !occupied[other-1][j] || axis != first && filtered && !active(j, RAW[other]) { continue; }
+                check()?;
+                let offset = j*step;
+                for i in 0..RAW[axis] { input[i] = output[offset+i*stride]; }
+                sparse_axis(&input[..RAW[axis]], &mut transformed[..RAW[axis]], roots[axis], limits[axis], filtered, ledger)?;
+                for i in 0..limits[axis] {
+                    if !filtered || active(i, RAW[axis]) { output[offset+i*stride] = transformed[i]; }
+                }
+            }
         }
+        Ok(())
     }
-    for x in 0..151 {
-        for y in 0..120 {
-            check()?;
-            let offset = (x * 120 + y) * 80;
-            input[..80].copy_from_slice(&output[offset..offset + 80]);
-            sparse_axis(&input[..80], &mut transformed[..80], roots[2], ledger)?;
-            output[offset..offset + 80].copy_from_slice(&transformed[..80]);
-        }
-    }
-    Ok(())
 }
 
 /// Inverse unnormalized small transform, followed by exactly one 1/K scale.
@@ -499,7 +542,7 @@ mod tests {
         for axis in &mut roots { super::super::spectral_roots::fill(axis, &mut ledger).unwrap(); }
         let mut half = vec![Complex::ZERO; HALF];
         let atoms = [([2, 1, 1], 1u64 << 63)];
-        forward_half(&atoms, &mut half, [&roots[0], &roots[1], &roots[2]], &mut ledger, || Ok(())).unwrap();
+        forward_half(&atoms, &mut half, [&roots[0], &roots[1], &roots[2]], false, [14;3], &mut ledger, || Ok(())).unwrap();
         // x=Nyquist alone is not a self-conjugate 3D frequency. y,z phase
         // remains complex and must not be doubled or replaced by its real part.
         let k = [150usize, 1, 1];
@@ -545,14 +588,13 @@ mod tests {
             Err("joint_source_work_limit"));
         assert_eq!(ledger.total, 1_600_000_000);
 
-        // A zero-frequency singleton needs no floating arithmetic, but its
-        // direct sparse twiddle construction still spends multiply/modulo.
+        // Two complex zero checks and two sparse exponent multiply/modulos.
         let mut sparse = Ledger::default();
-        sparse_axis(&input, &mut output, &roots, &mut sparse).unwrap();
-        assert_eq!(sparse.total, 4);
+        sparse_axis(&input, &mut output, &roots, 2, false, &mut sparse).unwrap();
+        assert_eq!(sparse.total, 8);
         let mut limited = Ledger::default();
         limited.charge(Category::Physical, 1_600_000_000 - 1).unwrap();
-        assert_eq!(sparse_axis(&input, &mut output, &roots, &mut limited),
+        assert_eq!(sparse_axis(&input, &mut output, &roots, 2, false, &mut limited),
             Err("joint_source_work_limit"));
         assert_eq!(limited.total, 1_600_000_000 - 1);
     }

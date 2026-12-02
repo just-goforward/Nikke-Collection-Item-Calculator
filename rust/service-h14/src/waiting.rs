@@ -115,6 +115,7 @@ impl Engine {
         self.current_request = None;
         self.current_choice = None;
         let units = std::array::from_fn(|k| stock[k] / 10);
+        self.start_sweep(sid,units)?;
         // A modest total can still branch across a large Cartesian inventory
         // space. Count canonical states (including zero), not raw pieces;
         // saturation treats overflow as large. Guidance only selects candidates:
@@ -122,10 +123,15 @@ impl Engine {
         let inventory_volume = (0..3).fold(1usize, |volume, k| {
             volume.saturating_mul(units[k].min(self.caps[sid][k]).saturating_add(1))
         });
-        if units.iter().sum::<usize>() > 36 || inventory_volume > 1024 {
+        if self.arena.as_ref().is_some_and(|a| !a.supports(sid, units)) {
+            self.arena = None;
+        }
+        if self.sweep.is_none() && (units.iter().sum::<usize>() > 36 || inventory_volume > 1024) {
             self.ensure_guidance(sid, units);
         }
-        let root = self.get(sid, units, true)?;
+        let solved = self.get(sid, units, true);
+        self.sweep=None;
+        let root=solved?;
         let kit = (0..3).find(|k| root.mask & (1 << k) != 0);
         let batch = kit.map(|kit| self.batch_for_kit(sid, stock, limit, kit, &root));
         // Current certifies the entire normal path, not just its first

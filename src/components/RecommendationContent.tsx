@@ -504,6 +504,12 @@ function OutcomeActionButtons({
   );
 }
 
+const readOnlyCurrentCopy = {
+  ko: "현재 재고만으로 검증한 오늘(D0) 행동입니다. 대기 비교가 끝나면 대성공 여부를 기록할 수 있습니다.",
+  en: "Today’s (D0) action verified from current stock only. You can record the outcome once the waiting comparison finishes.",
+  ja: "現在の在庫だけで検証した今日（D0）の行動です。待機の比較が終わると結果を記録できます。",
+};
+
 export type RecommendationProps = {
   view: Extract<ResultView, { type: "recommendation" | "convertRecommendation" | "loading" }>;
   onActionTransitionComplete: (transitionId: number) => void;
@@ -522,9 +528,17 @@ export default function RecommendationContent({
   outcomeDisabled,
   pendingOutcome,
 }: RecommendationProps) {
-  const { t } = useI18n();
-  if (view.type === "loading")
-    return view.previousAction ? <NextActionCard {...view.previousAction} /> : null;
+  const { locale, t } = useI18n();
+  if (view.type === "loading") {
+    if (!view.previousAction) return null;
+    if (!adaptiveShell || view.previousAction.kit === "convert") return <NextActionCard {...view.previousAction} />;
+    return (
+      <div className={classes.recommendation} data-testid="read-only-current" data-outcome-locked="true">
+        <NextActionCard {...view.previousAction} />
+        <p className={classes.changeNote} role="status">{readOnlyCurrentCopy[locale]}</p>
+      </div>
+    );
+  }
   if (view.type === "convertRecommendation") return (
     <ConvertRecommendation disabled={adaptiveShell && outcomeDisabled} onConvert={onConvert} onTransitionComplete={onActionTransitionComplete}
       {...(view.actionTransition && { transition: view.actionTransition })} />
@@ -551,7 +565,7 @@ export default function RecommendationContent({
       title={t("result.outcomeTitle")}
       {...(view.actionTransition ? { transition: view.actionTransition } : {})}
     >
-      {!preview && view.stockOnlyAction && <p className={classes.changeNote}>{t("result.stockOnlyAction")}</p>}
+      {view.stockOnlyAction && <p className={classes.changeNote}>{t("result.stockOnlyAction")}</p>}
       <p className={classes.changeNote}>{preview
         ? t("result.conditionalOutcomePrompt")
         : view.batchAction

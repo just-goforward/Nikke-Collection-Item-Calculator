@@ -1,9 +1,10 @@
-import { CertifiedLimit } from "../certified/budget";
-import { KIT_INDICES } from "../certified/game";
+import { CertifiedLimit, reserveTargetPayload } from "../certified/budget";
 import type { WasmKernel } from "../certified/wasmBackend";
 import { assertJointSourceModelBinding, certifyJointSourcePlan } from "./sourcePlan";
-import type { JointSource, JointSourceEvent, JointSourcePlan } from "./types";
+import type { JointSource, JointSourceEvent, JointSourcePlan, UnitMass } from "./types";
 import { validate } from "../certified/validation";
+import type { CertifiedForecastIdentity } from "../../shared/certifiedForecastIdentity";
+import type { ServiceH14SessionCache } from "./admission";
 
 type Exports = WebAssembly.Exports & {
   memory: WebAssembly.Memory;
@@ -23,9 +24,8 @@ function assertJointExports(exports: WebAssembly.Exports): asserts exports is Ex
 }
 const NONE = 0xffffffff;
 const MAX_CHUNK = 24 + 32 * 20 + 4096;
-// Includes copied bytes, decoded UTF-16/JSON, rows and tuple object headroom.
-// Kept charged until AFTER the consumer's nested FUSED call returns.
-const CHUNK_WORKSPACE = MAX_CHUNK + 32 * 256 + 4096 * 16;
+const ROW_WORKSPACE = 32 * 256;
+const CHUNK_WORKSPACE = MAX_CHUNK + 4096 * 16;
 const LIMITS: Readonly<Record<string, true>> = {
   request_budget_exhausted: true, joint_source_work_limit: true, joint_source_memory_limit: true,
   joint_source_integer_limit: true, managed_payload_ceiling: true, certified_supply_support_limit: true, exact_support_limit: true,
@@ -36,33 +36,40 @@ const ERRORS: Readonly<Record<string, true>> = {
 export function isJointSourceLimitReason(reason: string): boolean {
   return Object.hasOwn(LIMITS, reason);
 }
-/** Only orderly resource stops can authenticate a committed prefix; traps cannot. */
+export const EARLY_DECISION_REASON = "decision_certified";
+/** Only orderly stops can authenticate a committed prefix; traps cannot. */
 export function isCertifiedPrefixStop(reason:string|null):boolean {
-  return reason!==null && (isJointSourceLimitReason(reason) ||
+  return reason!==null && (reason===EARLY_DECISION_REASON || isJointSourceLimitReason(reason) ||
     /^(rust_heap_payload_ceiling|wasm_linear_memory_ceiling|exact_memo_limit|response_payload_ceiling)$/.test(reason));
 }
 function contract(): never { throw new Error("joint_source_stream_contract"); }
 
-/** Small owned chunks only. There is no date/15-day distribution in JS. The
- * native ABI call has returned before consume runs, and no WASM-backed view is
- * retained across that callback (which can grow memory and overwrite OUTPUT). */
-export function openJointSource(kernel: WasmKernel, plan: JointSourcePlan): JointSource {
+/** Row scratch is borrowed only for the synchronous consumer callback. No
+ * WASM-backed view survives the callback boundary. */
+export function openJointSource(kernel: WasmKernel, plan: JointSourcePlan, identity?:CertifiedForecastIdentity, cache?:ServiceH14SessionCache): JointSource {
   assertJointSourceModelBinding(plan, kernel.getPreparedSourceInput(), kernel.budget);
-  certifyJointSourcePlan(plan, validate(kernel.getPreparedSourceInput(), () => kernel.budget.checkNumerical()), kernel.budget);
+  const priors=validate(kernel.getPreparedSourceInput(), () => kernel.budget.checkNumerical());
+  const cacheable=identity&&cache&&plan.hostPerformedWork===0;
+  if(cacheable)cache.restoreSpectral(identity,plan,kernel.budget.checkNumerical);
+  certifyJointSourcePlan(plan, priors, kernel.budget);
+  if(cacheable)cache.rememberSpectral(identity,plan);
   let started = false, disposed = false, reading = false, done = false;
   let phase: "init" | "date" | "mixture" | "rows" | "end" | "ack" | "done" = "init";
   let day = 1, lastAcked = 0, expectedRows = 0, seenRows = 0;
+  reserveTargetPayload(kernel.budget, ROW_WORKSPACE);
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const rowScratch = Array.from({length:32},():{units:[number,number,number];mass:number}=>({units:[0,0,0],mass:0}));
+  const decoded:UnitMass[]=[];
 
-  function decode(bytes: Uint8Array, status: number): JointSourceEvent {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (bytes.length < 24 || view.getUint32(0, true) !== 0x3253514a) contract();
+  function decode(view: DataView, status: number): JointSourceEvent {
+    if (view.byteLength < 24 || view.getUint32(0, true) !== 0x3253514a) contract();
     const kind = view.getUint32(4, true), d = view.getUint32(8, true), c = view.getUint32(12, true);
     const rows = view.getUint32(16, true), metadataBytes = view.getUint32(20, true);
-    if (rows > 32 || metadataBytes > 4096 || 24 + rows * 20 + metadataBytes !== bytes.length ||
-      (kind !== 3 && rows !== 0) || ![0, 1, 2].includes(status)) contract();
+    if (rows > 32 || metadataBytes > 4096 || 24 + rows * 20 + metadataBytes !== view.byteLength ||
+      (kind !== 3 && rows !== 0) || (status!==0 && status!==1 && status!==2)) contract();
     let metadata: unknown = null;
     if (metadataBytes) {
-      try { metadata = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(24 + rows * 20))); }
+      try { metadata = JSON.parse(decoder.decode(new Uint8Array(view.buffer,view.byteOffset+24+rows*20,metadataBytes))); }
       catch { contract(); }
     }
     if (kind === 7) {
@@ -111,14 +118,18 @@ export function openJointSource(kernel: WasmKernel, plan: JointSourcePlan): Join
     }
     if (kind === 3) {
       if (phase !== "rows" || rows === 0 || seenRows + rows > expectedRows) contract();
-      const decoded: { units: [number, number, number]; mass: number }[] = [];
+      decoded.length=rows;
       for (let i = 0; i < rows; i++) {
         const offset = 24 + i * 20;
-        const units: [number, number, number] = [view.getUint32(offset, true), view.getUint32(offset + 4, true), view.getUint32(offset + 8, true)];
+        const row=rowScratch[i]!, {units}=row;
+        for(const k of [0,1,2] as const){
+          const u=view.getUint32(offset+4*k,true);
+          if(u<bounds.minUnits[k]||u>bounds.maxUnits[k])contract();
+          units[k]=u;
+        }
         const mass = view.getFloat64(offset + 12, true);
-        if (!Number.isFinite(mass) || mass <= 0 || mass > 1 ||
-          KIT_INDICES.some((k) => units[k] < bounds.minUnits[k] || units[k] > bounds.maxUnits[k])) contract();
-        decoded.push({ units, mass });
+        if (!Number.isFinite(mass) || mass <= 0 || mass > 1) contract();
+        row.mass=mass;decoded[i]=row;
       }
       seenRows += rows;
       return { kind: "rows", day, rows: decoded };
@@ -167,9 +178,7 @@ export function openJointSource(kernel: WasmKernel, plan: JointSourcePlan): Join
           const length = exports.certified_output_len(), pointer = exports.certified_output_ptr();
           if (!Number.isInteger(length) || length < 24 || length > MAX_CHUNK || !Number.isInteger(pointer) ||
             pointer < 0 || pointer + length > exports.memory.buffer.byteLength) contract();
-          // This allocation is covered by CHUNK_WORKSPACE before WASM entry.
-          const copied = new Uint8Array(exports.memory.buffer, pointer, length).slice();
-          return decode(copied, status);
+          return decode(new DataView(exports.memory.buffer, pointer, length), status);
         });
         consume(event);
         return "event";
@@ -192,7 +201,8 @@ export function openJointSource(kernel: WasmKernel, plan: JointSourcePlan): Join
       if (disposed) return;
       disposed = true;
       // Cleanup only: no renewed clock and no source-owner/Engine teardown.
-      kernel.cleanupSourcePart("joint");
+      try{kernel.cleanupSourcePart("joint");}
+      finally{kernel.budget.release(ROW_WORKSPACE);}
     },
   };
 }

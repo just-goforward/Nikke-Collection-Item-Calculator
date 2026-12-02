@@ -52,8 +52,8 @@ assert.equal(identity.policy,expected.policy);
 assert.equal(identity.codeHash,expected.codeHash);
 const wasmHash = expected.exactWasmHash;
 if (stats) {
-  assert.equal(wasmHash, '7e839b1c2651cf1aeda9afc9af9b8acaffce4928e368185978e34bfa8e3275a5');
-  assert.equal(identity.nativeSourceHash, 'd53899b40ec00ca49ac9eec0af46c149c0f0380eaabbea3e08c7ce20c18064b0');
+  assert.equal(wasmHash, '982dd1d71bc3ac1c2cbeb0a208ab8519c92dbd55a9fd5e154b198ac4cf881b38');
+  assert.equal(identity.nativeSourceHash, 'bf81e2a640a53bfc0e88f2d193fc9e865d90db7e8efb4b1bd49e1df2aaebc2d2');
 } else {
   assert.equal(wasmHash, predecessor.nativeWasmSha256);
 }

@@ -3,10 +3,10 @@ import { exchangeUpper } from './adaptiveExchange.ts';
 import { ONE, ZERO, add, cmp, fromBinary64, fromWire, mul, q, qInterval, sub, toNumber, type Q } from '../../shared/certifiedRational.ts';
 import { EDGES, TERMINAL, encode, type StateId } from '../certified/game.ts';
 import type { CertifiedEvidenceBudget } from '../certified/types.ts';
-import type { ServiceH14Admission } from './admission.ts';
+import type { ServiceH14Admission, ServiceH14DecisionInput } from './admission.ts';
 import { AdaptiveSourceUnavailable, createAdaptiveSource } from './adaptiveSource.ts';
 import { rowsMeetTargets } from './selection.ts';
-import { isCertifiedPrefixStop } from './source.ts';
+import { EARLY_DECISION_REASON, isCertifiedPrefixStop } from './source.ts';
 import { PRACTICAL_TARGETS, type ServiceH14Input, type ServiceH14Output } from './types.ts';
 
 const lambda=q(1,400), kits=['blue','purple','yellow'] as const;
@@ -43,20 +43,23 @@ export function adaptiveDecision(input:ServiceH14Input,admission:ServiceH14Admis
   return scoreWindow(input,admission,out,budget,14,usePortable);
 }
 
-/** An explicitly shorter question, not a partial answer to the H14 policy. */
-export function adaptivePrefixDecision(input:ServiceH14Input,admission:ServiceH14Admission,out:ServiceH14Output,budget:CertifiedEvidenceBudget){
+/** Resource prefixes answer only the shorter question; deliberate stops prove H14. */
+export function adaptivePrefixDecision(input:ServiceH14DecisionInput,admission:ServiceH14Admission,out:ServiceH14Output,budget:CertifiedEvidenceBudget){
   const horizon=out.records.length-1;
   if(out.status!=='incomplete'||!isCertifiedPrefixStop(out.reason)||horizon<1||horizon>=14||!out.pricingWeights||
     !rowsMeetTargets(out.records,out.pricingWeights.reduce((s,p)=>s+toNumber(fromWire(p)),0),PRACTICAL_TARGETS))return undefined;
-  const verdict=scoreWindow(input,admission,out,budget,horizon,false);
+  const early=out.reason===EARLY_DECISION_REASON;
+  if(early&&input.decisionFirst!==true)return undefined;
+  const verdict=scoreWindow(input,admission,out,budget,horizon,false,early?14:horizon);
+  if(early&&(!verdict||verdict.actionable==='unresolved'))return undefined;
   return verdict?{horizon,verdict}:undefined;
 }
 
-function scoreWindow(input:ServiceH14Input,admission:ServiceH14Admission,out:ServiceH14Output,budget:CertifiedEvidenceBudget,horizon:number,usePortable:boolean){
+function scoreWindow(input:ServiceH14Input,admission:ServiceH14Admission,out:ServiceH14Output,budget:CertifiedEvidenceBudget,horizon:number,usePortable:boolean,sourceHorizon=horizon){
   if(out.records.some((r,d)=>r.day!==d||r.prefixKey!==admission.plan.dates[d]?.prefixKey)||
     out.sourceCertificate?.completedThrough!==horizon||!out.current||out.current.status==='complete'||!input.stock.some(p=>p>=10))return undefined;
   const current=out.current, kit=out.current.kit;
-  let source;try{source=createAdaptiveSource(input,admission,budget,horizon);}catch(e){if(e instanceof AdaptiveSourceUnavailable)return undefined;throw e;}
+  let source;try{source=createAdaptiveSource(input,admission,budget,sourceHorizon);}catch(e){if(e instanceof AdaptiveSourceUnavailable)return undefined;throw e;}
   try{
     const first=source.epochs[0];if(!first)return undefined;
     const asOf=Date.parse(input.asOf);
@@ -64,10 +67,17 @@ function scoreWindow(input:ServiceH14Input,admission:ServiceH14Admission,out:Ser
     const firstDelay=epochs[0]!.elapsed;
     // Only after the last receipt in a row is its entire inventory available.
     const attained:Q[]=Array(horizon+1).fill(ZERO);
-    for(const e of epochs)attained[e.day]=e.elapsed;
+    for(const e of epochs)if(e.day<=horizon)attained[e.day]=e.elapsed;
     for(let d=1;d<=horizon;d++)if(!attained[d]!.n)attained[d]=attained[d-1]!;
     const rows=out.records, upper=rows.map(r=>fromBinary64(r.value.p.upper));
     const p0=fromWire(current.value.successP);upper[0]=p0;
+    const unseen=epochs.some(e=>e.day>horizon);
+    if(unseen){
+      // Unknown receipts may yield certain success. Prefix rows remain
+      // attainable witnesses, never upper bounds after an unseen receipt.
+      const firstUnseen=epochs.find(e=>e.day>horizon)!.day;
+      for(let d=horizon+1;d<=sourceHorizon;d++)upper[d]=d<firstUnseen?upper[horizon]!:ONE;
+    }
     const sid=encode(input.grade,input.level,input.exp) as StateId;
     let waitLo=sub(ZERO,mul(firstDelay,lambda)),waitHi=ceiling(upper,epochs,true,budget);
     for(let d=first.day;d<=horizon;d++)waitLo=max(waitLo,sub(fromBinary64(rows[d]!.value.p.lower),mul(lambda,attained[d]!)));
@@ -149,7 +159,7 @@ function scoreWindow(input:ServiceH14Input,admission:ServiceH14Admission,out:Ser
     // per-color trial prefixes can be hidden until the shadow asks. Every D0
     // success saves at least the first delay, with no other path paying more.
     if(lastLevel)hi=min(hi,sub(ZERO,mul(mul(lambda,firstDelay),p0)));
-    else if(cmp(hi,ZERO)>0)for(const k of [0,1,2] as const){
+    else if(sourceHorizon===horizon&&cmp(hi,ZERO)>0)for(const k of [0,1,2] as const){
       if(input.stock[k]<10)continue;
       hi=min(hi,fromBinary64(exchangeUpper(sid,k,budget)));
       if(hi.n===0n)break;

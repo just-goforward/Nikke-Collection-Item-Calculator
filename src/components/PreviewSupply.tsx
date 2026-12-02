@@ -14,6 +14,8 @@ const labels = {
     conditional: "확인된 수급만 반영한 조건부 기댓값이며 입력한 현재 재고는 포함하지 않습니다.",
     empty: "이 기간에 모델에 반영된 추가 수급이 없습니다.",
     withheld: "검증된 수급 예보를 표시할 수 없습니다. 수급이 0이라는 뜻은 아닙니다.",
+    adopted: "이 결과를 계산할 때 채택해 서명을 검증한 표 그대로입니다. 이후 실시간 표가 바뀌어도 이 결과는 바뀌지 않습니다.",
+    liveRole: "펼쳐 둔 동안 다시 확인하는 실시간 표입니다. 이미 계산된 결과에는 적용되지 않습니다.",
   },
   en: {
     result: "14-day kit piece forecast used for this calculation", live: "Expected kit pieces over the next 14 days",
@@ -24,6 +26,8 @@ const labels = {
     conditional: "Conditional expectations from modeled rewards only, excluding the current stock you entered.",
     empty: "No additional modeled rewards in this window.",
     withheld: "No verified supply forecast is available. This does not mean zero supply.",
+    adopted: "The exact table adopted and signature-verified when this result was calculated. Later live updates do not change this result.",
+    liveRole: "Live table, re-checked while expanded. It does not change a result already calculated.",
   },
   ja: {
     result: "計算に使用した14日間のキット素材予報", live: "今後14日間の予想キット素材",
@@ -34,20 +38,25 @@ const labels = {
     conditional: "モデルで扱う報酬のみの条件付き期待値です。入力した現在の在庫は含みません。",
     empty: "この期間にモデルの対象となる追加報酬はありません。",
     withheld: "検証済みの供給予報は表示できません。供給がゼロという意味ではありません。",
+    adopted: "この結果の計算時に採用し、署名を検証した表そのものです。以降のライブ表の更新でこの結果は変わりません。",
+    liveRole: "展開している間に再確認するライブ表です。計算済みの結果には適用されません。",
   },
 };
 
-type SupplyProps = { live: PublicationView<PreviewTimedSupply> } | { supply: PreviewTimedSupply | null };
+type SupplyProps = { live: PublicationView<PreviewTimedSupply>; onToggle?: (open: boolean) => void } |
+  { supply: PreviewTimedSupply | null };
 export default function PreviewSupply(props: SupplyProps) {
   const { locale, formatNumber } = useI18n();
   const copy = labels[locale];
   const live = "live" in props ? props.live : null;
+  const onToggle = "live" in props ? props.onToggle : undefined;
   const supply = "supply" in props ? props.supply : props.live.value;
   const title = live ? copy.live : copy.result;
   const arrivals = supply?.arrivals ?? [];
   const date = forecastTimeFormatter(locale, arrivals.some(r => !r.at.endsWith(":00.000Z")),
     arrivals.some(r => !r.at.endsWith(".000Z")));
   const content = <>
+    <p className="text-muted" data-testid="supply-role">{live ? copy.liveRole : copy.adopted}</p>
     {live?.status === "updating" && <p role="status">{copy.updating}</p>}
     {!supply ? <p>{live?.status === "checking" ? copy.checking : copy.withheld}</p> : <>
       <p className="text-muted">{copy.asOf}: <time dateTime={supply.asOf}>
@@ -66,8 +75,9 @@ export default function PreviewSupply(props: SupplyProps) {
     </>}
   </>;
   return <section aria-label={title} data-testid={live ? "conditional-supply" : "preview-expected-supply"}
+    data-supply-role={live ? "live" : "adopted"}
     data-publication-state={live?.status} className="min-w-0 rounded-card border border-border p-3 text-sm [overflow-wrap:anywhere]">
-    {live ? <details>
+    {live ? <details onToggle={onToggle && (event => onToggle(event.currentTarget.open))}>
       <summary className="cursor-pointer py-2"><h2 className="inline font-semibold">{title}</h2></summary>
       {content}
     </details> : <><h3 className="font-semibold">{title}</h3>{content}</>}

@@ -1,4 +1,5 @@
 import type { LocalizedMessage } from "./i18n/messages.ko";
+import type { PreviewComparisonContext } from "./serviceH14/previewComparisonTypes";
 import type { CollectionState, Grade, Kit } from "./types";
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -126,7 +127,8 @@ export type PreviewTimedSupply = {
   arrivals: readonly { at: string; pieces: ExpectedPieces; cumulative: ExpectedPieces }[];
 };
 
-export type DetailView = { previewTimedSupply?: PreviewTimedSupply | null; previewEvidence?: PreviewEvidence } & (
+export type DetailView = { previewTimedSupply?: PreviewTimedSupply | null; previewEvidence?: PreviewEvidence;
+  previewComparisonContext?: PreviewComparisonContext } & (
   | { type: "empty"; message: LocalizedMessage; waitingLabel?: LocalizedMessage }
   | { type: "loading" }
   | {

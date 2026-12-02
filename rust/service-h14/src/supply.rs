@@ -7,6 +7,7 @@ use std::rc::Rc;
 mod rates;
 mod v3_gate;
 mod convolve_grouping;
+pub(super) mod cohort_window_v1;
 #[cfg(test)]
 mod convolve_tests;
 #[cfg(test)]
@@ -917,7 +918,17 @@ impl Supply {
         Ok(())
     }
     fn dispatch(&mut self, cohort: usize) -> Result<Dist> {
-        let classes = self.model.classes.clone();
+        let mut classes = Vec::<Class>::new();
+        let mut tickets = Vec::new();
+        for c in &self.model.classes {
+            source_charge(&mut self.source_ledger, (7 * classes.len() + 1) as u64)?;
+            if let Some(i) = classes.iter().position(|a| a.weight == c.weight && a.keep == c.keep && a.raw == c.raw) {
+                tickets[i] += 4;
+            } else {
+                classes.push(c.clone());
+                tickets.push(4);
+            }
+        }
         let mut kept = vec![(vec![0; classes.len()], Q::one())];
         for reroll in 0..=cohort {
             let mut buckets: Vec<Vec<(Vec<usize>, Q)>> = vec![Vec::new(); 5];
@@ -934,14 +945,14 @@ impl Supply {
                     let total: usize = classes
                         .iter()
                         .enumerate()
-                        .map(|(i, c)| (4 - counts[i]) * c.weight as usize)
+                        .map(|(i, c)| (tickets[i] - counts[i]) * c.weight as usize)
                         .sum();
                     for (i, c) in classes.iter().enumerate() {
-                        if counts[i] == 4 {
+                        if counts[i] == tickets[i] {
                             continue;
                         }
                         self.source_charge(5)?;
-                        let probability = source_ratio(((4 - counts[i]) * c.weight as usize).into(), total.into(), &mut self.source_ledger)?;
+                        let probability = source_ratio(((tickets[i] - counts[i]) * c.weight as usize).into(), total.into(), &mut self.source_ledger)?;
                         let mut next = counts.clone();
                         next[i] += 1;
                         Self::merge_board(
@@ -1025,6 +1036,24 @@ impl Supply {
             .laws
             .iter()
             .find(|law| law.id == id && law.kind == "finite")
+    }
+    pub(super) fn cohort_dependent(&self, id: &str) -> bool {
+        self.finite_law(id).map_or(id == "dispatch-board-v1", |law| law.outcomes_by_cohort.is_some())
+    }
+    pub(super) fn builtin(&self, id: &str) -> bool { self.finite_law(id).is_none() }
+    pub(super) fn small_shape(&self, id: &str, cohort: usize) -> Option<(usize,usize)> {
+        if let Some(law) = self.finite_law(id) {
+            let rows = law.outcomes_by_cohort.as_ref().map(|a| &a[cohort]).or(law.outcomes.as_ref())?;
+            if rows.is_empty() || rows.len() > 5 { return None; }
+            let digits = rows.iter().try_fold(0usize, |a,r| a.checked_add(r.mass.denominator.len().max(r.mass.numerator.len())))?;
+            return Some((rows.len(), digits.checked_mul(4)?));
+        }
+        match id {
+            "regular-box-v1" => Some((2,3)),
+            "box-ii-v1" => Some((3,4)),
+            _ if id.starts_with("deterministic:") => Some((1,0)),
+            _ => None,
+        }
     }
     pub fn law(&mut self, reference: &LawRef, cohort: usize) -> Result<Dist> {
         self.check()?;
@@ -1300,19 +1329,22 @@ fn source_ratio(n: BigInt, d: BigInt, ledger: &mut Option<super::spectral::Ledge
             Q::new_raw(n / &gcd, d / gcd)
         }
     };
-    if ledger.is_some() && (out.numer().bits() > 2048 || out.denom().bits() > 2048) {
+    source_terms(out,ledger)
+}
+fn source_terms(out: Q, ledger: &Option<super::spectral::Ledger>) -> Result<Q> {
+    if ledger.is_some() && (out.numer().sign()==num_bigint::Sign::Minus || out.numer().bits() > 2048 || out.denom().bits() > 2048) {
         return Err("joint_source_integer_limit");
     }
     Ok(out)
 }
-// Outside the source ledger a board draw usually multiplies a large canonical
-// mass by a one-word fraction. Only opposite terms can share a factor.
-fn small_cross_gcd(v: &BigInt, divisor: u32) -> u32 {
-    if divisor == 1 { return 1; }
-    let mut a = u64::from(divisor);
-    let mut b = u64::from(rem_u32(v.iter_u32_digits(), divisor));
-    while b != 0 { (a, b) = (b, a % b); }
-    a as u32
+// A board draw usually multiplies a large canonical mass by a one-word
+// fraction. Only opposite terms can share a factor.
+fn small_cross_gcd(v: &BigInt, divisor: u32, ledger: &mut Option<super::spectral::Ledger>) -> Result<u32> {
+    if divisor == 1 { return Ok(1); }
+    source_charge(ledger,3*v.bits().div_ceil(32))?;
+    let a = u64::from(divisor);
+    let b = u64::from(rem_u32(v.iter_u32_digits(), divisor));
+    Ok(word_gcd(a,b,ledger)? as u32)
 }
 
 fn scale_term(term: &BigInt, divisor: u32, factor: u32) -> BigInt {
@@ -1324,13 +1356,14 @@ fn scale_term(term: &BigInt, divisor: u32, factor: u32) -> BigInt {
 fn source_multiply(a: &Q, b: &Q, ledger: &mut Option<super::spectral::Ledger>) -> Result<Q> {
     if a.numer() == a.denom() { return Ok(b.clone()); }
     if b.numer() == b.denom() { return Ok(a.clone()); }
-    if ledger.is_none() {
-        let (Some(x), Some(y)) = (b.numer().to_u32(), b.denom().to_u32()) else { return Ok(a * b); };
+    if let (Some(x), Some(y)) = (b.numer().to_u32(), b.denom().to_u32()) {
         if x == 0 || a.is_zero() { return Ok(Q::zero()); }
-        let g = small_cross_gcd(a.numer(), y);
-        let h = small_cross_gcd(a.denom(), x);
-        return Ok(Q::new_raw(scale_term(a.numer(), g, x / h), scale_term(a.denom(), h, y / g)));
+        let g = small_cross_gcd(a.numer(), y, ledger)?;
+        let h = small_cross_gcd(a.denom(), x, ledger)?;
+        source_charge(ledger, 4 + 2*(a.numer().bits().div_ceil(32)+a.denom().bits().div_ceil(32)))?;
+        return source_terms(Q::new_raw(scale_term(a.numer(), g, x / h), scale_term(a.denom(), h, y / g)),ledger);
     }
+    if ledger.is_none() { return Ok(a*b); }
     source_charge(ledger, 2)?;
     source_ratio(a.numer() * b.numer(), a.denom() * b.denom(), ledger)
 }
@@ -1344,6 +1377,23 @@ fn source_add(a: &Q, b: &Q, ledger: &mut Option<super::spectral::Ledger>) -> Res
     if a.denom() == b.denom() {
         source_charge(ledger, 1)?;
         return source_ratio(a.numer() + b.numer(), a.denom().clone(), ledger);
+    }
+    if ledger.is_some() && (a.denom().bits()>64 || b.denom().bits()>64) &&
+        [a,b].iter().all(|q| q.denom().bits()<=2048 && q.numer().bits()<=2048) {
+        // a/b+c/d, g=gcd(b,d): the LCM numerator is coprime to b/g
+        // and d/g. Only g can cancel; never form the full b*d product.
+        let (bigger,smaller) = if a.denom() >= b.denom() {(a.denom(),b.denom())} else {(b.denom(),a.denom())};
+        let g = BigInt::from(wide_gcd(bigger.magnitude(),smaller.magnitude(),ledger)?);
+        source_charge(ledger,5)?;
+        let left = a.denom()/&g;
+        let right = b.denom()/&g;
+        let n = a.numer()*right + b.numer()*&left;
+        if n.bits()>4096 {return Err("joint_source_integer_limit");}
+        let h = if g.is_one() {g} else {BigInt::from(wide_gcd(n.magnitude(),g.magnitude(),ledger)?)};
+        source_charge(ledger,3)?;
+        let terms = if h.is_one() { Q::new_raw(n,left*b.denom()) }
+            else { Q::new_raw(n/&h,left*(b.denom()/h)) };
+        return source_terms(terms,ledger);
     }
     source_charge(ledger, 4)?;
     source_ratio(a.numer() * b.denom() + b.numer() * a.denom(), a.denom() * b.denom(), ledger)
@@ -1480,6 +1530,27 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn metered_board_cross_cancellation_keeps_canonical_terms_and_width_limits() {
+        let common = (BigInt::one()<<277usize)-1u32;
+        for a in [Q::new(7.into(),&common*13u32), Q::new(&common*11u32,77.into())] {
+            for b in [Q::new(7.into(),11.into()), Q::new(2.into(),&common*17u32),Q::new(1.into(),BigInt::one()<<277usize)] {
+                let mut ledger = Some(super::super::spectral::Ledger::default());
+                for (v,e) in [(source_add(&a,&b,&mut ledger).unwrap(),&a+&b),
+                    (source_multiply(&a,&b,&mut ledger).unwrap(),&a*&b)] {
+                    assert_eq!((v.numer(),v.denom()),(e.numer(),e.denom()));
+                }
+                assert!(ledger.as_ref().unwrap().total>0);
+                ledger.as_mut().unwrap().total=1_600_000_000;
+                assert_eq!(source_add(&a,&b,&mut ledger),Err("joint_source_work_limit"));
+                assert_eq!(source_multiply(&a,&b,&mut ledger),Err("joint_source_work_limit"));
+            }
+        }
+        let wide=Q::new(1.into(),BigInt::one()<<2047usize);
+        let mut ledger=Some(super::super::spectral::Ledger::default());
+        assert_eq!(source_multiply(&wide,&Q::new(1.into(),2.into()),&mut ledger),Err("joint_source_integer_limit"));
+        assert_eq!(source_add(&wide,&Q::new(1.into(),3.into()),&mut ledger),Err("joint_source_integer_limit"));
     }
     const IDS: [&str; 6] = [
         "regular-box-v1",

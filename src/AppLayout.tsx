@@ -27,6 +27,7 @@ import TopBar, { type TopViewTab } from "./components/TopBar";
 import WaitingMetric from "./components/WaitingMetric";
 import { PreviewDetailPanel } from "./components/DetailPanel";
 import PreviewSupply, { PreviewRunEvidence } from "./components/PreviewSupply";
+import PreviewPolicyComparison from "./components/PreviewPolicyComparison";
 import CollectedCalendar from "./components/CollectedCalendar";
 import type { CalculatorAppModel } from "./hooks/calculatorAppModel";
 import { useMobileLayout } from "./hooks/useMobileLayout";
@@ -366,6 +367,7 @@ export function DetailPanelRegion({
       <PreviewDetailPanel view={visible} showSolverBackend={showSolverBackend} showWaiting />
       <PreviewRunEvidence evidence={visible.previewEvidence} />
       {!rootCandidate && visible.previewTimedSupply !== undefined && <PreviewSupply supply={!rootCandidate && visible.previewTimedSupply} />}
+      {preview && !rootCandidate && visible.previewComparisonContext && <PreviewPolicyComparison context={visible.previewComparisonContext} />}
     </>;
   }
   const waiting = <WaitingMetric view={detailView} loading={loading} fallback />;

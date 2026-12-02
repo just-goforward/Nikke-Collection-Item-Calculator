@@ -7,6 +7,10 @@ import { PreviewSourceError } from './previewSourceError';
 
 export const PREVIEW_TIMED_FEED = rootCandidate ? '/api/forecast/timed-v1' : '/preview/api/collected-forecast/timed-v1';
 export const PREVIEW_LEGACY_FEED = rootCandidate ? '/api/forecast' : '/preview/api/current-forecast/legacy';
+/** 404 is a definitive absence; 502/503/504 are transient and renewable. */
+export function feedFailureReason(status: number): 'network' | 'missing' {
+  return status === 502 || status === 503 || status === 504 ? 'network' : 'missing';
+}
 export function samePointer(a: PublicationBytes['pointer'], b: PublicationBytes['pointer']) {
   return a.statement === b.statement && a.signature === b.signature;
 }
@@ -20,9 +24,9 @@ export async function readForecast(path: string, signal: AbortSignal, request: t
     throw new PreviewSourceError(source, signal.aborted ? 'timeout' : 'network');
   }
   const response = await request(path, { method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'error', signal }).catch(transport);
-  if (!response.ok || !response.headers.get('content-type')?.includes('application/json') || !response.body) {
+  if (response.status !== 200 || !response.headers.get('content-type')?.includes('application/json') || !response.body) {
     void response.body?.cancel().catch(() => {});
-    if (layer) throw new PreviewSourceError(source, [502,503,504].includes(response.status) ? 'network' : response.ok ? 'invalid' : 'missing');
+    if (layer) throw new PreviewSourceError(source, response.ok ? 'invalid' : feedFailureReason(response.status));
     throw new Error('forecast_unavailable');
   }
   const reader = response.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true });

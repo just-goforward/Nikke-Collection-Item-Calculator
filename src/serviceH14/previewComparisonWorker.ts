@@ -1,0 +1,180 @@
+import { fromWire, parse, toNumber, toWire, ZERO, type WireQ } from '../../shared/certifiedRational.ts';
+import { KIT_ORDER } from '../../shared/game.ts';
+import { encode, type KitIndex, type Units } from '../certified/game.ts';
+import { loadServiceH14Module } from './loader.ts';
+import { comparisonForecast, comparisonPrices, compileComparisonModel } from './previewComparisonModel.ts';
+import type {
+  PreviewComparisonAction, PreviewComparisonBatchRow, PreviewComparisonContext, PreviewComparisonOptions,
+  PreviewComparisonRecourseSummary, PreviewComparisonResult, PreviewComparisonWorkerRequest, PreviewComparisonWorkerResponse,
+} from './previewComparisonTypes.ts';
+
+type Exports = WebAssembly.Exports & {
+  memory: WebAssembly.Memory;
+  certified_heap_limit(bytes: number): void;
+  certified_input(bytes: number): number;
+  certified_call(): void;
+  certified_output_ptr(): number;
+  certified_output_len(): number;
+  certified_release(): void;
+};
+
+async function openHost() {
+  const module = await loadServiceH14Module();
+  const instance = new WebAssembly.Instance(module, { certified: { now_ms: () => performance.now() } });
+  const ex = instance.exports as Exports;
+  ex.certified_heap_limit(192 * 1024 * 1024);
+  const encoder = new TextEncoder(), decoder = new TextDecoder();
+  return {
+    call<T>(op: string, request?: unknown): T {
+      const bytes = encoder.encode(JSON.stringify({ op, request }));
+      if (bytes.length > 32 * 1024 * 1024) throw new Error('supply_payload_too_large');
+      const ptr = ex.certified_input(bytes.length);
+      if (!ptr) throw new Error('preview_comparison_input_refused');
+      new Uint8Array(ex.memory.buffer, ptr, bytes.length).set(bytes);
+      ex.certified_call();
+      const reply = JSON.parse(decoder.decode(new Uint8Array(ex.memory.buffer,
+        ex.certified_output_ptr(), ex.certified_output_len()))) as { value: T } | { error: string };
+      if ('error' in reply) throw new Error(reply.error);
+      return reply.value;
+    },
+    release: () => ex.certified_release(),
+  };
+}
+
+type BatchReply = {
+  action: { kind: 'stop' } | { kind: 'batch'; kit: KitIndex; uses: number };
+  outcome: Record<'p15' | 'c' | 'confirmations' | 'wastedExp', WireQ>;
+};
+type Choice = Record<'p' | 'b' | 'c', WireQ>;
+type RecourseReply = Pick<Extract<PreviewComparisonRecourseSummary, { available: true }>, 'mathematical' | 'actionable' | 'stateCount'> & {
+  now: Choice; wait: Choice | null; delta: WireQ; firstReceipt: unknown[];
+};
+type M2Reply = {
+  firstKit: KitIndex | null; policyPreservingBatchLen: number; p15: WireQ; expectedLoss: number | 'Infinity';
+  pieces: WireQ; depletion: [WireQ, WireQ, WireQ];
+};
+type ReactiveAction = 'WAIT' | { kit: KitIndex; batchLen: number };
+const value = (w: WireQ) => toNumber(fromWire(w));
+const use = (kit: KitIndex, count: number): PreviewComparisonAction => ({ kind: 'use', kit: KIT_ORDER[kit], count });
+const reactive = (a: ReactiveAction): PreviewComparisonAction => a === 'WAIT' ? { kind: 'wait' } : use(a.kit, a.batchLen);
+const reason = (e: unknown) => e instanceof Error ? e.message : String(e);
+function isolate<T>(run: () => T) {
+  try { return run(); } catch (error) { return { available: false, reason: reason(error) } as const; }
+}
+
+export function createPreviewComparisonWorkerHandler(post: (message: PreviewComparisonWorkerResponse) => void) {
+  let host: Awaited<ReturnType<typeof openHost>> | undefined;
+  let model: ReturnType<typeof compileComparisonModel> | undefined;
+  let recourseReady = false, v4Ready = false;
+  let queue = Promise.resolve();
+
+  async function compare(context: PreviewComparisonContext, options: PreviewComparisonOptions): Promise<PreviewComparisonResult> {
+    const began = performance.now();
+    const wasm = host ??= await openHost();
+    const forecast = comparisonForecast(context);
+    if (model?.key !== forecast.key) {
+      if (model) wasm.call('researchRecourseClear');
+      recourseReady = v4Ready = false;
+      model = compileComparisonModel(context, forecast);
+    }
+    const { key, raid, asOf, gain, prior, epochs, wireEpoch } = model;
+    const numericGain = [toNumber(gain[0]), toNumber(gain[1]), toNumber(gain[2])] as const;
+    const { grade, level, exp } = context.start;
+    const sid = encode(grade, level, exp);
+    const stock: Units = [context.stock.blue, context.stock.purple, context.stock.yellow];
+    const prices = comparisonPrices(stock, gain);
+    const { stopPolicy, recourseEpsilon } = options;
+    const batchStart = performance.now();
+    const batchRow = (cap: PreviewComparisonBatchRow['cap']): PreviewComparisonBatchRow => {
+      const { action, outcome } = wasm.call<BatchReply>('researchBatch', {
+        sid, stock, prices, objective: { kind: 'sr15' }, stopPolicy, cap,
+      });
+      return { cap, action: action.kind === 'stop' ? { kind: 'stop' } : use(action.kit, action.uses),
+        p15: value(outcome.p15), expectedPieces: value(outcome.c),
+        confirmations: value(outcome.confirmations), wastedExp: value(outcome.wastedExp) };
+    };
+    const batch = { scope: 'current-stock-exact' as const, cap10: batchRow(10), nMax: batchRow('n_max'),
+      elapsedMs: performance.now() - batchStart };
+    const cache = { recourseHit: recourseReady, v4SupplyHit: v4Ready };
+    const common = { contextKey: key, forecastRevision: (context.jointSnapshot ?? context.baseSnapshot).revision,
+      mode: context.mode, asOf: context.asOf, stopPolicy, recourseEpsilon, batch, cache };
+    if (context.mode === 'legacy-d0') {
+      const unavailable = { available: false, reason: 'legacy_d0_only' } as const;
+      return { ...common, raidClock: null, recourse: unavailable, m2: unavailable, saa: unavailable, cem: unavailable,
+        totalElapsedMs: performance.now() - began };
+    }
+    const first = epochs[0];
+    let firstWire: ReturnType<typeof wireEpoch> | undefined;
+    const recourse = isolate(() => {
+      const start = performance.now();
+      if (!first) throw new Error(raid ? 'no_pre_cutoff_receipt' : 'no_covered_raid_cutoff');
+      if (!recourseReady) {
+        firstWire = wireEpoch(first);
+        wasm.call('researchRecourseConfigure', { prior, epochs: [{ elapsed: first.elapsed, byCohort: firstWire.byCohort }] });
+        recourseReady = true;
+      }
+      const r = wasm.call<RecourseReply>('researchRecourse', { sid, stock, useCachedEpochs: true,
+        prices, controls: { lambda: toWire(ZERO), epsilon: toWire(parse(recourseEpsilon)) }, maxStates: 200_000 });
+      return { available: true, scope: 'first-epoch-exact', certifiedFullTree: false,
+        nextReceiptAt: new Date(first.at).toISOString(), firstReceiptCount: r.firstReceipt.length,
+        mathematical: r.mathematical, actionable: r.actionable, nowP: value(r.now.p), waitP: r.wait && value(r.wait.p),
+        nowB: value(r.now.b), waitB: r.wait && value(r.wait.b), nowC: value(r.now.c), waitC: r.wait && value(r.wait.c),
+        economicOnlyWait: r.mathematical === 'wait' && fromWire(r.delta).n === 0n,
+        stateCount: r.stateCount, cacheHit: cache.recourseHit, elapsedMs: performance.now() - start } as const;
+    });
+    const v4 = <T>(request: unknown) => wasm.call<T>('researchV4', request);
+    const m2 = isolate(() => {
+      const start = performance.now();
+      const r = v4<M2Reply>({ op: 'm2Solve', sid, stock, gain: numericGain, stopPolicy, firstActionOnly: false });
+      return { available: true, scope: 'single-stage-log-residual', certifiedFullTree: false,
+        action: r.firstKit === null ? { kind: 'stop' as const } : use(r.firstKit, r.policyPreservingBatchLen),
+        p15: value(r.p15), expectedLoss: r.expectedLoss === 'Infinity' ? null : r.expectedLoss,
+        expectedPieces: value(r.pieces), yellowDepletion: value(r.depletion[2]), elapsedMs: performance.now() - start } as const;
+    });
+    const problem = isolate(() => {
+      if (!raid) throw new Error('no_covered_raid_cutoff');
+      if (!v4Ready) {
+        v4({ op: 'configureSupply', prior, epochs: epochs.map((e, i) => i === 0 && firstWire ? firstWire : wireEpoch(e)) });
+        v4Ready = true;
+      }
+      return { available: true, sid, stock, asOf, deadline: raid.cutoff, gain: numericGain, useCachedSupply: true, batchLimit: 15 } as const;
+    });
+    const saa = !problem.available ? problem : isolate(() => {
+      const start = performance.now();
+      const r = v4<{ action: ReactiveAction; planningTransitions: number }>({ op: 'saaAct', problem,
+        options: { scenarios: 16, seed: 20261203 } });
+      return { available: true, scope: 'sampled-saa', certifiedFullTree: false,
+        action: reactive(r.action), transitions: r.planningTransitions, elapsedMs: performance.now() - start } as const;
+    });
+    const cem = !problem.available ? problem : isolate(() => {
+      const start = performance.now();
+      const r = v4<{ action: ReactiveAction; capped: boolean; completedGenerations: number;
+        transitions: { training: number; validation: number } }>({ op: 'cemTrain', problem,
+        options: { seed: 20261202, generations: 2, population: 6, eliteCount: 2,
+          trainingScenarios: 8, validationScenarios: 8, maxTransitions: 12_000 } });
+      return { available: true, scope: 'parameterized-cem', certifiedFullTree: false,
+        action: reactive(r.action), transitions: r.transitions.training + r.transitions.validation,
+        capped: r.capped, completedGenerations: r.completedGenerations,
+        elapsedMs: performance.now() - start } as const;
+    });
+    return { ...common, raidClock: raid ? { round: raid.round, cutoffAt: new Date(raid.cutoff).toISOString(),
+        cutoffStatus: raid.status, scopedConditional: context.mode === 'conditional-joint',
+        preCutoffEpochs: epochs.length, gRaid: numericGain } : null,
+      recourse, m2, saa, cem, totalElapsedMs: performance.now() - began };
+  }
+
+  async function handle(request: PreviewComparisonWorkerRequest) {
+    const { id } = request;
+    try {
+      if (request.type === 'previewComparisonClear') {
+        host?.release();
+        host = model = undefined;
+        recourseReady = v4Ready = false;
+        post({ type: 'previewComparisonCleared', id });
+      } else {
+        post({ type: 'previewComparisonResult', id, result: await compare(request.context, request.options) });
+      }
+    } catch (error) { post({ type: 'previewComparisonError', id, message: reason(error) }); }
+  }
+  return { handle: (request: PreviewComparisonWorkerRequest) => queue = queue.then(() => handle(request)) };
+}

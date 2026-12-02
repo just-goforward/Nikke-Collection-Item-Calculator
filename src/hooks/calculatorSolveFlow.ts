@@ -458,6 +458,18 @@ export function queueOutcomeDiagnostics(
   }
 }
 
+export type OutcomeReadiness =
+  | { status: "ready" }
+  | { status: "locked"; reason: "calculating" | "superseded" | "checkpoint" };
+
+/** O/X is applied only to the final result this execution rendered and still owns. */
+export function outcomeReadiness(result: SolverResult | null, busy: boolean, owned: boolean): OutcomeReadiness {
+  if (busy) return { status: "locked", reason: "calculating" };
+  if (!owned) return { status: "locked", reason: "superseded" };
+  if (result?.certified && !result.certified.final) return { status: "locked", reason: "checkpoint" };
+  return { status: "ready" };
+}
+
 export function consumePendingStockCorrection({
   input,
   pendingStatsEventRef,
@@ -643,7 +655,7 @@ export function useSolveFlow({
 
   const applyOutcomeAndMaybeCalculate = useCallback(
     async (outcome: "success" | "fail") => {
-      if (busyRef.current || !ownsRenderedAction()) return null;
+      if (outcomeReadiness(latestResultRef.current, busyRef.current, ownsRenderedAction()).status !== "ready") return null;
       const parent = adaptiveShell ? latestResultRef.current?.certified : undefined;
       const parentInputHash = parent?.retainedPhysical ? undefined : physicalParentHash(parent);
       let prepared: unknown;
@@ -687,5 +699,8 @@ export function useSolveFlow({
     return started ? applied : null;
   }, [applyConvert, solveAndRenderInput, ownsRenderedAction]);
 
-  return { solveAndRenderInput, applyConvertAndCalculate, applyOutcomeAndMaybeCalculate, runCalculation, captureCalculationOwnership };
+  const readOutcomeReadiness = () => outcomeReadiness(latestResultRef.current, busyRef.current, ownsRenderedAction());
+
+  return { solveAndRenderInput, applyConvertAndCalculate, applyOutcomeAndMaybeCalculate, runCalculation, captureCalculationOwnership,
+    outcomeReadiness: readOutcomeReadiness };
 }

@@ -73,7 +73,7 @@ fn pi(ledger: &mut Ledger) -> Result<Interval> {
 
 pub(crate) fn fill(roots: &mut [Complex], ledger: &mut Ledger) -> Result<()> {
     let n = roots.len();
-    if n == 0 || n > 300 { return Err("joint_source_contract"); }
+    if n == 0 || n > 600 { return Err("joint_source_contract"); }
     let pi = pi(ledger)?;
     for (k, root) in roots.iter_mut().enumerate() {
         ledger.charge(Category::Roots, 10)?;

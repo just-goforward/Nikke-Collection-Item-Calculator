@@ -4,6 +4,7 @@ import { portableTollPin as pin } from './generated/portableTollPin.ts';
 import { portablePins, portablePin, type PortablePin } from './portablePins.ts';
 import { srSurface,yellowSurface } from './portableSurfaces.ts';
 
+export const R0_SPARSE_WORKSPACE=14*pin.prefixDimensions.reduce((n,d)=>n*d,1)*10+4096;
 export type PortableBounds={upper:number;lower:number}|{nowUpper:number;waitLower:number};
 export type PortableQuery=(sid:number,stock:readonly number[],k:number,n:number,check:()=>void,lowerOnly?:boolean)=>PortableBounds|null;
 export async function openPortableToll(response:Response|null,check:()=>void,asset:PortablePin=portablePins[0]):Promise<PortableQuery|null> {
@@ -29,29 +30,55 @@ export async function openPortableToll(response:Response|null,check:()=>void,ass
   if(states!==14)return null;
   for(let j=0;j<states;j++){const sid=int();if(v.has(sid)||sid<0||sid>600)return null;v.set(sid,pos);pos+=8*S;}
   const gates=pos;if(gates+13*S*8!==bytes.length||!v.has(0))return null;
+  const bins=Array.from({length:14},(_,day)=>{
+    check();
+    const start=days+(day+1)*H*8;
+    let count=0,mass=0;
+    for(let j=0;j<H;j++){const w=val(start,j);if(w){count++;mass+=w;}}
+    const indices=new Uint16Array(count),weights=new Float64Array(count);
+    let a=0,j=0;
+    for(let z=0;z<Z;z++)for(let y=0;y<Y;y++)for(let x=0;x<X;x++){
+      const w=val(start,j++);
+      if(w){indices[a]=x+I*(y+J*z);weights[a++]=w;}
+    }
+    return {indices,weights,mass};
+  });
   return (sid:number,stock:readonly number[],k:number,n:number,check:()=>void,lowerOnly=false)=>{
     if(portablePin(sid,stock)?.sid!==0||!Number.isInteger(k)||k<0||k>2||!Number.isSafeInteger(n)||n<1||n>stock[k]!/10)return null;
     const color=k as 0|1|2,base=(stock[0]!+I*(stock[1]!+J*stock[2]!))/10,stride=[1,I,I*J][k]!;
-    let s=0,off=base,m=1;const leaves:{start:number;off:number;mass:number}[]=[];
+    let s=0,off=base,m=1;const leaves:{offset:number;mass:number}[]=[];
     for(let j=0;j<n&&m&&s!==600;j++){
       const [p,g,normal]=EDGES[s]![color];off-=stride;
-      if(p){const start=v.get(g);if(start===undefined)return null;leaves.push({start,off,mass:m*p/1000});}
+      if(p){const start=v.get(g);if(start===undefined)return null;leaves.push({offset:start+8*off,mass:m*p/1000});}
       m*=1-p/1000;s=normal;
     }
-    if(m){const start=v.get(s);if(start===undefined)return null;leaves.push({start,off,mass:m});}
+    if(m){const start=v.get(s);if(start===undefined)return null;leaves.push({offset:start+8*off,mass:m});}
     // Feasible fixed action, then D14 optimal continuation. Early success is still charged all 14 days.
     let lower=-14/400,upper=-14/400;
-    for(let d=lowerOnly?14:1;d<=14;d++){
-      const start=d===14?v.get(0)!:gates+(d-1)*S*8;let mass=0,redeem=0;
-      for(let j=0;j<H;j++){
-        if((j&255)===0)check();const w=val(days+d*H*8,j);if(!w)continue;
-        const i=j%X+I*(Math.floor(j/X)%Y+J*Math.floor(j/(X*Y)));
-        mass+=w;if(!lowerOnly)redeem+=w*val(start,base+i);
-        if(d===14)for(const l of leaves)lower+=w*l.mass*val(l.start,l.off+i);
-      }
+    if(!lowerOnly)for(let d=0;d<13;d++){
+      const start=gates+d*S*8+8*base,{indices,weights,mass}=bins[d]!;
       if(!(mass>.999&&mass<=1+1e-12))return null;
-      upper+=Math.min(1,redeem+1-mass+pin.integralGuard)/(d===14?1:400);
+      let redeem=0;
+      for(let j=0;j<indices.length;j++){
+        if((j&127)===0)check();
+        redeem+=weights[j]!*val(start,indices[j]!);
+      }
+      upper+=Math.min(1,redeem+1-mass+pin.integralGuard)/400;
     }
+    const {indices,weights,mass}=bins[13]!;
+    if(!(mass>.999&&mass<=1+1e-12))return null;
+    let redeem=0;
+    const start=v.get(0)!+8*base;
+    for(let j=0;j<indices.length;j++){
+      if((j&127)===0)check();
+      const i=indices[j]!,w=weights[j]!;
+      if(!lowerOnly)redeem+=w*val(start,i);
+      for(let k=0;k<leaves.length;k++){
+        const leaf=leaves[k]!;
+        lower+=w*leaf.mass*val(leaf.offset,i);
+      }
+    }
+    upper+=Math.min(1,redeem+1-mass+pin.integralGuard);
     check();return {upper:lowerOnly?1:upper+2*pin.integralGuard,lower:lower-pin.integralGuard};
   };
 }

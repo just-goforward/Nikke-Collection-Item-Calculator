@@ -132,6 +132,86 @@ fn enclosed(s:&Solver,c:Cell,exact:&Oracle) {
         assert!(float_q(s.errors.hi(c.v[k],tag))>=*q,"upper {k}");
     }
 }
+fn game_graph()->(Vec<[Edge;3]>,Vec<Units>) {
+    // Per-mille game table and R15 -> SR5 conversion in src/certified/game.ts.
+    let rates=[
+        [[176,208,240,272,400,160,192,224,272,400,144,176,224,272,400],
+         [550,650,750,850,1000,500,600,700,850,1000,450,550,700,850,1000],[1000;15]],
+        [[36,59,78,113,150,22,33,49,76,125,12,22,31,47,100],
+         [110,198,287,413,550,80,120,180,280,500,54,99,144,216,450],
+         [250,400,550,750,1000,200,300,450,700,1000,150,275,400,600,1000]]
+    ];
+    let mut edges=vec![[[0,600,600];3];601];
+    let mut caps=vec![[0;3];601];
+    for s in (0..600).rev() {
+        let sr=usize::from(s>=150);
+        let origin=150*sr;
+        let width=[10,30][sr];
+        let level=(s-origin)/width;
+        let gate=origin+(level/5+1)*5*width;
+        let convert=|t| if sr==0 && t==150 {300} else {t};
+        for k in 0..3 {
+            let p=rates[sr][k][level];
+            let g=convert(gate);
+            let n=convert((s+[2,5,10][k]).min(gate));
+            edges[s][k]=[p,g,n];
+            for t in [g,if p==1000 {g} else {n}] {
+                for j in 0..3 {caps[s][j]=caps[s][j].max(caps[t][j]+usize::from(j==k));}
+            }
+        }
+    }
+    (edges,caps)
+}
+
+#[test]
+fn preview_high_stock_retains_root_proofs_without_exhausting_endpoint_memory() {
+    let (edges,caps)=game_graph();
+    let engine=||Engine::new(Init{edges:edges.clone(),caps:caps.clone(),weights:[10,21,43].map(|n|wire(&fraction(n,1))),
+        max_memo_entries:250000,max_support_points:25000,deadline_at:f64::MAX}).unwrap();
+    let mut e=engine();
+    let current=e.current(0,[200,100,50],10).unwrap();
+    let mut solver=Solver::new(&e,0,[121,51,29]).unwrap();
+    let (base,_)=solver.root(&mut e,[20,10,5]).unwrap();
+    assert_eq!(json!(base.mask),current["optimalActionMask"]);
+    let leaf=[21,10,5];
+    let exact=engine().current(0,leaf.map(|v|10*v),10).unwrap();
+    let proof=solver.batch(&mut e,&[leaf],2).unwrap();
+    let tail:Json=serde_json::from_slice(&proof[112..]).unwrap();
+    assert_eq!(u32::from_le_bytes(proof[104..108].try_into().unwrap()),exact["optimalActionMask"].as_u64().unwrap() as u32);
+    for k in ["p","b","c"] {assert_eq!(tail["objectives"][0][k],exact["value"][k]);}
+    let gate=solver.visit(&mut e,300,[10,5,2]).unwrap();
+    // Extreme stock triples actually delivered by the preview's endpoint batches.
+    let units=[[81,23,9],[64,24,6],[59,18,12],[81,21,10]];
+    let rows=solver.batch(&mut e,&units,0).unwrap();
+    let stats:Json=serde_json::from_slice(&rows[8+104*units.len()..]).unwrap();
+    assert!(stats["stats"]["endpointPageBytes"].as_u64().unwrap()<40_000_000);
+    assert!(stats["stats"]["endpointExactRefinements"].as_u64().unwrap()<1_000);
+    let work=solver.transitions;
+    assert_eq!(records(&rows),records(&solver.batch(&mut e,&units,0).unwrap()));
+    let revisited=solver.visit(&mut e,300,[10,5,2]).unwrap();
+    assert_eq!((revisited.v,revisited.mask),(gate.v,gate.mask));
+    assert_eq!(solver.transitions,work);
+}
+
+#[test]
+fn streamed_current_and_fused_endpoints_match_all_actions_across_game_gates() {
+    let (edges,caps)=game_graph();
+    let prices=[fraction(1,3),fraction(1,7),fraction(1,11)];
+    let mut reference=HashMap::new();
+    for (s,u) in [(0,[3,2,1]),(150,[3,2,2]),(450,[2,2,1]),(598,[1,1,1])] {
+        let expected=oracle(&edges,&prices,s,u,&mut reference);
+        let mut e=Engine::new(Init{edges:edges.clone(),caps:caps.clone(),weights:prices.each_ref().map(wire),
+            max_memo_entries:250000,max_support_points:25000,deadline_at:f64::MAX}).unwrap();
+        let current=e.current(s,u.map(|n|10*n),10).unwrap();
+        assert_eq!(current["optimalActionMask"],expected.mask);
+        assert_eq!(current["value"]["p"],json!(wire(&expected.p)));
+        assert_eq!(current["value"]["consumed"],json!(expected.c.each_ref().map(wire)));
+        let mut solver=Solver::new(&e,s,u).unwrap();
+        let (c,_)=solver.root(&mut e,u).unwrap();enclosed(&solver,c,&expected);
+        let batch=e.current_choice.take().unwrap();
+        assert_eq!(solver.batch_regret(&mut e,&batch,u,50).unwrap(),([0.;2],Some(false)));
+    }
+}
 #[test]
 fn fused_independent_finite_masks_and_canonical_vectors() {
     for prices in [[fraction(1,1),fraction(1,1),fraction(1,1)], [fraction(1,3),fraction(1,7),fraction(1,11)],
@@ -195,6 +275,25 @@ fn fused_integer_price_near_tie_and_final_mask() {
     let (v,_)=s.root(&mut e,[1;3]).unwrap();assert_eq!(v.mask,7);assert_eq!(v.v,[1.,10.,0.,0.]);
 }
 #[test]
+fn sr14_sorted_prefixes_match_unrestricted_sequences_and_all_root_ties() {
+    for prices in [[Q::one(),fraction(9,2),fraction(10,1)],
+        [Q::zero(),Q::zero(),Q::zero()],
+        [Q::from_integer(BigInt::one()<<140),Q::one(),Q::one()]] {
+        let mut e=engine(prices.clone());let mut reference=HashMap::new();
+        for s in [570,575,589,597,599] {
+            for b in 0..=3 {for p in 0..=2 {for y in 0..=1 {
+                let u=[b,p,y];
+                let want=oracle(&e.edges,&prices,s,u,&mut reference);
+                let v=e.suffix_value(s,u).unwrap().unwrap();
+                enclosed(&Solver::new(&e,s,u).unwrap(),e.suffix.as_mut().unwrap().cell(&e.prices,s,u).unwrap(),&want);
+                assert_eq!(rational(&v.p,&e.powers[v.exponent]),want.p);
+                assert_eq!(v.c.each_ref().map(|n|rational(n,&e.powers[v.exponent])),want.c);
+                assert_eq!(v.mask,want.mask);
+            }}}
+        }
+    }
+}
+#[test]
 fn current_batch_strict_equality_excludes_the_atom() {
     let base=engine([Q::one(),Q::one(),Q::one()]);
     let mut edges=base.edges;
@@ -223,6 +322,26 @@ fn fused_exact_threshold_equality_and_interior_refinement() {
     assert_eq!(s.threshold(&mut e,u,&exact.p+&epsilon).unwrap(),Ordering::Less);
     assert_eq!(s.threshold(&mut e,u,&exact.p-&epsilon).unwrap(),Ordering::Greater);
     assert_eq!(s.thresholds,3);
+}
+#[test]
+fn overlapping_rounded_probabilities_do_not_turn_a_one_numerator_advantage_into_a_cost_tie() {
+    let prices=[Q::zero(),Q::one(),Q::one()];
+    let mut edges=vec![[[1000,600,600];3];601];
+    edges[569]=[[1000,570,570];3];
+    edges[570]=[[999,600,571],[999,600,581],[999,600,581]];
+    for i in 0..5 {
+        edges[571+i]=[[if i==4 {998} else {999},600,572+i];3];
+        edges[581+i]=[[999,600,582+i];3];
+    }
+    let u=[3,3,0];
+    let want=oracle(&edges,&prices,570,u,&mut HashMap::new());
+    assert_eq!(want.mask,2);
+    assert_eq!(Q::one()-&want.p,fraction(1,1_000_000_000_000_000_000));
+    let mut e=Engine::new(Init{edges,caps:vec![u;601],weights:prices.each_ref().map(wire),
+        max_memo_entries:250000,max_support_points:25000,deadline_at:f64::MAX}).unwrap();
+    let mut solver=Solver::new(&e,569,u).unwrap();
+    let c=solver.visit(&mut e,570,u).unwrap();
+    enclosed(&solver,c,&want);
 }
 #[test]
 fn fused_correctly_rounded_ratios_ties_even_subnormals_and_large_limbs() {
@@ -330,6 +449,37 @@ fn fused_shared_exact_memo_is_reused_and_bounded_eviction_preserves_values() {
     assert_eq!(rational(&exact.p,&e.powers[exact.exponent]),expected.p);
     for k in 0..3 {assert_eq!(rational(&exact.c[k],&e.powers[exact.exponent]),expected.c[k]);}
     assert!(e.memo.len()+e.primary.len()<=1);
+}
+
+#[test]
+fn current_proofs_can_use_the_entry_budget_after_primary_queries() {
+    let prices=[Q::one(),Q::one(),Q::one()];
+    let mut e=engine(prices.clone());e.max_memo=2;
+    let mut reference=HashMap::new();
+    let first=[1,1,0];
+    assert_eq!(e.primary_probability(570,first).unwrap(),oracle(&e.edges,&prices,570,first,&mut reference).p);
+    for (s,u) in [(570,first),(571,[2,1,0])] {
+        let v=e.get(s,u,true).unwrap();
+        let expected=oracle(&e.edges,&prices,s,u,&mut reference);
+        assert_eq!(v.mask,expected.mask);
+        assert_eq!(rational(&v.p,&e.powers[v.exponent]),expected.p);
+    }
+}
+
+#[test]
+fn zero_probability_regret_does_not_publish_a_cost_suboptimal_action() {
+    let prices=[Q::one(),fraction(100,1),fraction(100,1)];
+    let mut e=engine(prices.clone());
+    e.current(570,[0,10,0],1).unwrap();
+    let forced=e.current_choice.take().unwrap();
+    let u=[1,1,0];let mut solver=Solver::new(&e,570,u).unwrap();
+    // Either order fails with probability .90*.55. Blue first saves more
+    // monetary burden; the forced purple action is optimal only for P.
+    assert_eq!(solver.batch_regret(&mut e,&forced,u,50).unwrap(),([0.;2],Some(false)));
+    let expected=oracle(&e.edges,&prices,570,u,&mut HashMap::new());
+    assert_eq!(expected.mask,1);
+    let (value,_)=solver.root(&mut e,u).unwrap();
+    enclosed(&solver,value,&expected);
 }
 #[test]
 fn fused_exact_policy_reconstruction_survives_eviction_and_keeps_cumulative_work() {
@@ -950,4 +1100,25 @@ fn exact_memo_real_reserve_denial_and_bounded_retry() {
             assert_eq!((&stored.p,&stored.c,stored.exponent,stored.mask),(&v.p,&v.c,v.exponent,v.mask));
         }
     }
+}
+
+#[test]
+fn primary_enclosure_does_not_leak_stale_arena_into_later_solves() {
+    let prices = [Q::new(BigInt::from(3), BigInt::from(10)), Q::new(BigInt::from(7), BigInt::from(10)), Q::one()];
+    let mut e = engine(prices.clone());
+    let mut fresh = engine(prices.clone());
+    e.primary_enclosure(590, [1, 1, 1]).unwrap();
+    assert!(e.arena.is_none());
+    let got = e.get(450, [0, 3, 2], true).unwrap();
+    let want = fresh.get(450, [0, 3, 2], true).unwrap();
+    assert_eq!((&got.p, &got.c, got.exponent, got.mask), (&want.p, &want.c, want.exponent, want.mask));
+
+    let mut e2 = engine(prices.clone());
+    let mut fresh2 = engine(prices);
+    e2.current(560, [40, 50, 10], 10).unwrap();
+    e2.primary_enclosure(560, [1, 1, 1]).unwrap();
+    assert!(e2.arena.is_none());
+    let got_cur = e2.current(540, [40, 50, 10], 10).unwrap();
+    let want_cur = fresh2.current(540, [40, 50, 10], 10).unwrap();
+    assert_eq!(got_cur, want_cur);
 }

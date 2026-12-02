@@ -1,10 +1,10 @@
 import { assertPriceChild, auditedPriceParent, prefixSeal, priceSeal, type PriceParent } from './priceChain.ts';
 import { assertCertifiedForecastIdentity, sameCertifiedForecastIdentity } from '../../shared/certifiedForecastIdentity.ts';
 import { payloadBytes, CERTIFIED_RESPONSE_PAYLOAD_CEILING, CERTIFIED_RESPONSE_METADATA_CEILING, CERTIFIED_RUNTIME_PAYLOAD_CEILING } from '../certifiedRuntime/protocol.ts';
-import { admitServiceH14Input, scanServiceJson, INPUT_SCAN_BYTES, PORTABLE_SLICE_BYTES, type PortableSliceCache, type ServiceH14Admission } from './admission.ts';
+import { admitServiceH14Input, scanServiceJson, INPUT_SCAN_BYTES, SERVICE_H14_CACHE_BYTES, ServiceH14SessionCache, type ServiceH14Admission } from './admission.ts';
 import { CertifiedLimit } from '../certified/budget.ts';
 import { assertServiceH14Output, ServiceH14AuditBudgetError } from './binding.ts';
-import { isCertifiedPrefixStop } from './source.ts';
+import { EARLY_DECISION_REASON, isCertifiedPrefixStop } from './source.ts';
 import { adaptivePrefixDecision } from './adaptiveDecision.ts';
 import { CurrentBatchContractError } from './fusedEndpoint.ts';
 import { runServiceH14Request } from './controller.ts';
@@ -33,7 +33,7 @@ export function createServiceH14WorkerHandler(post:(message:ServiceH14RuntimeMes
   let priceKey:string|undefined;
   let priceParent:PriceParent|undefined;
   let generation:number|undefined,busy=false,closed=false,lastId=0;
-  const portable:PortableSliceCache={};
+  const cache=new ServiceH14SessionCache();
   async function calculate(request:ServiceH14RuntimeRequest):Promise<ServiceH14WorkerMessage|undefined>{
     if(closed)return;
     let owns=false,code:'protocol'|'deadline'|'memory'|'solver'='protocol';
@@ -63,8 +63,8 @@ export function createServiceH14WorkerHandler(post:(message:ServiceH14RuntimeMes
       const requestBytes=payloadBytes(request);
       const admitted=await admitServiceH14Input(request.input,bytes=>{
         admissionBytes=bytes;
-        if(!Number.isSafeInteger(bytes)||bytes<0||requestBytes+admissionBytes+(portable.entry?PORTABLE_SLICE_BYTES:0)>CERTIFIED_RUNTIME_PAYLOAD_CEILING){code='memory';throw new Error('service_h14_admission_capacity');}
-      },checkNumerical,request.portableTollReady ? portable : undefined);
+        if(!Number.isSafeInteger(bytes)||bytes<0||requestBytes+admissionBytes+SERVICE_H14_CACHE_BYTES>CERTIFIED_RUNTIME_PAYLOAD_CEILING){code='memory';throw new Error('service_h14_admission_capacity');}
+      },checkNumerical,cache,request.portableTollReady===true);
       ownedAdmission=admitted;
       checkNumerical();
       if(admitted.inputSha256!==request.inputSha256||!sameCertifiedForecastIdentity(admitted.forecastIdentity,assertCertifiedForecastIdentity(request.forecastIdentity)))throw new Error('service_h14_request_binding');
@@ -72,7 +72,7 @@ export function createServiceH14WorkerHandler(post:(message:ServiceH14RuntimeMes
       checkNumerical();
       priceParent=undefined;
       const budget=new ServiceH14WorkBudget(request.input,{deadlineAt:numericalDeadlineAt,finalDeadlineAt},began);
-      const cacheBytes=portable.entry ? PORTABLE_SLICE_BYTES : 0;
+      const cacheBytes=SERVICE_H14_CACHE_BYTES;
       budget.reserve(cacheBytes);
       post({type:'computeStarted',...context(request)});
       let currentSent=false,publishingFailure:unknown;
@@ -101,16 +101,18 @@ export function createServiceH14WorkerHandler(post:(message:ServiceH14RuntimeMes
           if(currentSent)throw new Error('service_h14_duplicate_current');
           audit(value,'current');post(receipt(value,'current'));
         }catch(error){publishingFailure=error;throw error;}
-      },readWasmBytes);
+      },readWasmBytes,cache);
       if(publishingFailure)throw publishingFailure;
       audit(output,'final');
       const prefix=output.status==='incomplete'&&isCertifiedPrefixStop(output.reason);
+      const early=output.reason===EARLY_DECISION_REASON;
       const currentAuthority=currentSent && request.input.computeWaiting!==false &&
         (admitted.conditionalUntil!==undefined || request.input.snapshot.coverage.future.complete);
+      if(early&&(!priceKey||!currentAuthority||!output.prefixDecision))throw new Error('service_h14_early_decision_authority');
       // Score the validated ACK rows once, after releasing the native source
       // and DP. Keep the original 300ms publication reserve. Missing evidence
       // is safe; input, arithmetic and protocol faults are not.
-      if(priceKey&&prefix&&currentAuthority&&performance.now()<numericalDeadlineAt){
+      if(!early&&priceKey&&prefix&&currentAuthority&&performance.now()<numericalDeadlineAt){
         try{
           const result=adaptivePrefixDecision(request.input,admitted,output,{...bindingBudget,check(){
             check();if(performance.now()>=numericalDeadlineAt)throw new CertifiedLimit('request_budget_exhausted');
@@ -129,7 +131,7 @@ export function createServiceH14WorkerHandler(post:(message:ServiceH14RuntimeMes
           code='protocol';check();
         }
       }
-      const parent=priceKey && auditedPriceParent(request.input,output,prefix&&currentAuthority);
+      const parent=!early && priceKey && auditedPriceParent(request.input,output,prefix&&currentAuthority);
       let proof:string|undefined;
       if(priceKey&&prefix&&output.records.length){
         const bytes=6*payloadBytes(output)+1024;
@@ -146,7 +148,7 @@ export function createServiceH14WorkerHandler(post:(message:ServiceH14RuntimeMes
         const message=error instanceof PreviewSourceError ? error.at('worker').message : (error instanceof Error?error.message:String(error)).slice(0,1024);
         if(request?.type==='calculate')post({type:'error',...context(request),profile:SERVICE_H14_PROFILE,code,message});
         else post({type:'initError',generation:request?.generation??0,profile:SERVICE_H14_PROFILE,message});
-        closed=true;
+        closed=true;cache.clear();
       }
     }finally{try{ownedAdmission?.release();}finally{if(owns)busy=false;}}
   }
@@ -155,9 +157,9 @@ export function createServiceH14WorkerHandler(post:(message:ServiceH14RuntimeMes
     if(final&&!closed&&request.type==='calculate'){
       try{post(final);}
       catch(error){
-        closed=true;
+        closed=true;cache.clear();
         post({type:'error',...context(request),code:'protocol',message:String(error).slice(0,1024)});
       }
     }
-  },close(){closed=true;}};
+  },close(){closed=true;cache.clear();}};
 }

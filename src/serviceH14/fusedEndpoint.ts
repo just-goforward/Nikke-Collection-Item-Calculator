@@ -11,6 +11,7 @@ export class CurrentBatchContractError extends Error {}
 export const FUSED_BATCH_SIZE = 32;
 const MAX_RESPONSE = 4 * 1024 * 1024 + 8 + FUSED_BATCH_SIZE * 104;
 const OWNER_BYTES = 256 * 1024; // single-root result and threshold overlap, including depth-600 exact evidence
+const INPUT_SCRATCH_BYTES = FUSED_BATCH_SIZE * 12 + 1024;
 type FusedExports = WebAssembly.Exports & {
   memory: WebAssembly.Memory;
   certified_input(n: number): number;
@@ -51,7 +52,9 @@ export function createFusedEndpointSolver(kernel: WasmKernel, sid: number, max: 
   let disposed = false;
   let ownedBytes = OWNER_BYTES;
   let stats: ApproxDiagnostics = { endpointImplementation: 'native-fused-v1' };
-  reserveTargetPayload(budget, OWNER_BYTES);
+  reserveTargetPayload(budget, OWNER_BYTES+INPUT_SCRATCH_BYTES);
+  const scratch=new DataView(new ArrayBuffer(FUSED_BATCH_SIZE*12));
+  const decoder=new TextDecoder();
   const available = () => { if (disposed) throw new Error('approx_endpoint_disposed'); budget.checkNumerical(); };
   const output = <T>(consume: (view: DataView) => T): T => {
     const length = kernel.withRequestExports(e => e.certified_output_len());
@@ -71,7 +74,7 @@ export function createFusedEndpointSolver(kernel: WasmKernel, sid: number, max: 
   const status = (code: number) => {
     if (code === 0) return;
     if (code !== 1) throw new Error('fused_status');
-    const reason = output(view => new TextDecoder().decode(new Uint8Array(view.buffer, view.byteOffset, view.byteLength)));
+    const reason = output(view => decoder.decode(view));
     if (['request_budget_exhausted', 'managed_payload_ceiling', 'exact_memo_limit', 'fused_response_limit'].includes(reason)) throw new CertifiedLimit(reason);
     if(reason.startsWith('batch_regret_'))throw new CurrentBatchContractError(reason);
     throw new Error(reason);
@@ -101,7 +104,7 @@ export function createFusedEndpointSolver(kernel: WasmKernel, sid: number, max: 
     }
   } catch (error) {
     try { if (initialized) kernel.cleanupSourcePart('fused'); }
-    finally { budget.release(ownedBytes); }
+    finally { budget.release(ownedBytes+INPUT_SCRATCH_BYTES); }
     throw error;
   }
   const solver: BatchedEndpoints = {
@@ -110,23 +113,22 @@ export function createFusedEndpointSolver(kernel: WasmKernel, sid: number, max: 
       if (!units.length || units.length > FUSED_BATCH_SIZE) throw new Error('fused_batch_limit');
       reserveTargetPayload(budget, 16384);
       try {
-        const bytes = new Uint8Array(units.length * 12), request = new DataView(bytes.buffer);
         units.forEach((u, i) => {
           if (u.length !== 3) throw new Error('fused_invalid_units');
           for (const k of [0, 1, 2] as const) {
             const v = u[k];
             if (!Number.isSafeInteger(v) || v < 0) throw new Error('fused_invalid_units');
-            request.setUint32(i * 12 + k * 4, Math.min(v, caps[k]), true);
+            scratch.setUint32(i * 12 + k * 4, Math.min(v, caps[k]), true);
           }
         });
-        input(bytes, e => e.certified_fused_batch(units.length, evidence === 'required' ? 2 : evidence ? 1 : 0));
+        input(new Uint8Array(scratch.buffer,0,units.length*12), e => e.certified_fused_batch(units.length, evidence === 'required' ? 2 : evidence ? 1 : 0));
         // Copy/decode all numeric records BEFORE invoking consumer; it may make
         // threshold calls and grow WASM memory. No view survives that boundary.
         return output(view => {
           if (view.byteLength < 8 || view.getUint32(0, true) !== units.length) throw new Error('fused_batch_count');
           const tailAt = 8 + units.length * 104;
           if (tailAt + view.getUint32(4, true) !== view.byteLength) throw new Error('fused_batch_length');
-          const tail = JSON.parse(new TextDecoder().decode(new Uint8Array(view.buffer, view.byteOffset + tailAt, view.byteLength - tailAt))) as {
+          const tail = JSON.parse(decoder.decode(new Uint8Array(view.buffer, view.byteOffset + tailAt, view.byteLength - tailAt))) as {
             objectives: (ExactObjective | null)[]; stats: ApproxDiagnostics;
           };
           if (tail.objectives.length !== units.length) throw new Error('fused_evidence_count');
@@ -135,7 +137,7 @@ export function createFusedEndpointSolver(kernel: WasmKernel, sid: number, max: 
             const at = 8 + i * 104;
             const bound = (k: number): Bound => {
               const estimate = view.getFloat64(at + k * 24, true), lower = view.getFloat64(at + k * 24 + 8, true), upper = view.getFloat64(at + k * 24 + 16, true);
-              if (![estimate, lower, upper].every(Number.isFinite) || lower < 0 || lower > estimate || estimate > upper || (k === 0 && upper > 1)) throw new Error('fused_invalid_bound');
+              if (!Number.isFinite(estimate)||!Number.isFinite(lower)||!Number.isFinite(upper)||lower < 0 || lower > estimate || estimate > upper || (k === 0 && upper > 1)) throw new Error('fused_invalid_bound');
               return { estimate, lower, upper };
             };
             const mask = view.getUint32(at + 96, true);
@@ -148,7 +150,7 @@ export function createFusedEndpointSolver(kernel: WasmKernel, sid: number, max: 
               fromWire(exact.p); fromWire(exact.b); fromWire(exact.c);
               // Request-local identity of the canonical capped units actually
               // submitted to the ABI. Cross-point ties use exactObjective.
-              equalityKey = `point:${sid}:${request.getUint32(i * 12, true)},${request.getUint32(i * 12 + 4, true)},${request.getUint32(i * 12 + 8, true)}`;
+              equalityKey = `point:${sid}:${scratch.getUint32(i * 12, true)},${scratch.getUint32(i * 12 + 4, true)},${scratch.getUint32(i * 12 + 8, true)}`;
             }
             results.push({ p: bound(0), consumed: [bound(1), bound(2), bound(3)], mask, equalityKey, ...(exact ? { exactObjective: exact } : {}) });
           }
@@ -163,15 +165,14 @@ export function createFusedEndpointSolver(kernel: WasmKernel, sid: number, max: 
     batchRegrets(units,day,kit,uses,thresholdTicks) {
       available();
       if (!units.length || units.length>FUSED_BATCH_SIZE || !Number.isInteger(day) || day<1 || day>14 || !Number.isInteger(kit) || kit<0 || kit>2 || !Number.isSafeInteger(uses) || uses<1 || !Number.isInteger(thresholdTicks) || thresholdTicks<50 || thresholdTicks>400) throw new CurrentBatchContractError('batch_regret_input');
-      const bytes=new Uint8Array(12*units.length), request=new DataView(bytes.buffer);
       units.forEach((row,i)=>{
         if(row.length!==3)throw new CurrentBatchContractError('batch_regret_units');
         row.forEach((v,k)=>{
         if(!Number.isSafeInteger(v)||v<0||v>max[k]!||v>caps[k]!)throw new CurrentBatchContractError('batch_regret_units');
-          request.setUint32(i*12+k*4,v,true);
+          scratch.setUint32(i*12+k*4,v,true);
         });
       });
-      input(bytes,e=>e.certified_current_batch_rows(units.length,day,kit,uses,thresholdTicks));
+      input(new Uint8Array(scratch.buffer,0,units.length*12),e=>e.certified_current_batch_rows(units.length,day,kit,uses,thresholdTicks));
       return output(view=>{
         if(view.byteLength!==24+units.length*20 || [2,units.length,day,kit,uses,thresholdTicks].some((n,i)=>view.getUint32(i*4,true)!==n))throw new CurrentBatchContractError('batch_regret_header');
         return units.map((_,i)=>{
@@ -218,7 +219,7 @@ export function createFusedEndpointSolver(kernel: WasmKernel, sid: number, max: 
       try {
         // Release only FUSED; the shared source/Engine remains owned by the controller.
         kernel.cleanupSourcePart('fused');
-      } finally { budget.release(ownedBytes); }
+      } finally { budget.release(ownedBytes+INPUT_SCRATCH_BYTES); }
     },
   };
   return solver;

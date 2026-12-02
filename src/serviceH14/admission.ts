@@ -1,9 +1,9 @@
 import { rootCandidate } from "../lib/rootCandidate";
 import { nextReceiptPhase } from '../../shared/receiptClock.ts';
 import { matchesPortableLaw } from './portableLaw.ts';
-import { openPortableToll, type PortableQuery } from './portableToll.ts';
+import { openPortableToll, R0_SPARSE_WORKSPACE, type PortableQuery } from './portableToll.ts';
 import { portablePath,portablePin } from './portablePins.ts';
-import type { CertifiedForecastIdentity } from '../../shared/certifiedForecastIdentity.ts';
+import { sameCertifiedForecastIdentity, type CertifiedForecastIdentity } from '../../shared/certifiedForecastIdentity.ts';
 import type { Q } from '../../shared/certifiedRational.ts';
 import { assertTrustedCertifiedForecast, assertTrustedPreviewLegacyD0, trustedCertifiedForecastWorkspaceBound } from '../lib/certifiedForecastTrust.ts';
 import { previewLegacyD0Enabled } from '../lib/runtimeForecastConfig.ts';
@@ -12,7 +12,8 @@ import { PreviewSourceError } from '../lib/previewSourceError.ts';
 import { GAME_DAY_MS, gameDayStartMs } from '../../shared/gameDay.ts';
 import { validate } from '../certified/validation.ts';
 import { encode } from '../certified/game.ts';
-import { jointSourcePlanWorkspaceBound, prepareJointSourcePlan } from './sourcePlan.ts';
+import { JOINT_SOURCE_ALGORITHM, jointSourcePlanWorkspaceBound, prepareJointSourcePlan } from './sourcePlan.ts';
+import { SERVICE_H14_PROFILE } from './profile.ts';
 import { liveJsonWorkspace } from '../certifiedRecommendation/liveRuntime.ts';
 import type { JointSourcePlan, ServiceH14Input } from './types.ts';
 
@@ -33,7 +34,8 @@ export type ServiceH14Admission = {
   /** Retire this reservation only after the request stops using its plan and binding metadata. */
   release(): void;
 };
-const INPUT_KEYS: Readonly<Record<string, true>> = { grade:true, level:true, exp:true, stock:true, asOf:true, snapshot:true, forecastPublication:true, forecastSource:true, cohortWeights:true, receivedEventIds:true, priceParent:true, priceBasisStock:true, computeWaiting:true, computeMinimumWait:true, batchLimit:true, autoRecommendation:true, riskSummary:true, stableRecommendation:true, target:true, legacyD0:true, previewJoint:true };
+export type ServiceH14DecisionInput = ServiceH14Input & { decisionFirst?:boolean };
+const INPUT_KEYS: Readonly<Record<string, true>> = { grade:true, level:true, exp:true, stock:true, asOf:true, snapshot:true, forecastPublication:true, forecastSource:true, cohortWeights:true, receivedEventIds:true, priceParent:true, priceBasisStock:true, computeWaiting:true, computeMinimumWait:true, batchLimit:true, autoRecommendation:true, riskSummary:true, stableRecommendation:true, target:true, legacyD0:true, previewJoint:true, decisionFirst:true };
 
 /** Descriptor-only bounded traversal before stringify, key arrays, schema validation or await. */
 export function scanServiceJson(value: unknown, check: () => void, ceiling = INPUT_JSON_CEILING): number {
@@ -66,13 +68,14 @@ export function scanServiceJson(value: unknown, check: () => void, ceiling = INP
   return bytes;
 }
 
-function inputShape(input: ServiceH14Input): void {
+function inputShape(input: ServiceH14DecisionInput): void {
   for (const key of Object.keys(input)) if (!Object.hasOwn(INPUT_KEYS,key)) throw new Error('service_h14_input_key');
   if (rootCandidate && !input.previewJoint) throw Error('production_conditional_required');
   if (import.meta.env?.BASE_URL === '/preview/' && (!input.forecastPublication || input.forecastSource !== undefined))
     throw new Error('certified_forecast_not_approved');
   if (input.autoRecommendation === true || input.stableRecommendation !== undefined || input.target !== undefined) throw new Error('service_h14_legacy_policy');
   if (input.computeWaiting !== undefined && typeof input.computeWaiting !== 'boolean') throw new Error('service_h14_wait_option');
+  if (input.decisionFirst !== undefined && typeof input.decisionFirst !== 'boolean') throw new Error('service_h14_decision_option');
   if(Object.hasOwn(input,'previewJoint')) {
     const proof=input.previewJoint;
     if(!proof || Object.keys(proof).length!==1 || (rootCandidate ? proof.timedOff!==null : (!previewLegacyD0Enabled || proof.timedOff?.artifact!==null)) || !input.forecastPublication?.artifact || input.forecastSource!==undefined || input.legacyD0!==undefined || input.cohortWeights!==undefined || input.computeWaiting!==true || input.computeMinimumWait!==false) throw Error('preview_joint_scope');
@@ -119,7 +122,67 @@ function admissionWorkspace(input: ServiceH14Input, check: () => void) {
 }
 
 export const PORTABLE_SLICE_BYTES=8192;
-export type PortableSliceCache = { entry?: { digest:string; stock:readonly number[]; query:PortableQuery } };
+export const SERVICE_H14_CACHE_BYTES=PORTABLE_SLICE_BYTES+16*1024;
+type SpectralSlice = {
+  key:string;
+  dates: {window:JointSourcePlan['stock']; sourceL1Upper:number}[];
+  performedWork:number;
+  work:JointSourcePlan['hostWork'];
+};
+type ForecastSlice = {
+  identity:CertifiedForecastIdentity;
+  spectral?:SpectralSlice;
+  portableLaw?:{key:string; matches:boolean};
+  portable?:{digest:string; stock:readonly number[]; query:PortableQuery};
+};
+
+export class ServiceH14SessionCache {
+  #forecast:ForecastSlice|undefined;
+  #scope(identity:CertifiedForecastIdentity):ForecastSlice {
+    if(!this.#forecast||!sameCertifiedForecastIdentity(this.#forecast.identity,identity))
+      this.#forecast={identity:{...identity}};
+    return this.#forecast;
+  }
+  #spectralKey(plan:JointSourcePlan) {
+    const {stock,pieceCaps}=plan;
+    // Translating a whole-unit projection rotates residue bins and translates
+    // both clamp endpoints, without changing any tail or its summation order.
+    const safe=plan.dates.every(d=>d.cohorts.every(c=>!c.rawOverflow&&c.rawMax.every(n=>n<=Number.MAX_SAFE_INTEGER/2)));
+    const last=plan.dates.at(-1)!;
+    return JSON.stringify([SERVICE_H14_PROFILE.codeHash,JOINT_SOURCE_ALGORITHM,plan.snapshotVersion,plan.sourceKey,
+      safe?stock.map((n,k)=>[n%10,Math.min(pieceCaps[k]!-10*Math.floor(n/10),
+        10*Math.floor((n%10+Math.max(...last.cohorts.map(c=>c.rawMax[k]!)))/10))]):[stock,pieceCaps]]);
+  }
+  restoreSpectral(identity:CertifiedForecastIdentity,plan:JointSourcePlan,check:()=>void) {
+    check();
+    if(plan.spectralCertified||plan.hostPerformedWork!==0)return;
+    const slice=this.#scope(identity).spectral;
+    if(!slice||slice.key!==this.#spectralKey(plan))return;
+    for(const [day,{window,sourceL1Upper}] of slice.dates.entries()){
+      plan.dates[day]!.window=[...window];plan.dates[day]!.sourceL1Upper=sourceL1Upper;
+    }
+    plan.hostPerformedWork=slice.performedWork;plan.hostWork={...slice.work};plan.spectralCertified=true;
+  }
+  rememberSpectral(identity:CertifiedForecastIdentity,plan:JointSourcePlan) {
+    if(!plan.spectralCertified)return;
+    this.#scope(identity).spectral={key:this.#spectralKey(plan),performedWork:plan.hostPerformedWork,work:{...plan.hostWork},
+      dates:plan.dates.map(({window,sourceL1Upper})=>({window:[...window],sourceL1Upper}))};
+  }
+  async portableLaw(input:ServiceH14Input,identity:CertifiedForecastIdentity,plan:JointSourcePlan,priors:readonly Q[],check:()=>void) {
+    const key=JSON.stringify([SERVICE_H14_PROFILE.codeHash,plan.sourceKey,input.asOf,input.receivedEventIds??[]]);
+    const cached=this.#scope(identity).portableLaw;
+    if(cached?.key===key)return cached.matches;
+    const matches=await matchesPortableLaw(input,plan,priors);
+    check();
+    if(key.length<=512)this.#scope(identity).portableLaw={key,matches};
+    return matches;
+  }
+  portable(identity:CertifiedForecastIdentity) {return this.#scope(identity).portable;}
+  rememberPortable(identity:CertifiedForecastIdentity,slice:NonNullable<ForecastSlice['portable']>) {
+    this.#scope(identity).portable=slice;
+  }
+  clear() {this.#forecast=undefined;}
+}
 
 async function fullInputSha256(input: ServiceH14Input, check: () => void): Promise<string> {
   const encoded = new TextEncoder().encode(JSON.stringify(canonical(input,check)));
@@ -138,17 +201,17 @@ export function previewLeaseLive(until: number | undefined, asOf: string, phaseW
  * Trust, full-input hashing and source preparation are sequential temporary scopes.
  * Each await retains its full reservation. Success transfers only retained ownership
  * to release(); nested helper finally(0) never clears the outer reservation. */
-export async function admitServiceH14Input(input: ServiceH14Input, track: (bytes: number) => void, check: () => void, portable?:PortableSliceCache): Promise<ServiceH14Admission> {
-  try { return await admitOnce(input,track,check,portable); }
+export async function admitServiceH14Input(input: ServiceH14DecisionInput, track: (bytes: number) => void, check: () => void, cache?:ServiceH14SessionCache, usePortable=true): Promise<ServiceH14Admission> {
+  try { return await admitOnce(input,track,check,cache,usePortable); }
   catch (error) {
     // Repeat only a failed primary read/lease, before dispatch/compute. Keep
     // the same physical request, price seal, input hash contract and budget.
     if (!(error instanceof PreviewSourceError && error.renewable)) throw error;
     check();
-    return admitOnce(input,track,check,portable);
+    return admitOnce(input,track,check,cache,usePortable);
   }
 }
-async function admitOnce(input: ServiceH14Input, account: (bytes: number) => void, check: () => void, portable?:PortableSliceCache): Promise<ServiceH14Admission> {
+async function admitOnce(input: ServiceH14Input, account: (bytes: number) => void, check: () => void, cache:ServiceH14SessionCache|undefined, usePortable:boolean): Promise<ServiceH14Admission> {
   let transferred = false;
   let bound=INPUT_SCAN_BYTES;
   const track=(bytes:number)=>{
@@ -201,11 +264,11 @@ async function admitOnce(input: ServiceH14Input, account: (bytes: number) => voi
     if (metadataBytes > bounds.baseBytes) throw new Error('service_h14_admission_metadata_workspace');
     let portableToll:PortableQuery|null=null;
     const asset=bounds.asset;
-    if(portable&&asset&&bounds.tollPeak>=bounds.baseBytes+planBytes+3*asset.bytes+131072){
+    if(cache&&usePortable&&asset&&bounds.tollPeak>=bounds.baseBytes+planBytes+3*asset.bytes+131072+(asset.sid===0?R0_SPARSE_WORKSPACE:0)){
       track(bounds.tollPeak);
-      if(await matchesPortableLaw(input,plan,priors)){
+      if(await cache.portableLaw(input,forecastIdentity,plan,priors,check)){
         check();
-        const cached=portable.entry;
+        const cached=cache.portable(forecastIdentity);
         if(cached?.digest===asset.sha256 && cached.stock.every((v,k)=>v===input.stock[k]))portableToll=cached.query;
         else{
           const url=(import.meta.env?.BASE_URL??'/')+portablePath(asset);
@@ -220,7 +283,7 @@ async function admitOnce(input: ServiceH14Input, account: (bytes: number) => voi
               return proof&&Object.freeze(proof);
             }));
             portableToll=scoreLookup(asset.sid,stock,scores);
-            portable.entry={digest:asset.sha256,stock,query:portableToll};
+            cache.rememberPortable(forecastIdentity,{digest:asset.sha256,stock,query:portableToll});
           }
         }
       }

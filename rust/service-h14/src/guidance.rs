@@ -23,6 +23,109 @@ impl Interval {
 }
 const ZERO: Interval = Interval { lo: 0.0, hi: 0.0 };
 const ONE: Interval = Interval { lo: 1.0, hi: 1.0 };
+const PROVED: u8 = 8;
+const NEEDED: u8 = 16;
+
+pub(super) struct Sweep {
+    sid: usize,
+    max: Units,
+    volume: usize,
+    masks: Vec<u8>,
+}
+impl Sweep {
+    fn index(&self,[b,p,y]:Units)->usize {
+        (b*(self.max[1]+1)+p)*(self.max[2]+1)+y
+    }
+    fn mask(&self,s:usize,u:Units)->Option<u8> {
+        if s<self.sid || s==TERMINAL || (0..3).any(|k|u[k]>self.max[k]) {return None;}
+        let mask=self.masks[(s-self.sid)*self.volume+self.index(u)];
+        (mask!=0).then_some(mask)
+    }
+    fn build(e:&Engine,sid:usize,max:Units)->Result<Option<Self>> {
+        if sid==TERMINAL || e.insufficient(sid,max) || e.certain(sid,max) ||
+            max.iter().filter(|&&n|n!=0).count()<2 {return Ok(None);}
+        let mut rows=[0;TERMINAL+1];
+        let mut slots=11;
+        for s in sid..TERMINAL {
+            for [p,g,n] in e.edges[s] {
+                for t in [g,if p==1000 {g} else {n}] {
+                    if t!=TERMINAL && t>s+10 && rows[t]==0 {rows[t]=slots;slots+=1;}
+                }
+            }
+        }
+        // Ordinary EXP moves at most ten slots. Keep only the distant gate
+        // rows and a rolling window for all other successors.
+        for s in sid..TERMINAL {if rows[s]==0 {rows[s]=s%11;}}
+        let volume=max.iter().try_fold(1usize,|n,&v|n.checked_mul(v.checked_add(1)?));
+        let Some(volume)=volume else {return Ok(None)};
+        let Some(bytes)=volume.checked_mul(TERMINAL-sid+8*slots) else {return Ok(None)};
+        if !failure_screen::Screen::fits(0,bytes) {return Ok(None);}
+        // Both exact tables can grow while the sweep's masks are retained.
+        #[cfg(target_arch="wasm32")]
+        if !allocation::can_admit(bytes.saturating_add(32<<20)) {return Ok(None);}
+        let count=(TERMINAL-sid)*volume;
+        let mut masks=Vec::new(); let mut values=Vec::new();
+        if !optional_reserve_exact(&mut masks,count) || !optional_reserve_exact(&mut values,slots*volume) {return Ok(None);}
+        masks.resize(count,0); values.resize(slots*volume,0f64);
+        let mut sweep=Self{sid,max,volume,masks};
+        sweep.masks[volume-1]=NEEDED;
+        let stock=|i:usize| [i/((max[1]+1)*(max[2]+1)),i/(max[2]+1)%(max[1]+1),i%(max[2]+1)];
+        for s in sid..TERMINAL {
+            let base=(s-sid)*volume;
+            for i in 0..volume {
+                if i%1024==0 && now()>=e.deadline {return Err("request_budget_exhausted");}
+                if sweep.masks[base+i]!=NEEDED {continue;}
+                let u=stock(i);
+                if e.insufficient(s,u) {sweep.masks[base+i]=PROVED;continue;}
+                if e.certain(s,u) {sweep.masks[base+i]=PROVED|e.certain_mask(s,u);continue;}
+                for k in 0..3 {
+                    if u[k]==0 {continue;}
+                    let mut rem=u; rem[k]-=1;
+                    let [p,g,n]=e.edges[s][k];
+                    let mut mark=|t| {if t!=TERMINAL {
+                        let index=(t-sid)*volume+sweep.index(e.canonical(t,rem));
+                        sweep.masks[index]=NEEDED;
+                    }};
+                    mark(g); if p!=1000 && n!=g {mark(n);}
+                }
+            }
+        }
+        for s in (sid..TERMINAL).rev() {
+            let base=(s-sid)*volume;
+            for i in 0..volume {
+                if i%1024==0 && now()>=e.deadline {return Err("request_budget_exhausted");}
+                let mask=sweep.masks[base+i];
+                if mask==0 {continue;}
+                let dest=rows[s]*volume+i;
+                if mask!=NEEDED {values[dest]=f64::from(mask==PROVED);continue;}
+                let u=stock(i);
+                let exponent=e.depth[s].min(u.iter().sum());
+                let radius=(exponent+1) as f64*(8.*f64::EPSILON);
+                let mut bounds=[None;3];
+                let mut best=1f64;
+                for k in 0..3 {
+                    if u[k]==0 {continue;}
+                    let mut rem=u; rem[k]-=1;
+                    let [p,g,n]=e.edges[s][k];
+                    let failure=|t| if t==TERMINAL {0.} else {values[rows[t]*volume+sweep.index(e.canonical(t,rem))]};
+                    let v=if p==1000 || g==n {failure(g)} else {(p as f64*failure(g)+(1000-p) as f64*failure(n))/1000.};
+                    // Positive recurrence: at most four roundings per edge;
+                    // the minimum is nonexpansive, including at a tie.
+                    let err=radius*(v+f64::MIN_POSITIVE);
+                    bounds[k]=Some(Interval{lo:down(v-err),hi:up(v+err)});
+                    best=best.min(v);
+                }
+                values[dest]=best;
+                let mask=possible(&bounds);
+                let mut lo=1f64; let mut hi=0f64;
+                for k in 0..3 {if mask&(1<<k)!=0 {let b=bounds[k].unwrap();lo=lo.min(b.lo);hi=hi.max(b.hi);}}
+                let proved=mask.count_ones()==1 || up(hi-lo)<e.quantum[exponent];
+                sweep.masks[base+i]=mask|if proved {PROVED} else {0};
+            }
+        }
+        Ok(Some(sweep))
+    }
+}
 fn up(x: f64) -> f64 {
     if !x.is_finite() {
         f64::INFINITY
@@ -231,6 +334,14 @@ pub struct Primary {
     mask: u8,
 }
 impl Engine {
+    pub(super) fn start_sweep(&mut self,s:usize,u:Units)->Result<()> {
+        self.sweep=Sweep::build(self,s,self.canonical(s,u))?;
+        Ok(())
+    }
+    pub(super) fn swept_mask(&mut self,s:usize,u:Units)->Result<Option<u8>> {
+        let Some(mask)=self.sweep.as_ref().and_then(|a|a.mask(s,u)) else {return Ok(None)};
+        if mask&PROVED!=0 {Ok(Some(mask&7))} else {Ok(Some(self.primary_get(s,u)?.mask))}
+    }
     /// Exact primary objective only; never populates the P/B/C value memo.
     pub(super) fn primary_probability(&mut self, s: usize, raw: Units) -> Result<Q> {
         self.kernel_calls += 1;
@@ -257,9 +368,28 @@ impl Engine {
         }
         let u = self.canonical(s, raw);
         self.start_screen(s,u);
+        self.ensure_arena(s,u);
+    }
+    fn ensure_arena(&mut self,s:usize,u:Units) {
         if self.arena.as_ref().is_none_or(|a| !a.supports(s, u)) {
             self.arena = Some(Arena::new(s, u, &self.caps));
         }
+    }
+    pub(super) fn primary_enclosure(&mut self,s:usize,u:Units)->Result<[f64;2]> {
+        let u = self.canonical(s, u);
+        let swapped = if self.arena.as_ref().is_none_or(|a| !a.supports(s, u)) {
+            Some(self.arena.replace(Arena::new(s, u, &self.caps)))
+        } else {
+            None
+        };
+        self.kernel_calls+=1;
+        let res = self.primary_components(s,u);
+        if let Some(saved) = swapped {
+            self.arena = saved;
+        }
+        let (p,exp)=res?;
+        let v=ratio(&p,&self.powers[exp]);
+        Ok([v.lo,v.hi])
     }
     fn canonical(&self, s: usize, u: Units) -> Units {
         std::array::from_fn(|k| u[k].min(self.caps[s][k]))
@@ -357,7 +487,12 @@ impl Engine {
         if let Some(v) = self.primary.get(&(s, u)) {
             return Ok(v.clone());
         }
-        let candidates = possible(&self.failure_actions(s, u)?);
+        let swept=self.sweep.as_ref().and_then(|a|a.mask(s,u));
+        let candidates=match swept {
+            Some(m) if m&PROVED!=0 => (m&7)&(m&7).wrapping_neg(),
+            Some(m)=>m,
+            None=>possible(&self.failure_actions(s,u)?),
+        };
         let exponent = u.iter().sum::<usize>().min(self.depth[s]);
         let mut best = BigUint::zero();
         let mut mask = 0;
@@ -382,15 +517,24 @@ impl Engine {
                 mask |= 1 << k;
             }
         }
+        if !best.is_zero() {if let Some(m)=swept.filter(|m|m&PROVED!=0) {mask=m&7;}}
         let result = Primary {
             p: best,
             exponent,
             mask,
         };
-        if self.memo.len() + self.primary.len() >= self.max_memo {
-            return Err("exact_memo_limit");
+        // Primary is only a cache. Leave at least half the entry budget for
+        // exact P/B/C proofs, including a slot for Current when max_memo=1.
+        if self.primary.len()<self.max_memo/2 && self.memo.len()+self.primary.len()<self.max_memo {
+            if self.primary.len()==self.primary.capacity() {
+                self.primary.try_reserve(1).map_err(|_|"managed_payload_ceiling")?;
+            }
+            #[cfg(target_arch="wasm32")]
+            if !allocation::can_admit((result.p.bits() as usize).div_ceil(8)+(2<<20)) {
+                return Err("managed_payload_ceiling");
+            }
+            self.primary.insert((s, u), result.clone());
         }
-        self.primary.insert((s, u), result.clone());
         Ok(result)
     }
     fn primary_mask(&mut self, s: usize, u: Units) -> Result<u8> {

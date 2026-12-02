@@ -23,6 +23,10 @@ mod failure_screen;
 mod joint_source;
 mod guidance;
 mod minimum_wait;
+mod policy_batch;
+mod policy_game;
+mod policy_recourse;
+mod policy_v4;
 mod reachability;
 mod risk_summary;
 mod spectral;
@@ -153,6 +157,7 @@ struct Engine {
     caps: Vec<Units>,
     depth: Vec<usize>,
     powers: Vec<BigUint>,
+    quantum: Vec<f64>,
     prices: [BigUint; 3],
     scale: BigUint,
     relaxed: Vec<Option<Relaxed>>,
@@ -172,8 +177,9 @@ struct Engine {
     #[cfg(test)]
     waiting_endpoint_solves: usize,
     completion: Vec<u16>,
-    completion_p: usize,
-    completion_y: usize,
+    completion_rows: Vec<[usize; 3]>,
+    sweep: Option<guidance::Sweep>,
+    suffix: Option<fused::sr14::Suffix>,
     arena: Option<guidance::Arena>,
     screen: Option<failure_screen::Screen>,
     screen_retired: bool,
@@ -225,14 +231,16 @@ impl Engine {
         }
         let powers = (0..=depth.iter().copied().max().unwrap())
             .map(|n| BigUint::from(1000u32).pow(n as u32))
-            .collect();
+            .collect::<Vec<_>>();
+        let mut quantum=vec![1.;powers.len()];
+        for i in 1..quantum.len() {quantum[i]=fused::down(quantum[i-1]/1000.).max(0.);}
         // Exact P=1 feasibility: on the ordered game domains a fixed sequence
         // completing the all-worst branch completes every positive branch.
         // This is the current TS CertainCompletion recurrence, not a heuristic.
         let completion_p = input.caps.iter().map(|u| u[1]).max().unwrap() + 1;
         let completion_y = input.caps.iter().map(|u| u[2]).max().unwrap() + 1;
-        let stride = completion_p * completion_y;
-        let mut completion = vec![0u16; 601 * stride];
+        let mut completion_rows = vec![[0,1,1]; TERMINAL+1];
+        let mut completion = vec![0u16];
         for s in (0..TERMINAL).rev() {
             if now() >= input.deadline_at {
                 return Err("request_budget_exhausted");
@@ -245,25 +253,35 @@ impl Engine {
                     n
                 }
             });
-            for p in 0..completion_p {
-                for y in 0..completion_y {
-                    let offset = p * completion_y + y;
-                    let mut need = 1 + completion[worst[0] * stride + offset];
+            // Beyond the single-color all-worst path length the threshold is already zero.
+            let np = (1+completion_rows[worst[1]][1]).min(completion_p);
+            let ny = (1+completion_rows[worst[2]][2]).min(completion_y);
+            let base = completion.len();
+            completion_rows[s] = [base,np,ny];
+            completion.resize(base+np*ny,0);
+            let child = worst.map(|t| completion_rows[t]);
+            for p in 0..np {
+                for y in 0..ny {
+                    let index = |[base,np,ny]: [usize;3], p:usize,y:usize| base+p.min(np-1)*ny+y.min(ny-1);
+                    let mut need = 1 + completion[index(child[0],p,y)];
                     if p > 0 {
-                        need = need.min(completion[worst[1] * stride + offset - completion_y]);
+                        need = need.min(completion[index(child[1],p-1,y)]);
                     }
                     if y > 0 {
-                        need = need.min(completion[worst[2] * stride + offset - 1]);
+                        need = need.min(completion[index(child[2],p,y-1)]);
                     }
-                    completion[s * stride + offset] = need;
+                    if need==0 {break;}
+                    completion[base+p*ny+y] = need;
                 }
             }
         }
+        let suffix=fused::sr14::Suffix::new(&input.edges,&prices);
         Ok(Self {
             edges: input.edges,
             caps: input.caps,
             depth,
             powers,
+            quantum,
             prices,
             scale: common.to_biguint().unwrap(),
             relaxed: (0..601).map(|_| None).collect(),
@@ -285,8 +303,9 @@ impl Engine {
             #[cfg(test)]
             waiting_endpoint_solves: 0,
             completion,
-            completion_p,
-            completion_y,
+            completion_rows,
+            sweep: None,
+            suffix,
             arena: None,
             primary: HashMap::new(),
             guidance_scale,
@@ -460,16 +479,19 @@ impl Engine {
     fn reserve_exact_memo_slot(&mut self) -> Result<()> {
         self.memo.try_reserve(1).map_err(|_| "managed_payload_ceiling")
     }
+    fn suffix_value(&mut self,s:usize,u:Units)->Result<Option<Value>> {
+        if !(570..TERMINAL).contains(&s) {return Ok(None);}
+        let exponent=self.depth[s].min(u.iter().sum());
+        self.suffix.as_mut().map(|suffix|suffix.solve(&self.prices,s,u,exponent)).transpose()
+    }
     fn get(&mut self, s: usize, raw: Units, root: bool) -> Result<Value> {
         self.check()?;
         if s == TERMINAL {
             return Ok(Value::complete());
         }
         let u: Units = std::array::from_fn(|k| raw[k].min(self.caps[s][k]));
-        let level = if s < 150 { s / 10 } else { (s - 150) / 30 };
-        let min_uses = (15 - level + 4) / 5 + if s < 150 { 2 } else { 0 };
         let total = u.iter().sum::<usize>();
-        if total < min_uses {
+        if self.insufficient(s,u) {
             return Ok(Value::zero());
         }
         if let Some(v) = self.memo.get(&(s, u)) {
@@ -482,10 +504,13 @@ impl Engine {
             return Ok(self.lift(&relaxed.value, exponent));
         }
         let order=relaxed.cost_order;
+        if let Some(v)=self.suffix_value(s,u)? {return self.cache_value(s,u,v);}
         let mut best = Value::zero();
         let mut chosen = 3;
         let certain = self.certain(s, u);
-        let candidates = if self.arena.is_some() {
+        let candidates = if let Some(mask) = self.swept_mask(s,u)? {
+            mask
+        } else if self.arena.as_ref().is_some_and(|a| a.supports(s, u)) {
             self.guided_candidates(s, u)?
         } else {
             7
@@ -541,9 +566,13 @@ impl Engine {
                 _ => {}
             }
         }
-        if self.memo.len() + self.primary.len() >= self.max_memo {
+        self.cache_value(s,u,best)
+    }
+    fn cache_value(&mut self,s:usize,u:Units,best:Value)->Result<Value> {
+        if self.memo.len() >= self.max_memo {
             return Err("exact_memo_limit");
         }
+        if self.memo.len()+self.primary.len()>=self.max_memo {self.primary=HashMap::new();}
         if self.memo.len() == self.memo.capacity() {
             self.reserve_exact_memo_slot()?;
         }
@@ -555,11 +584,8 @@ impl Engine {
         Ok(best)
     }
     fn certain(&self, s: usize, u: Units) -> bool {
-        let p = u[1].min(self.completion_p - 1);
-        let y = u[2].min(self.completion_y - 1);
-        u[0] >= self.completion
-            [s * self.completion_p * self.completion_y + p * self.completion_y + y]
-            as usize
+        let [base,np,ny]=self.completion_rows[s];
+        u[0] >= self.completion[base+u[1].min(np-1)*ny+u[2].min(ny-1)] as usize
     }
     fn view(&self, v: &Value) -> PublicValue {
         let d = &self.powers[v.exponent];
@@ -620,12 +646,41 @@ enum Command {
     Unlimited {
         sid: usize,
     },
+    ResearchBatch {
+        request: policy_batch::BatchCommandRequest,
+    },
+    ResearchRecourse {
+        request: policy_recourse::RecourseCommandRequest,
+    },
+    ResearchRecourseConfigure {
+        request: policy_recourse::RecourseCacheRequest,
+    },
+    ResearchRecourseClear,
+    ResearchV4 {
+        request: policy_v4::V4CommandRequest,
+    },
 }
 fn execute(
     engine: &mut Option<Engine>,
     supply: &mut Option<supply::Supply>,
     command: Command,
 ) -> Result<Json> {
+    if let Command::ResearchBatch { request } = command {
+        return policy_batch::handle_batch_command(request);
+    }
+    if let Command::ResearchRecourse { request } = command {
+        return policy_recourse::handle_recourse_command(request);
+    }
+    if let Command::ResearchRecourseConfigure { request } = command {
+        return policy_recourse::configure_recourse_cache(request);
+    }
+    if let Command::ResearchRecourseClear = command {
+        policy_recourse::clear_recourse_cache();
+        return Ok(Json::Null);
+    }
+    if let Command::ResearchV4 { request } = command {
+        return policy_v4::handle_v4_command(request);
+    }
     if let Command::ConfigureSupply {
         model,
         basis,
@@ -836,6 +891,8 @@ pub unsafe extern "C" fn certified_output_len() -> usize {
 pub unsafe extern "C" fn certified_release() {
     fused::clear();
     joint_source::clear();
+    policy_recourse::clear_recourse_cache();
+    policy_v4::clear_v4_cache();
     ENGINE = None;
     SUPPLY = None;
     INPUT = Vec::new();
@@ -852,7 +909,11 @@ pub unsafe extern "C" fn certified_call() {
                 fused::clear();
                 joint_source::clear();
                 ENGINE = None;
-                if matches!(&command, Command::ConfigureSupply { .. }) { SUPPLY = None; }
+                if matches!(&command, Command::ConfigureSupply { .. }) {
+                    policy_recourse::clear_recourse_cache();
+                    policy_v4::clear_v4_cache();
+                    SUPPLY = None;
+                }
             }
             include_optional_summaries = matches!(
                 &command,
@@ -1081,5 +1142,66 @@ mod tests {
         assert_eq!(engine.view(&value).p.numerator, "1");
         assert_eq!(engine.view(&value).c.numerator, "10");
         assert_eq!(engine.view(&value).consumed[0].numerator, "10");
+    }
+
+    #[test]
+    fn research_cache_commands_and_release_clear_both_caches() {
+        let mut engine = None;
+        let mut supply = None;
+        let one = wire(&Q::one());
+        let zero = wire(&Q::zero());
+        let recourse_cfg = json!({
+            "prior": [one],
+            "epochs": [{"elapsed": one, "byCohort": [[{"pieces": [10, 0, 0], "mass": one}]]}]
+        });
+        let recourse_query = || -> Command {
+            serde_json::from_value(json!({
+                "op": "researchRecourse",
+                "request": {
+                    "sid": policy_game::encode(true, 14, 2900),
+                    "stock": [0, 0, 10],
+                    "useCachedEpochs": true,
+                    "prices": [wire(&Q::new(1.into(), 100.into())), wire(&Q::new(1.into(), 50.into())), wire(&Q::new(1.into(), 10.into()))],
+                    "controls": {"lambda": zero, "epsilon": zero},
+                    "maxStates": 1000
+                }
+            })).unwrap()
+        };
+        let v4_cfg: Command = serde_json::from_value(json!({
+            "op": "researchV4",
+            "request": {
+                "op": "configureSupply",
+                "prior": [one],
+                "epochs": [{"at": 1, "byCohort": [[{"pieces": [10, 0, 0], "mass": one}]]}]
+            }
+        })).unwrap();
+        let v4_query = || -> Command {
+            serde_json::from_value(json!({
+                "op": "researchV4",
+                "request": {
+                    "op": "cemAct",
+                    "problem": {
+                        "sid": policy_game::encode(true, 14, 2900),
+                        "stock": [0, 0, 10],
+                        "asOf": 0,
+                        "deadline": 1,
+                        "useCachedSupply": true
+                    },
+                    "parameters": [0, 2, 0.1, 0, 0, 0, 0.01, 0, 0]
+                }
+            })).unwrap()
+        };
+
+        execute(&mut engine, &mut supply, Command::ResearchRecourseConfigure { request: recourse_cfg.clone() }).unwrap();
+        assert_eq!(execute(&mut engine, &mut supply, recourse_query()).unwrap()["mathematical"], "wait");
+        execute(&mut engine, &mut supply, Command::ResearchRecourseClear).unwrap();
+        assert_eq!(execute(&mut engine, &mut supply, recourse_query()).unwrap_err(), "recourse_cache_not_configured");
+
+        execute(&mut engine, &mut supply, Command::ResearchRecourseConfigure { request: recourse_cfg }).unwrap();
+        execute(&mut engine, &mut supply, v4_cfg).unwrap();
+        assert!(execute(&mut engine, &mut supply, v4_query()).is_ok());
+        unsafe { certified_release(); }
+        assert_eq!(execute(&mut engine, &mut supply, recourse_query()).unwrap_err(), "recourse_cache_not_configured");
+        assert_eq!(execute(&mut engine, &mut supply, v4_query()).unwrap_err(), "v4_supply_not_configured");
     }
 }

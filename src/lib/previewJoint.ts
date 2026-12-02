@@ -10,6 +10,7 @@ import { B_CONDITIONAL_PROJECTION_POLICY, type BConditionalSupplyReference } fro
 const trust = rootCandidate ? {environment:'production',keyId:'production-conditional-v1',publicKeyBase64:import.meta.env.VITE_ROOT_CONDITIONAL_PUBLIC_KEY} : runtimeForecastConfig.trust;
 import { previewLegacyD0Enabled } from './runtimeForecastConfig.ts';
 import { PreviewSourceError } from './previewSourceError';
+import { feedFailureReason } from './forecastRead';
 
 const iso=(ms:number)=>new Date(ms).toISOString();
 const demand=(ok:unknown)=>{if(!ok)throw Error('preview_joint_invalid');};
@@ -37,8 +38,10 @@ async function verifyJoint(base:CertifiedSupplySnapshot,publication:PublicationB
   const start=performance.now(), wallStart=Date.now();
   const response=await fetch(rootCandidate ? '/api/joint-supply/v2' : '/preview/api/joint-supply/v2',{credentials:'omit',cache:'no-store',redirect:'error',signal})
     .catch(() => { throw new PreviewSourceError('joint','network'); });
-  if(response.status!==200){await response.body?.cancel();if(response.status===503||response.status===404)return null;
-    throw new PreviewSourceError('joint',[502,504].includes(response.status)?'network':'missing');}
+  // Only 404 says no joint model is published. A 503 is a transient read
+  // failure; it must not silently downgrade a conditional solve to D0 only.
+  if(response.status!==200){await response.body?.cancel();if(response.status===404)return null;
+    throw new PreviewSourceError('joint',feedFailureReason(response.status));}
   demand(response.headers.get('content-type')?.split(';')[0]==='application/json');
   const wire=await readBoundedJson(response,65536,'preview_joint_size') as {statement:string;signature:string;remainingMs:number};
   demand(fields(wire,'remainingMs,signature,statement')&&Number.isSafeInteger(wire.remainingMs)&&wire.remainingMs>=0&&wire.remainingMs<=60000);

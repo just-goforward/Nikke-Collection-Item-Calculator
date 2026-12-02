@@ -1,3 +1,4 @@
+import type { PreviewComparisonContext } from "../serviceH14/previewComparisonTypes";
 import type { ServiceH14Output } from "../serviceH14/types";
 import type { Kit, SolverInput } from "../types";
 import type { PreviewTimedSupply } from "../ui-types";
@@ -13,6 +14,7 @@ export type ServiceCertifiedResult = {
   previewConditional?: true;
   previewLegacyD0?: true;
   previewTimedSupply?: PreviewTimedSupply | null;
+  previewComparisonContext?: PreviewComparisonContext;
   previewSourceStatus?: "healthy" | "uncertain";
   interruption?: string;
   interruptionReason?: string;

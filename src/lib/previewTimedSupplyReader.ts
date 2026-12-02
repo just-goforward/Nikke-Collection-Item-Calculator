@@ -5,12 +5,26 @@ import { samePointer } from './forecastRead';
 import type { PreviewInvalidation, PreviewReader } from './previewCalendar';
 import { readPreviewJoint } from './previewJoint';
 import { PreviewSourceError } from './previewSourceError';
-import { previewLegacyForecast, runtimeForecast } from './runtimeForecast';
+import { peekPreviewLegacyD0, previewLegacyForecast, runtimeForecast } from './runtimeForecast';
+import { rootCandidate } from './rootCandidate';
+
+type PreparedForecast = Awaited<ReturnType<typeof prepareServiceForecast>>;
+
+/** Lease-checked entries only. While observed, each client renews its own
+ * lease, so a poll must not repeat the version reads of every stage. */
+export function leasedServiceForecast(asOf: string): PreparedForecast | null {
+  if (rootCandidate) {
+    const basis = previewLegacyForecast.peek(asOf, false);
+    return basis && { ...basis, rootConditional: true };
+  }
+  if (import.meta.env.BASE_URL !== '/preview/') return null;
+  return runtimeForecast.peek(asOf, false) ?? peekPreviewLegacyD0(asOf);
+}
 
 /** Live browsing is a fresh projection, not new authority for a retained result. */
 export const readPreviewTimedSupply: PreviewReader<PreviewTimedSupply> = async signal => {
   const asOf = new Date().toISOString();
-  const { snapshot, publication, legacyD0 } = await prepareServiceForecast(asOf, signal).catch((error: unknown) => {
+  const { snapshot, publication, legacyD0 } = leasedServiceForecast(asOf) ?? await prepareServiceForecast(asOf, signal).catch((error: unknown) => {
     if (error instanceof PreviewSourceError && error.reason === 'changed') throw new Error('preview_source_advanced', { cause: error });
     throw error;
   });

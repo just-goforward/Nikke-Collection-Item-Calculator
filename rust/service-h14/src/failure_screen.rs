@@ -35,7 +35,7 @@ impl Screen {
         directory.resize_with(count, || None);
         Some(Self {layout,directory,bytes,visits:0})
     }
-    fn fits(bytes:usize, extra:usize) -> bool {
+    pub(super) fn fits(bytes:usize, extra:usize) -> bool {
         if bytes+extra > MAX_BYTES {return false;}
         #[cfg(target_arch="wasm32")]
         if !allocation::can_admit(extra+(16<<20)) {return false;}

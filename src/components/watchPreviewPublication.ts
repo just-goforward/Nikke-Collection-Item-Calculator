@@ -4,9 +4,14 @@ export type PublicationView<T> =
   | { status: 'checking' | 'unavailable'; value: null }
   | { status: 'current' | 'updating'; value: T };
 
-/** Browsing only. Keep one complete projection, never input to a calculation. */
-export function watchPreviewPublication<T>(load: () => Promise<PreviewReader<T>>, show: (view: PublicationView<T>) => void) {
+export type PublicationWatch = (() => void) & { setOpen(open: boolean): void };
+
+/** Browsing only. Keep one complete projection, never input to a calculation.
+ * A collapsed panel is read once and then only expires; it re-polls when opened. */
+export function watchPreviewPublication<T>(load: () => Promise<PreviewReader<T>>, show: (view: PublicationView<T>) => void,
+  initiallyOpen = true): PublicationWatch {
   let disposed = false, poll = 0, active: AbortController | null = null;
+  let open = initiallyOpen, due = 0;
   let read: PreviewReader<T> | undefined, release: (() => void) | undefined;
   let view: PublicationView<T> = { status: 'checking', value: null };
   let retriedAdvance = false;
@@ -21,7 +26,8 @@ export function watchPreviewPublication<T>(load: () => Promise<PreviewReader<T>>
   const visible = () => document.visibilityState === 'visible';
   const schedule = (delay: number) => {
     window.clearTimeout(poll);
-    if (!disposed && visible()) poll = window.setTimeout(refresh, delay);
+    due = performance.now() + delay;
+    if (!disposed && open && visible()) poll = window.setTimeout(refresh, delay);
   };
   const refresh = async () => {
     if (disposed || active || !visible()) return;
@@ -101,9 +107,16 @@ export function watchPreviewPublication<T>(load: () => Promise<PreviewReader<T>>
   const visibility = () => {
     stopRead();
     publish({ status: visible() ? 'checking' : 'unavailable', value: null });
-    void refresh();
+    due = 0;
+    if (open) void refresh();
+  };
+  const setOpen = (next: boolean) => {
+    if (disposed || next === open) return;
+    open = next;
+    if (!open) { window.clearTimeout(poll); return; }
+    if (!active) schedule(Math.max(0, due - performance.now()));
   };
   document.addEventListener('visibilitychange', visibility);
   void refresh();
-  return () => { disposed = true; stopRead(); document.removeEventListener('visibilitychange', visibility); };
+  return Object.assign(() => { disposed = true; stopRead(); document.removeEventListener('visibilitychange', visibility); }, { setOpen });
 }

@@ -212,9 +212,16 @@ export function createServiceCertifiedAdapter(
           if (run.receipt.interruptionReason) final.result.certified.interruptionReason = run.receipt.interruptionReason;
         }
         if (adaptiveShell) final.result.certified.previewSourceStatus = joint?.snapshot.sourceStatus ?? snapshot.sourceStatus;
+        // The table adopted by this request, never a re-read of the live feed.
         if ((!legacyD0 || joint) && !rootCandidate && adaptiveShell && final.result.certified.final &&
-            run.output.status === "complete")
+            (run.output.status === "complete" || prefix))
           final.result.certified.previewTimedSupply = previewTimedSupply(requestInput);
+        if (adaptiveShell && !rootCandidate && final.result.certified.final)
+          final.result.certified.previewComparisonContext = {
+            start: input.start, stock: input.stock, asOf, baseSnapshot: snapshot,
+            ...(joint ? { jointSnapshot: joint.snapshot } : {}),
+            mode: joint ? "conditional-joint" : legacyD0 ? "legacy-d0" : "timed",
+          };
         if (productionBStats && rootConditional && joint)
           observeDecision(() => retainVerifiedConditionalAcquisition(final.result, source, joint));
         if (!legacyD0 && !rootCandidate) retainVerifiedAcquisition(final.result, snapshot, publication, asOf, source, acquisitionProjection);

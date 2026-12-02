@@ -12,6 +12,7 @@ const SAFE: f64 = 9007199254740991.0;
 const PAGE_SHIFT: usize = 6;
 const PAGE_SLOTS: usize = 1 << PAGE_SHIFT;
 const CELL_GROWTH: usize = 4;
+const PAGE_BUDGET:usize=36<<20; // Below the 40 decimal MB endpoint payload target.
 #[derive(Clone, Copy, Default)]
 struct Cell { v: [f64; 4], tag: u8, mask: u8 }
 /// Padding-free backing only. Read packed fields by value into an aligned Cell;
@@ -50,7 +51,7 @@ fn up(v: f64) -> f64 {
     else if v == 0. { f64::from_bits(1) }
     else { f64::from_bits(if v > 0. { v.to_bits()+1 } else { v.to_bits()-1 }) }
 }
-fn down(v: f64) -> f64 { -up(-v) }
+pub(super) fn down(v: f64) -> f64 { -up(-v) }
 /// Integer quotient/remainder rounding, not separately rounded numerator/denominator.
 /// Returns the rounded value and its ordering relative to the exact positive ratio.
 fn ratio(n: &BigUint, d: &BigUint) -> Result<(f64, Ordering)> {
@@ -116,9 +117,12 @@ impl std::hash::Hasher for PageHash {
 }
 pub(super) struct Solver {
     sid:usize, max:Units, offsets:Vec<usize>, strides:Vec<[usize;2]>, pages:HashMap<usize,Page,std::hash::BuildHasherDefault<PageHash>>, cell_bytes:usize,
+    retained:Vec<std::ops::Range<usize>>, ordinary:std::collections::VecDeque<usize>,
+    guide:Option<gate_sweep::Guide>, guide_attempted:bool,
     errors:Errors, price_bounds:[[f64;2];3], number_prices:Option<[f64;3]>, relaxed_cells:Vec<Cell>,
     relaxed_actions:Vec<[Cell;3]>,
     exact_clock_step:u8,
+    zero_regret:Option<(usize,usize,Units,bool)>,
     visits:usize, states:usize, hits:usize, transitions:usize, refinements:usize, thresholds:usize, batches:usize,
 }
 impl Solver {
@@ -128,10 +132,16 @@ impl Solver {
         if e.configured_source_root.is_some_and(|(actual,_)|actual!=sid) {return Err("fused_invalid_init");}
         let max=std::array::from_fn(|k|max[k].min(e.caps[sid][k]));
         let mut offsets=vec![0;601]; let mut strides=vec![[0;2];601]; let mut offset=0usize;
+        let mut gate=[false;601];gate[sid]=true;
+        for s in sid..TERMINAL {for [m,g,n] in e.edges[s] {
+            if g>s+10 {gate[g]=true;} if m<1000 && n>s+10 {gate[n]=true;}
+        }}
+        let mut retained=Vec::new();
         for s in 0..TERMINAL {
             let p=max[1].min(e.caps[s][1])+1; let y=max[2].min(e.caps[s][2])+1;
             offsets[s]=offset; strides[s]=[p.checked_mul(y).ok_or("fused_key_overflow")?,y];
             offset=offset.checked_add((max[0].min(e.caps[s][0])+1).checked_mul(strides[s][0]).ok_or("fused_key_overflow")?).ok_or("fused_key_overflow")?;
+            if gate[s] {retained.push((offsets[s]>>PAGE_SHIFT)..offset.div_ceil(PAGE_SLOTS));}
         }
         let mut price_bounds=[[0.;2];3];
         for k in 0..3 {price_bounds[k]=ratio_bounds(&e.prices[k],&e.scale)?;}
@@ -139,7 +149,7 @@ impl Solver {
         let safe=BigUint::from(9007199254740991u64);
         let number_prices=if dot<=safe && e.prices.iter().all(|p|p<=&safe) {Some(std::array::from_fn(|k|e.prices[k].to_f64().unwrap()))} else {None};
         Ok(Self {sid,max,offsets,strides,pages:HashMap::default(),cell_bytes:0,errors:Errors::new(e.depth[sid]),price_bounds,number_prices,relaxed_cells:Vec::new(),
-            relaxed_actions:Vec::new(),exact_clock_step:0,
+            relaxed_actions:Vec::new(),exact_clock_step:0,zero_regret:None,retained,ordinary:Default::default(),guide:None,guide_attempted:false,
             visits:0,states:0,hits:0,transitions:0,refinements:0,thresholds:0,batches:0})
     }
     fn key(&self,s:usize,u:Units)->usize {self.offsets[s]+u[0]*self.strides[s][0]+u[1]*self.strides[s][1]+u[2]}
@@ -193,8 +203,17 @@ impl Solver {
                 }
             }
             let mut p=Page::new();p.store(e,slot,c,Self::admit)?;
+            if !self.retained.iter().any(|r|r.contains(&page)) {
+                self.ordinary.try_reserve(1).map_err(|_|"managed_payload_ceiling")?;
+                self.ordinary.push_back(page);
+            }
             self.cell_bytes+=p.cells.capacity()*std::mem::size_of::<StoredCell>();
             self.pages.insert(page,p);self.states+=1;
+        }
+        while self.page_bytes()>PAGE_BUDGET {
+            let Some(old)=self.ordinary.pop_front() else {break};
+            let p=self.pages.remove(&old).unwrap();
+            self.cell_bytes-=p.cells.capacity()*std::mem::size_of::<StoredCell>();
         }
         Ok(c)
     }
@@ -290,6 +309,12 @@ impl Solver {
             return Ok(v);
         }
         if let Some(v)=e.memo.get(&(s,u)){return Ok(v.clone());}
+        if self.sid<570 {
+            if let Some(v)=e.suffix_value(s,u)? {
+                Self::remember_exact(e,s,u,&v)?;
+                return Ok(v);
+            }
+        }
         let c=self.visit(e,s,u)?;
         if c.mask==0{return Ok(Value::zero());}
         if c.tag&INTS==INTS&&c.tag&(ZERO|ONE)!=0 {
@@ -303,15 +328,19 @@ impl Solver {
         Self::remember_exact(e,s,u,&v)?;
         Ok(v)
     }
+    #[cfg(test)]
     fn refined(&mut self,e:&mut Engine,s:usize,u:Units)->Result<Cell> {
+        self.refined_among(e,s,u,7)
+    }
+    fn refined_among(&mut self,e:&mut Engine,s:usize,u:Units,mask:u8)->Result<Cell> {
         Self::admit(e,2*1024*1024)?;
-        self.refinements+=1;
         if let Some(v)=e.memo.get(&(s,u)){return Self::exact_cell(e,v);}
+        self.refinements+=1;
         let v={
             let mut best=Value::zero();
             let certain=e.certain(s,u);
             for k in 0..3 {
-                if u[k]==0{continue;}
+                if u[k]==0 || mask&(1<<k)==0 {continue;}
                 let [p,g,n]=e.edges[s][k];let mut remaining=u;remaining[k]-=1;
                 if certain&&!e.certain(if p==1000 {g} else {n},remaining) {continue;}
                 // Exact version of the interval guard below. Strict dominance
@@ -381,20 +410,71 @@ impl Solver {
         if self.burden(a,true)<self.burden(b,false){Some(Ordering::Greater)}
         else if self.burden(a,false)>self.burden(b,true){Some(Ordering::Less)} else {None}
     }
+    fn seed_residue(&self,e:&Engine,s:usize,u:Units,exponent:usize)->Option<u64> {
+        let scale=|n:usize|1000u64.wrapping_pow(n as u32);
+        if s==TERMINAL {return Some(scale(exponent));}
+        if e.insufficient(s,u) {return Some(0);}
+        if self.relaxed_feasible(e,s,u) {return Some(scale(exponent));}
+        if let Some(v)=e.memo.get(&(s,u)).filter(|v|v.exponent<=exponent) {
+            return Some(v.p.iter_u64_digits().next().unwrap_or(0).wrapping_mul(scale(exponent-v.exponent)));
+        }
+        let key=self.key(s,u);
+        let c=self.pages.get(&(key>>PAGE_SHIFT))?.get(key&(PAGE_SLOTS-1))?;
+        if c.tag&ZERO!=0 {Some(0)} else if c.tag&ONE!=0 {Some(scale(exponent))} else {None}
+    }
+    fn action_residue(&self,e:&mut Engine,s:usize,mut u:Units,k:usize,exponent:usize)->Result<Option<u64>> {
+        e.check()?;
+        let [p,g,n]=e.edges[s][k];
+        u[k]-=1;
+        let rem=exponent-1;
+        let gu=std::array::from_fn(|j|u[j].min(e.caps[g][j]));
+        let nu=std::array::from_fn(|j|u[j].min(e.caps[n][j]));
+        let gv=self.seed_residue(e,g,gu,rem);
+        let selected=|e:&mut Engine,t,units,seed:Option<u64>|->Result<Option<u64>> {
+            if seed.is_some() {return Ok(seed);}
+            let key=self.key(t,units);
+            let Some(c)=self.pages.get(&(key>>PAGE_SHIFT)).and_then(|p|p.get(key&(PAGE_SLOTS-1))) else {return Ok(None)};
+            self.action_residue(e,t,units,c.mask.trailing_zeros() as usize,rem)
+        };
+        if p==1000 || g==n {return Ok(selected(e,g,gu,gv)?.map(|v|v.wrapping_mul(1000)));}
+        let nv=self.seed_residue(e,n,nu,rem);
+        // Follow at most one uncached arm per edge, never a second search tree.
+        if gv.is_none() && nv.is_none() {return Ok(None);}
+        let Some(gv)=selected(e,g,gu,gv)? else {return Ok(None)};
+        Ok(selected(e,n,nu,nv)?.map(|nv|gv.wrapping_mul(p as u64).wrapping_add(nv.wrapping_mul(1000-p as u64))))
+    }
     fn visit(&mut self,e:&mut Engine,s:usize,raw:Units)->Result<Cell> {
         self.visits+=1;
         if self.visits%128==0 && now()>=e.deadline{return Err("request_budget_exhausted");}
         if s==TERMINAL{return Ok(Cell{v:[1.,0.,0.,0.],tag:READY|ONE|INTS,mask:0});}
         let u:Units=std::array::from_fn(|k|raw[k].min(e.caps[s][k]));
-        let level=if s<150{s/10}else{(s-150)/30};
-        if u.iter().sum::<usize>()<(15-level+4)/5+if s<150{2}else{0}{return Ok(Cell{v:[0.;4],tag:READY|ZERO|INTS,mask:0});}
+        if e.insufficient(s,u){return Ok(Cell{v:[0.;4],tag:READY|ZERO|INTS,mask:0});}
         if self.relaxed_feasible(e,s,u) {return self.relaxed_cell(e,s,Self::admit);}
         let key=self.key(s,u);
         if let Some(c)=self.pages.get(&(key>>PAGE_SHIFT)).and_then(|p|p.get(key&(PAGE_SLOTS-1))) {self.hits+=1;return Ok(c);}
+        // Only Current is a published exact seed. Other memo entries may have
+        // been reconstructed speculatively in a different visit order; using
+        // those as interval seeds changes ordinary endpoint bytes.
+        if s==self.sid && e.current_request.is_some_and(|(sid,stock,_)|
+            sid==s && (0..3).all(|k|(stock[k]/10).min(e.caps[s][k])==u[k])) && e.memo.contains_key(&(s,u)) {
+            Self::admit(e,2*1024*1024)?;
+            if let Some(v)=e.memo.get(&(s,u)) {
+                let c=Self::exact_cell(e,v)?;
+                return self.store(e,key,c);
+            }
+        }
+        if self.sid<570 && s>=570 {
+            if let Some(suffix)=e.suffix.as_mut() {
+                let c=suffix.cell(&e.prices,s,u)?;
+                return self.store(e,key,c);
+            }
+        }
         let mut actions=[Cell::default();3];
+        let mut residue_possible=[false;3];
         let certain=e.certain(s,u);let mut incumbent=Cell::default();
-        let candidates=if certain {7} else {e.screen_mask(s,u)?};
-        for k in 0..3 {
+        let candidates=if certain {7} else if let Some(mask)=self.guide.as_ref().and_then(|a|a.mask(s,u)) {mask} else {e.screen_mask(s,u)?};
+        let order=e.relaxed[s].as_ref().map_or([0,1,2],|r|r.cost_order);
+        for k in order {
             if u[k]==0||candidates&(1<<k)==0{continue;}
             let [m,g,n]=e.edges[s][k];let mut remaining=u;remaining[k]-=1;
             // Reuse Engine's exact all-worst-branch completion certificate.
@@ -408,6 +488,7 @@ impl Solver {
             }
             let great=self.visit(e,g,remaining)?;
             let normal=if m==1000||g==n{great}else{self.visit(e,n,remaining)?};
+            residue_possible[k]=(great.tag|normal.tag)&(ZERO|ONE|EXACT)!=0;
             self.transitions+=1;
             let mut c=Cell{v:[0.;4],tag:READY|(great.tag&normal.tag&(ZERO|ONE)),mask:1<<k};
             c.v[0]=if c.tag&ONE!=0{1.}else if c.tag&ZERO!=0{0.}else{((m as f64*great.v[0]+(1000-m) as f64*normal.v[0])/1000.).min(1.)};
@@ -425,13 +506,51 @@ impl Solver {
         if actions.iter().filter(|a|a.tag!=0).all(|a|a.tag&ZERO!=0) {
             return self.store(e,key,Cell{v:[0.;4],tag:READY|ZERO|INTS,mask:0});
         }
+        let exponent=e.depth[s].min(u.iter().sum());
+        let mut residues=[None;3];
+        let mut survivors=0u8;
         for k in 0..3 {
             if actions[k].tag==0{continue;}
             let mut c=actions[k];let mut proved=true;
-            for j in 0..3 {if j==k||actions[j].tag==0{continue;}match self.compare(e,c,actions[j]){Some(Ordering::Greater)=>{},Some(Ordering::Equal)=>c.mask|=1<<j,_=>{proved=false;break;}}}
-            if proved{return self.store(e,key,c);}
+            let mut dominated=false;
+            for j in 0..3 {
+                if j==k||actions[j].tag==0{continue;}
+                let b=actions[j];
+                let mut order=if candidates&gate_sweep::EQUAL!=0 {
+                    self.compare(e,Cell{tag:c.tag|ONE,..c},Cell{tag:b.tag|ONE,..b})
+                } else {self.compare(e,c,b)};
+                if order.is_none() && s!=self.sid && c.tag&(ONE|ZERO)==0 {
+                    let hi=self.errors.hi(c.v[0].max(b.v[0]),false);
+                    let lo=self.errors.lo(c.v[0].min(b.v[0]),false);
+                    let span=up(hi-lo);
+                    let primary=if span<e.quantum[exponent] || self.same_failure(e,s,u,k,j) {Some(Ordering::Equal)}
+                    else if residue_possible[k] && residue_possible[j] && span<e.quantum[exponent]*2f64.powi(63) {
+                        // |A-B| < 2^63 in the common 1000^e numerator. Its
+                        // signed residue modulo 2^64 is then the exact difference.
+                        for idx in [k,j] {if residues[idx].is_none() {
+                            residues[idx]=Some(self.action_residue(e,s,u,idx,exponent)?);
+                        }}
+                        residues[k].flatten().zip(residues[j].flatten()).map(|(a,b)|(a.wrapping_sub(b) as i64).cmp(&0))
+                    } else {None};
+                    order=match primary {
+                        Some(Ordering::Equal)=>self.compare(e,Cell{tag:c.tag|ONE,..c},Cell{tag:b.tag|ONE,..b}),
+                        other=>other,
+                    };
+                }
+                match order {
+                    Some(Ordering::Greater)=>{},
+                    Some(Ordering::Equal)=>c.mask|=1<<j,
+                    Some(Ordering::Less)=>{dominated=true;proved=false;break;},
+                    None=>proved=false,
+                }
+            }
+            if proved {
+                let first=actions[c.mask.trailing_zeros() as usize];
+                return self.store(e,key,Cell{mask:c.mask,..first});
+            }
+            if !dominated {survivors|=1<<k;}
         }
-        let c=self.refined(e,s,u)?;self.store(e,key,c)
+        let c=self.refined_among(e,s,u,survivors)?;self.store(e,key,c)
     }
     fn root(&mut self,e:&mut Engine,raw:Units)->Result<(Cell,Units)> {
         if now()>=e.deadline{return Err("request_budget_exhausted");}
@@ -460,7 +579,7 @@ impl Solver {
         let b=ratio_bounds(&t.numer().to_biguint().unwrap(),&t.denom().to_biguint().unwrap())?;
         if self.errors.lo(c.v[0],false)>b[1]{return Ok(Ordering::Greater);}if self.errors.hi(c.v[0],false)<b[0]{return Ok(Ordering::Less);}
         self.thresholds+=1;
-        let refined=self.refined(e,self.sid,u)?;let key=self.key(self.sid,u);self.store(e,key,refined)?;
+        let refined=self.refined_among(e,self.sid,u,c.mask)?;let key=self.key(self.sid,u);self.store(e,key,refined)?;
         let v=self.exact_selected(e,self.sid,u)?;
         Ok(rational(&v.p,&e.powers[v.exponent]).cmp(&t))
     }
@@ -477,7 +596,7 @@ impl Solver {
                 // Required proof applies even to noninteger saturated roots.
                 // Reconstruct certified optimal continuations and compare the
                 // root exactly; never infer equality from rounded values.
-                c=self.refined(e,self.sid,u)?;
+                c=self.refined_among(e,self.sid,u,c.mask)?;
                 let key=self.key(self.sid,u);
                 self.store(e,key,c)?;
                 objective=self.objective(e,c,u)?;
@@ -544,4 +663,7 @@ fn failure(result:Result<()>)->u32{match result{Ok(())=>0,Err(reason)=>{unsafe{O
     }
 }
 mod current_batch;
+mod failure_witness;
+mod gate_sweep;
+pub(super) mod sr14;
 #[cfg(test)]mod tests;

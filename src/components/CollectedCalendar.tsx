@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/locale';
 import type { PreviewReader } from '../lib/previewCalendar';
 import PreviewSupply from './PreviewSupply';
-import { watchPreviewPublication, type PublicationView } from './watchPreviewPublication';
+import { watchPreviewPublication, type PublicationView, type PublicationWatch } from './watchPreviewPublication';
 
 const copy = {
   ko: { title: '공식 공지에서 확인한 일정', partial: '일부 일정만 확인했습니다. 전체 일정이나 보상을 확정할 수 없어 이 자료로 대기일을 계산하지 않습니다.', unavailable: '표시할 수 있는 검증된 일정이 없습니다. 일정이 없다는 뜻은 아닙니다.', checking: '서명된 일정을 확인하는 중입니다.', asOf: '게시 시각', solo: '솔로 레이드', cooperation: '협동작전', source: '공식 공지' },
@@ -18,20 +18,29 @@ const updating = {
 const loadCalendar = async () => (await import('../lib/previewCalendar')).createCollectedCalendarReader();
 // Keep the certified forecast acquisition graph out of the initial application bundle.
 const loadSupply = async () => (await import('../lib/previewTimedSupplyReader')).readPreviewTimedSupply;
-function usePublication<T>(load: () => Promise<PreviewReader<T>>) {
+function usePublication<T>(load: () => Promise<PreviewReader<T>>, open: boolean) {
   const [calendar, setCalendar] = useState<PublicationView<T>>({ status: 'checking', value: null });
-  useEffect(() => watchPreviewPublication(load, setCalendar), [load]);
+  const watch = useRef<PublicationWatch | null>(null);
+  const opened = useRef(open);
+  opened.current = open;
+  useEffect(() => {
+    const current = watch.current = watchPreviewPublication(load, setCalendar, opened.current);
+    return () => { watch.current = null; current(); };
+  }, [load]);
+  useEffect(() => { watch.current?.setOpen(open); }, [open]);
   return calendar;
 }
 
 export default function CollectedCalendar() {
   const { locale } = useI18n();
-  const { value: calendar, status } = usePublication(loadCalendar);
-  const supply = usePublication(loadSupply);
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [supplyOpen, setSupplyOpen] = useState(false);
+  const { value: calendar, status } = usePublication(loadCalendar, calendarOpen);
+  const supply = usePublication(loadSupply, supplyOpen);
   const c = copy[locale];
   const date = new Intl.DateTimeFormat(locale, { timeZone: 'Asia/Seoul', dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23' });
   return <><section className="min-w-0 rounded-card border border-border p-3 text-sm" data-testid="collected-calendar" data-publication-state={status} aria-label={c.title}>
-    <details>
+    <details onToggle={event => setCalendarOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer py-2"><h2 className="inline font-semibold">{c.title}</h2></summary>
       {status === 'updating' && <p role="status">{updating[locale]}</p>}
       <p>{status === 'checking' ? c.checking : calendar?.status === 'partial' ? c.partial : c.unavailable}</p>
@@ -43,5 +52,5 @@ export default function CollectedCalendar() {
         </li>)}</ul>}
       </>}
     </details>
-  </section><PreviewSupply live={supply} /></>;
+  </section><PreviewSupply live={supply} onToggle={setSupplyOpen} /></>;
 }

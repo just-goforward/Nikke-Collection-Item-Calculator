@@ -100,7 +100,7 @@ type Board = { counts: number[]; mass: number };
 // Four built-in dispatch slots currently pay at most 12 loose pieces per axis
 // and 8 boxes of either kind. Larger exponents always take the general path.
 const LOOSE_EXPONENTS = 13, BOX_EXPONENTS = 9;
-type Model = { rows: Raw[]; min: Triple; max: Triple; mean: Triple; moments: Map<number, number>[];
+type Model = { rows: Raw[]; min: Triple; max: Triple; mean: Triple; moments: Map<number, number>[]; marginals: Float64Array[];
   dispatch?: { indices: Int16Array[]; factors: Float64Array } };
 export type SpectralDateBound = { window: Triple; sourceL1Upper: number };
 
@@ -108,8 +108,16 @@ export type SpectralDateBound = { window: Triple; sourceL1Upper: number };
  * count-state model rather than assuming independent slots or using a cached
  * producer distribution. Removed classes reenter the pool on each reroll. */
 function dispatchModels(cohortCount: number, check: () => void): Raw[][] {
+  const classes: { weight: number; raw: readonly number[]; keep: boolean; tickets: number }[] = [];
+  for (const c of DISPATCH_CLASSES) {
+    charge("hostStateVisits", classes.length);
+    charge("hostScalarOps", 7 * classes.length + 1);
+    const same = classes.find(a => a.weight === c.weight && a.keep === c.keep && a.raw.every((v,k) => v === c.raw[k]));
+    if (same) same.tickets += 4;
+    else classes.push({ ...c, tickets: 4 });
+  }
   let kept = new Map<string, Board>();
-  kept.set("0", { counts: DISPATCH_CLASSES.map(() => 0), mass: 1 });
+  kept.set("0", { counts: classes.map(() => 0), mass: 1 });
   const result: Raw[][] = [];
   const merge = (map: Map<string, Board>, counts: number[], mass: number) => {
     const key = counts.join(",");
@@ -127,16 +135,16 @@ function dispatchModels(cohortCount: number, check: () => void): Raw[][] {
       for (const row of buckets[size]!.values()) {
         check();
         let total = 0;
-        for (let i = 0; i < DISPATCH_CLASSES.length; i++) { charge("hostScalarOps", 3); total += (4 - row.counts[i]!) * DISPATCH_CLASSES[i]!.weight; }
-        for (let i = 0; i < DISPATCH_CLASSES.length; i++) {
+        for (let i = 0; i < classes.length; i++) { charge("hostScalarOps", 3); total += (classes[i]!.tickets - row.counts[i]!) * classes[i]!.weight; }
+        for (let i = 0; i < classes.length; i++) {
           charge("hostStateVisits");
           charge("hostScalarOps");
-          const available = 4 - row.counts[i]!;
+          const available = classes[i]!.tickets - row.counts[i]!;
           if (!available) continue;
           const counts = row.counts.slice();
           charge("hostScalarOps", 3); // count increment, bucket increment, numerator multiplication
           counts[i] = counts[i]! + 1;
-          merge(buckets[size + 1]!, counts, times(row.mass, up(available * DISPATCH_CLASSES[i]!.weight / total)));
+          merge(buckets[size + 1]!, counts, times(row.mass, up(available * classes[i]!.weight / total)));
         }
       }
     }
@@ -145,17 +153,17 @@ function dispatchModels(cohortCount: number, check: () => void): Raw[][] {
     for (const row of buckets[4]!.values()) {
       check();
       const pieces = [0, 0, 0, 0, 0];
-      for (let i = 0; i < DISPATCH_CLASSES.length; i++) {
+      for (let i = 0; i < classes.length; i++) {
         charge("hostStateVisits");
         const count = row.counts[i]!;
         if (!count) continue;
-        for (let k = 0; k < 5; k++) { charge("hostScalarOps", 2); pieces[k] = pieces[k]! + count * DISPATCH_CLASSES[i]!.raw[k]!; }
+        for (let k = 0; k < 5; k++) { charge("hostScalarOps", 2); pieces[k] = pieces[k]! + count * classes[i]!.raw[k]!; }
       }
       const key = pieces.join(",");
       const old = raw.get(key);
       if (old) old.mass = plus(old.mass, row.mass);
       else raw.set(key, { raw: pieces, mass: row.mass });
-      if (c + 1 < cohortCount) merge(kept, row.counts.map((n, i) => DISPATCH_CLASSES[i]!.keep ? n : 0), row.mass);
+      if (c + 1 < cohortCount) merge(kept, row.counts.map((n, i) => classes[i]!.keep ? n : 0), row.mass);
     }
     result.push([...raw.values()]);
   }
@@ -209,7 +217,85 @@ function model(rows: Raw[], check: () => void, dispatchFactors: Float64Array | u
     mean[k] = mean[k]! + row.mass * (row.raw[k]! + row.raw[3]! * box.avg + row.raw[4]! * boxII.avg);
   }
   return { rows, min: lo as unknown as Triple, max: hi as unknown as Triple, mean: mean as unknown as Triple,
-    moments: [new Map(), new Map(), new Map()], ...(indices && dispatchFactors ? { dispatch: { indices, factors: dispatchFactors } } : {}) };
+    moments: [new Map(), new Map(), new Map()], marginals: [], ...(indices && dispatchFactors ? { dispatch: { indices, factors: dispatchFactors } } : {}) };
+}
+function convolve(a: Float64Array, b: Float64Array, check: () => void): Float64Array {
+  charge("hostScalarOps", 2);
+  const out = new Float64Array(a.length + b.length - 1);
+  for (let i = 0; i < a.length; i++) {
+    if (!(i % 64)) check();
+    charge("hostStateVisits");
+    if (!a[i]) continue;
+    for (let j = 0; j < b.length; j++) {
+      charge("hostStateVisits");
+      if (!b[j]) continue;
+      charge("hostIntegerOps");
+      out[i+j] = plus(out[i+j]!, times(a[i]!, b[j]!));
+    }
+  }
+  return out;
+}
+function marginal(m: Model, axis: number, check: () => void): Float64Array {
+  if (m.marginals[axis]) return m.marginals[axis]!;
+  const boxes = [BOX_LAWS.regular, BOX_LAWS.boxII].map(law => {
+    const p = new Float64Array(1 + Math.max(...law.map(row => row.pieces[axis]!)));
+    for (const row of law) p[row.pieces[axis]!] = plus(p[row.pieces[axis]!]!, rationalUpper(row.mass));
+    return p;
+  });
+  const cache = new Map<number, Float64Array>();
+  const out = new Float64Array(m.max[axis]! - m.min[axis]! + 1);
+  for (const row of m.rows) {
+    check();
+    const [r,b] = [row.raw[3]!,row.raw[4]!];
+    charge("hostScalarOps", 4);
+    const key = r * BOX_EXPONENTS + b;
+    let p = cache.get(key);
+    if (!p) {
+      p = Float64Array.of(1);
+      for (let j = 0; j < r+b; j++) p = convolve(p, boxes[Number(j >= r)]!, check);
+      cache.set(key,p);
+    }
+    const offset = row.raw[axis]! - m.min[axis]!;
+    for (let j = 0; j < p.length; j++) {
+      charge("hostIntegerOps");
+      out[offset+j] = plus(out[offset+j]!, times(row.mass,p[j]!));
+    }
+  }
+  m.marginals[axis] = out;
+  return out;
+}
+
+// Each residue maps to one unwrapped unit. Sum *other* projected masses
+// outwards; subtraction from a rounded total is not an upper enclosure.
+function escape(p: Float64Array, stockMin: number, width: number, lo: number, hi: number, check: () => void) {
+  const bins = Array.from({length: width}, () => new Map<number, number>());
+  for (let i = 0; i < p.length; i++) {
+    if (!(i % 64)) check();
+    charge("hostScalarOps", 6);
+    const u = Math.floor((stockMin + i) / 10), target = Math.min(hi,u);
+    const bin = bins[u % width]!;
+    bin.set(target, plus(bin.get(target) ?? 0,p[i]!));
+  }
+  const totals = bins.map(bin => {
+    const entries = [...bin], before: number[] = [];
+    let sum = 0, after = 0;
+    for (const [,v] of entries) { before.push(sum); sum = plus(sum,v); }
+    for (let j = entries.length-1; j >= 0; j--) {
+      charge("hostStateVisits");
+      const [u,v] = entries[j]!;
+      bin.set(u, plus(before[j]!,after)); after = plus(after,v);
+    }
+    return sum;
+  });
+  return (base: number) => {
+    let error = 0;
+    for (let j = 0; j < width; j++) {
+      charge("hostScalarOps", 6);
+      const u = base + j, r = ((u % width) + width) % width;
+      error = plus(error,bins[r]!.get(Math.min(hi,Math.max(lo,u))) ?? totals[r]!);
+    }
+    return Math.min(1,error);
+  };
 }
 function moment(m: Model, axis: number, z: number, check: () => void): number {
   const cached = m.moments[axis]!.get(z);
@@ -251,9 +337,10 @@ function moment(m: Model, axis: number, z: number, check: () => void): number {
  * The native implementation must satisfy the input/debit contract below. */
 export function spectralNumericalBound(draws: number): number {
   if (!Number.isSafeInteger(draws) || draws < 0) return 2;
-  // Q63 per-law full-L1 floor/construction debit <=1M/2^63; exact integer
-  // grid accumulation, then correctly rounded conversion (<=u full L1).
-  let error = plus(1_000_000 / 2 ** 63, U);
+  // Floors only remove mass: replacing one input law in a convolution of
+  // subprobabilities costs its deficit once, without Fourier amplification.
+  const deficit = times(draws,1_000_000 / 2 ** 63);
+  let error = U;
   // A direct radix5 node: products, four additions, and an outside twiddle.
   const t = SPECTRAL_ROOT_ERROR;
   const mulError = plus(t, times(8 * U, plus(1, t)));
@@ -290,22 +377,28 @@ export function spectralNumericalBound(draws: number): number {
   // Exact folded coefficients have magnitude <=1. Raw coefficient errors
   // accumulate with sum|W|<32; folding arithmetic adds its own error. Feed
   // that entire perturbed-input bound into the inverse rounding estimate.
-  const inverseInput = plus(1, plus(times(32, error), fold));
+  // Native stops a conditional raw mode only at |W*product| <= 2^-46.
+  // Sum aliases BEFORE squaring: each folded bin has <=1000 aliases per
+  // cohort, and the sum of cohort L1 norms is <=sqrt(2880)*4000*2^-46.
+  // This independent reserve covers twice that norm (global excess trim).
+  const stopReserve = 2 ** -27;
+  const inverseInput = plus(plus(1, 4000 * 2 ** -46), plus(times(32, error), fold));
   const numeric = plus(times(1698, error), plus(times(54, fold), times(2880, times(inverse, inverseInput))));
   // Positive clipping is nonexpansive; excess trimming can cost numeric
   // once again. Final Q63 floor and binary64 conversion are separate.
   // Subnormal absolute errors: <2^31 raw operations, <2^53 multiplicity,
   // and <2^44 for two raw-grid norm amplifications give <2^-946.
   // 2^-900 also covers the additional constant factors in accepted E<2.
-  // At most2880 inverse cells plus four exact point-cohort priors are
-  // floored before integer merging/trimming; merging creates no new error.
-  return Math.min(2, plus(times(2, numeric), plus(plus(2884 / 2 ** 63, U), 2 ** -900)));
+  // Independently unwrapped cohorts may each floor a full small grid.
+  return Math.min(2, plus(stopReserve,plus(deficit,plus(times(2, numeric), plus(plus((4*2880+4) / 2 ** 63, U), 2 ** -900)))));
 }
 
 export function deriveSpectralBounds(
   descriptor: JointSourceDescriptor, priors: readonly Q[], stock: Triple, budget: CertifiedEvidenceBudget,
   observeWork?: (work: Readonly<SpectralHostWork>) => void,
   remainingRawWork = SPECTRAL_RAW_WORK_LIMIT,
+  pieceCaps: Triple = [Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER],
+  cohortWindows = false,
 ): SpectralBoundsResult {
   if (!Number.isSafeInteger(remainingRawWork) || remainingRawWork < 0 || remainingRawWork > SPECTRAL_RAW_WORK_LIMIT)
     throw new RangeError("spectral_remaining_work_invalid");
@@ -346,9 +439,9 @@ export function deriveSpectralBounds(
     charge("hostStateVisits", 3 * zs.length);
     const lastThreshold = new Float64Array(zs.length).fill(NaN), denominators = new Float64Array(zs.length);
     const get = (id: string, c: number): Model => {
-      const key = `${id}:${c}`;
-      const cached = cache.get(key); if (cached) return cached;
       const finite = descriptor.laws.find((law) => law.id === id && law.kind === "finite");
+      const key = `${id}:${finite ? finite.outcomesByCohort ? c : 0 : id === "dispatch-board-v1" ? c : 0}`;
+      const cached = cache.get(key); if (cached) return cached;
       let rows: Raw[];
       if (finite) {
         rows = [];
@@ -380,10 +473,17 @@ export function deriveSpectralBounds(
       cache.set(key, value); return value;
     };
     const counts = new Map<string, number>();
+    const marginalStates = priors.map(() => Array.from({length:3}, ():Float64Array => Float64Array.of(1)));
+    const priorUpper = priors.map(rationalUpper);
+    const conditionalWindows = cohortWindows && descriptor.events.some(e => e.refs.some(r => r.count > 0 &&
+      descriptor.laws.find(l => l.kind === "finite" && l.id === r.lawId)?.outcomesByCohort));
     for (let day = 1; day <= 14; day++) {
+      const delta = new Map<string,number>();
       for (const event of descriptor.events) if (event.day === day) for (const ref of event.refs) {
         charge("hostStateVisits"); charge("hostScalarOps");
         counts.set(ref.lawId, (counts.get(ref.lawId) ?? 0) + ref.count);
+        charge("hostScalarOps");
+        delta.set(ref.lawId,(delta.get(ref.lawId) ?? 0) + ref.count);
       }
       const entries = [...counts].filter(([, n]) => n > 0);
       const byCohort = priors.map((_, c) => entries.map(([id, n]) => ({ law: get(id, c), n })));
@@ -397,10 +497,27 @@ export function deriveSpectralBounds(
         const maxs = byCohort.map((laws) => laws.reduce((s, { law, n }) => { charge("hostScalarOps", 2); return s + law.max[axis]! * n; }, 0));
         const means = byCohort.map((laws) => laws.reduce((s, { law, n }) => { charge("hostScalarOps", 2); return s + law.mean[axis]! * n; }, 0));
         const width = SPECTRAL_GRID[axis]!;
-        if (![...mins, ...maxs].every(Number.isSafeInteger)) { tails.fill(1); windows[axis] = fallbackWindow[axis]!; continue; }
+        if (![...mins, ...maxs].every(v => Number.isSafeInteger(v + stock[axis]!))) { tails.fill(1); windows[axis] = fallbackWindow[axis]!; continue; }
+        const cap = Math.floor(pieceCaps[axis]! / 10);
+        const lo = Math.min(cap,Math.floor((stock[axis]! + Math.min(...mins.filter((_,c) => priors[c]!.n > 0n))) / 10));
+        const hi = Math.min(cap,Math.floor((stock[axis]! + Math.max(...maxs.filter((_,c) => priors[c]!.n > 0n))) / 10));
+        const projected = maxs.every((v,c) => v-mins[c]! <= 8*width) && entries.every(([id]) =>
+          priors.every((_,c) => get(id,c).max[axis]! - get(id,c).min[axis]! <= 2*width));
+        const exactTails = projected ? byCohort.map((_,c) => {
+          let p = marginalStates[c]![axis]!;
+          for (const [id,n] of delta) {
+            const m = get(id,c);
+            if (m.min[axis] === m.max[axis]) continue;
+            const single = marginal(m,axis,check);
+            for (let j = 0; j < n; j++) p = convolve(p,single,check);
+          }
+          marginalStates[c]![axis] = p;
+          return escape(p,stock[axis]!+mins[c]!,width/10,lo,hi,check);
+        }) : undefined;
+        if (lo === hi) { windows[axis] = fallbackWindow[axis]!; continue; }
         // Candidate ratios are exact binary rationals; choice affects tightness,
         // never validity. Search all aligned origins near cohort means/support.
-        const mgfs = byCohort.map((laws) => zs.map((z) => {
+        const mgfs = exactTails ? [] : byCohort.map((laws) => zs.map((z) => {
           let product = 1;
           for (const { law, n } of laws) { check(); product = times(product, pow(moment(law, axis, z, check), n)); }
           return product;
@@ -433,6 +550,9 @@ export function deriveSpectralBounds(
         let best = Infinity, chosen = fallbackWindow[axis]!, chosenTails = priors.map(() => 1);
         for (const origin of centers) {
           const perCohort = priors.map((_, c) => {
+            if (conditionalWindows && Math.floor((stock[axis]!+maxs[c]!)/10) -
+                Math.floor((stock[axis]!+mins[c]!)/10) < width/10) return 0;
+            if (exactTails) return exactTails[c]!((origin + stock[axis]!) / 10);
             const tail = (threshold: number, high: boolean) => {
               if (high ? threshold > maxs[c]! : threshold < mins[c]!) return 0;
               if (high ? threshold <= mins[c]! : threshold >= maxs[c]!) return 1;
@@ -458,7 +578,7 @@ export function deriveSpectralBounds(
             return Math.min(1, plus(tail(origin - 1, false), tail(origin + width, true)));
           });
           let score = 0;
-          for (let c = 0; c < priors.length; c++) score = plus(score, times(rationalUpper(priors[c]!), perCohort[c]!));
+          for (let c = 0; c < priors.length; c++) score = plus(score, times(priorUpper[c]!, perCohort[c]!));
           if (score < best) { best = score; chosen = origin; chosenTails = perCohort; }
         }
         windows[axis] = chosen;

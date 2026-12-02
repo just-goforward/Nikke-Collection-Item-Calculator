@@ -73,19 +73,26 @@ export function finalizeComputation(ctx:Pick<ApproxRunContext,'input'|'prices'|'
 
 /** Bounded prior-mixture accumulator. Priors are already applied by the source.
  * No date table, renormalization, independent-colour marginal or stock re-addition. */
-export function aggregateJointSource(ctx:ApproxRunContext,source:JointSource,records:ApproxDate[]):ApproxComputation {
+export function aggregateJointSource(ctx:ApproxRunContext,source:JointSource,records:ApproxDate[],afterDate?:()=>string|null):ApproxComputation {
   reserveTargetPayload(ctx.budget,STREAM_BYTES);
   let date:JointDatePlan|undefined,expectedRows=0,seenRows=0,mixtureOpen=false,mixtureComplete=false,initialized=false,done=false;
-  let means=new Float64Array(8),lower=new Float64Array(8),upper=new Float64Array(8);
-  let sums=new Float64Array(8),lo=new Float64Array(8),hi=new Float64Array(8);
+  const means=new Float64Array(8),lower=new Float64Array(8),upper=new Float64Array(8);
+  const sums=new Float64Array(8),lo=new Float64Array(8),hi=new Float64Array(8);
+  const units:Triple[]=[],masses=new Float64Array(32);
+  const merge=(k:number,weight:number,estimate:number,lower:number,upper:number)=>{
+    sums[k]=sums[k]!+weight*estimate;lo[k]=down(lo[k]!+down(weight*lower));hi[k]=up(hi[k]!+up(weight*upper));
+  };
+  const certain=q(397,400),cb=rationalBound(certain);
+  let threshold=ctx.p0,tb=rationalBound(threshold);
   let mass=0,datePrunedMass=0,prunedRows=0,prunedMass=0,reason:string|null=null;
   let objectiveProof:ApproxDate['objectiveProof'];
   const kit=ctx.current.status==='use_certified'?ctx.current.kit:null;
   const axis=['blue','purple','yellow'].indexOf(kit??'');
   let reservedDate=false;
   try {
-    while(!done) {
+    while(!done&&!reason) {
       ctx.budget.checkNumerical();
+      const before=records.length;
       const read=source.read(event=>{
         ctx.budget.checkNumerical();
         if(event.kind==='init') { if(initialized||event.streamKind!=='prior-mixture')throw new Error('service_h14_source_init'); initialized=true; return; }
@@ -100,6 +107,7 @@ export function aggregateJointSource(ctx:ApproxRunContext,source:JointSource,rec
           if(date||event.day!==records.length||event.day>14)throw new Error('service_h14_date_sequence');
           reserveTargetPayload(ctx.budget,DATE_BYTES);reservedDate=true;
           date=ctx.plan.dates[event.day];if(!date)throw new Error('service_h14_source_plan_day');
+          threshold=add(ctx.p0,q(date.day+2,400));tb=rationalBound(threshold);
           objectiveProof=fullSupportCorners(date,ctx.endpoints,DATE_BYTES/2);
           means.fill(0);lower.fill(0);upper.fill(0);mixtureComplete=false;return;
         }
@@ -112,7 +120,7 @@ export function aggregateJointSource(ctx:ApproxRunContext,source:JointSource,rec
         }
         if(event.kind==='rows') {
           if(!mixtureOpen||event.rows.length<1||event.rows.length>32)throw new Error('service_h14_chunk_sequence');
-          const units:Triple[]=[],masses:number[]=[];
+          units.length=0;
           const envelope=date;
           for(const row of event.rows) {
             if(++seenRows>expectedRows||!Number.isFinite(row.mass)||row.mass<=0||row.mass>1||row.units.some((n,k)=>!Number.isSafeInteger(n)||n<envelope.minUnits[k]!||n>envelope.maxUnits[k]!))throw new Error('service_h14_source_row');
@@ -125,21 +133,27 @@ export function aggregateJointSource(ctx:ApproxRunContext,source:JointSource,rec
               prunedRows++;prunedMass=up(prunedMass+row.mass);
               continue;
             }
-            units.push(row.units);masses.push(row.mass);
+            masses[units.length]=row.mass;units.push(row.units);
           }
           if(units.length)withEndpointBatch(ctx.endpoints,units,endpoints=>{
-            const threshold=add(ctx.p0,q(date!.day+2,400)),tb=rationalBound(threshold),certain=q(397,400),cb=rationalBound(certain);
             const regrets=kit?ctx.endpoints.batchRegrets(units,date!.day,axis,ctx.current.uses,date!.thresholdTicks):null;
             for(let i=0;i<endpoints.length;i++) {
               const endpoint=endpoints[i]!,weight=masses[i]!,root=units[i]!;
               const insufficient=endpoint.p.upper<=tb.lower?1:endpoint.p.lower>tb.upper?0:ctx.endpoints.compareProbability(root,threshold)<=0?1:0;
               const certified=endpoint.p.lower>=cb.upper?1:endpoint.p.upper<cb.lower?0:ctx.endpoints.compareProbability(root,certain)>=0?1:0;
-              const values=[endpoint.p,...endpoint.consumed,{estimate:insufficient,lower:insufficient,upper:insufficient},{estimate:certified,lower:certified,upper:certified}];
-              if(regrets){
-                const r=regrets[i]!, mass=r.above===null?0.5:r.above?1:0;
-                values.push({lower:r.lower,upper:r.upper,estimate:(r.lower+r.upper)/2},{lower:r.above===true?1:0,upper:r.above===false?0:1,estimate:mass});
+              const p=endpoint.p;
+              merge(0,weight,p.estimate,p.lower,p.upper);
+              for(const k of COLOURS){
+                const v=endpoint.consumed[k];
+                merge(k+1,weight,v.estimate,v.lower,v.upper);
               }
-              for(let k=0;k<values.length;k++){const v=values[k]!;sums[k]=sums[k]!+weight*v.estimate;lo[k]=down(lo[k]!+down(weight*v.lower));hi[k]=up(hi[k]!+up(weight*v.upper));}
+              merge(4,weight,insufficient,insufficient,insufficient);
+              merge(5,weight,certified,certified,certified);
+              if(regrets){
+                const r=regrets[i]!;
+                merge(6,weight,(r.lower+r.upper)/2,r.lower,r.upper);
+                merge(7,weight,r.above===null?0.5:r.above?1:0,r.above===true?1:0,r.above===false?0:1);
+              }
             }
           });
           return;
@@ -185,6 +199,7 @@ export function aggregateJointSource(ctx:ApproxRunContext,source:JointSource,rec
         reservedDate=false;date=undefined;
       });
       if(read==='done'&&!done)throw new Error('service_h14_source_missing_done');
+      if(afterDate&&records.length!==before&&records.length<15)reason=afterDate();
     }
   }catch(error){
     if(!(error instanceof CertifiedLimit))throw error;

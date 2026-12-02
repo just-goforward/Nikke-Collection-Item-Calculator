@@ -1,4 +1,4 @@
-import { adaptiveDecision } from './adaptiveDecision.ts';
+import { adaptiveDecision, adaptivePrefixDecision } from './adaptiveDecision.ts';
 import { fromWire, type Q } from '../../shared/certifiedRational.ts';
 import { isCertifiedEventClaimable } from '../../shared/certifiedSupply.ts';
 import { CertifiedLimit, reserveTargetPayload } from '../certified/budget.ts';
@@ -6,18 +6,18 @@ import { encode } from '../certified/game.ts';
 import { WasmKernel } from '../certified/wasmBackend.ts';
 import { payloadBytes } from '../certifiedRuntime/protocol.ts';
 import { aggregateJointSource, currentDate, finalizeComputation } from './aggregate.ts';
-import type { ServiceH14Admission } from './admission.ts';
+import type { ServiceH14Admission, ServiceH14DecisionInput, ServiceH14SessionCache } from './admission.ts';
 import { createFusedEndpointSolver, CurrentBatchContractError } from './fusedEndpoint.ts';
 import { loadServiceH14Module } from './loader.ts';
 import { SERVICE_H14_PROFILE } from './profile.ts';
-import { openJointSource } from './source.ts';
+import { EARLY_DECISION_REASON, openJointSource } from './source.ts';
 import type { ServiceH14WorkBudget } from './workBudget.ts';
 import type { ApproxDate, ApproxRunContext, EndpointSolver, JointSource, ServiceH14Output, ServiceH14Request } from './types.ts';
 
 // Only verified machine code is reusable; every Engine/source/endpoint belongs to one request.
 let modulePromise:Promise<WebAssembly.Module>|undefined;
 
-export async function runServiceH14Request(request:ServiceH14Request,admission:ServiceH14Admission,budget:ServiceH14WorkBudget,onCurrent?:(output:ServiceH14Output)=>void,readWasmBytes?:()=>Promise<Uint8Array>):Promise<ServiceH14Output>{
+export async function runServiceH14Request(request:ServiceH14Request,admission:ServiceH14Admission,budget:ServiceH14WorkBudget,onCurrent?:(output:ServiceH14Output)=>void,readWasmBytes?:()=>Promise<Uint8Array>,cache?:ServiceH14SessionCache):Promise<ServiceH14Output>{
   const started=performance.now();
   const output:ServiceH14Output={schemaVersion:1,numericalContract:'bounded-error-h14-v1',profile:SERVICE_H14_PROFILE,
     inputSha256:admission.inputSha256,forecastIdentity:admission.forecastIdentity,request:{id:request.id,generation:request.generation,sessionId:request.sessionId},
@@ -63,9 +63,22 @@ export async function runServiceH14Request(request:ServiceH14Request,admission:S
       else{
         endpoints=createFusedEndpointSolver(kernel,sid,admission.plan.maxUnits);
         // Current (including any exact tie switch) is final before joint_source consumes SUPPLY.
-        source=openJointSource(kernel,admission.plan);
+        source=openJointSource(kernel,admission.plan,admission.forecastIdentity,cache);
         const ctx:ApproxRunContext={input:request.input,sid,prices,current:output.current,p0:fromWire(output.current.value.successP),budget,endpoints,plan:admission.plan};
-        Object.assign(output,aggregateJointSource(ctx,source,records));
+        const input:ServiceH14DecisionInput=request.input;
+        let early:ServiceH14Output['prefixDecision'];
+        Object.assign(output,aggregateJointSource(ctx,source,records,input.decisionFirst===true&&input.forecastPublication?.artifact?()=>{
+          try{
+            const prefix=finalizeComputation(ctx,records,{},EARLY_DECISION_REASON);
+            early=adaptivePrefixDecision(input,admission,{...output,...prefix}, {
+              check:budget.checkNumerical,reserve:bytes=>budget.reserve(bytes),release:bytes=>budget.release(bytes),
+            });
+          }catch(error){
+            if(!(error instanceof CertifiedLimit&&error.reason==='managed_payload_ceiling'))throw error;
+          }
+          return early?EARLY_DECISION_REASON:null;
+        }:undefined));
+        if(early&&output.reason===EARLY_DECISION_REASON)output.prefixDecision=early;
         output.status=output.records.length===15&&output.accuracy.practical&&output.reason===null?'complete':'incomplete';
         if(output.status==='complete'){
           const portable=request.portableTollReady===true&&!!admission.portableToll;
@@ -78,6 +91,7 @@ export async function runServiceH14Request(request:ServiceH14Request,admission:S
     budget.beginFinalization();
   }catch(error){
     delete output.adaptive;
+    delete output.prefixDecision;
     if(error instanceof CurrentBatchContractError)throw error;
     budget.beginFinalization();
     const reason=error instanceof CertifiedLimit?error.reason:error instanceof Error?error.message:String(error);

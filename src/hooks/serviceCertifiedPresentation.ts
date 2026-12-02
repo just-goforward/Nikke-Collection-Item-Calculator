@@ -20,11 +20,13 @@ export function previewStopMessage(stop: string | undefined, followUp = false) {
 export function withoutRecommendedWait(view: DetailView): DetailView {
   if (view.type === "loading") return view;
   if (view.type === "empty") {
-    const { waitingLabel: _label, previewTimedSupply: _supply, previewEvidence: _evidence, ...rest } = view;
+    const { waitingLabel: _label, previewTimedSupply: _supply, previewEvidence: _evidence,
+      previewComparisonContext: _comparison, ...rest } = view;
     return rest;
   }
   const { recommendedWaitDays: _removed, recommendedWaitAt: _at, waitingLabel: _label,
-    focusRequestedSummary: _focus, previewTimedSupply: _supply, previewEvidence: _evidence, ...rest } = view;
+    focusRequestedSummary: _focus, previewTimedSupply: _supply, previewEvidence: _evidence,
+    previewComparisonContext: _comparison, ...rest } = view;
   return rest;
 }
 
@@ -65,6 +67,21 @@ export function projectServiceCertifiedResult(
     kind: "service-certified",
     result: { input, certified: { output, final, action } },
   };
+}
+
+/** Interrupted progress counts only the days the joint source acknowledged. */
+function ackedRecords(output: ServiceH14Output) {
+  const through = output.sourceCertificate?.completedThrough;
+  return through === undefined || !Number.isSafeInteger(through) ? []
+    : output.records.filter((row, day) => row.day === day && day <= through);
+}
+
+/** A checkpoint's exact current-stock D0 action, shown read-only before final ownership. */
+function readOnlyCurrent(value: ServiceCertifiedResult) {
+  const current = value.output.current;
+  if (!adaptiveShell || value.final || value.interruption || value.previewLegacyD0 ||
+      current?.status !== "use_certified" || !current.kit || !Number.isSafeInteger(current.uses) || current.uses < 1) return null;
+  return { kit: current.kit, count: current.uses };
 }
 
 function hasCompleteHorizon(value: ServiceCertifiedResult): boolean {
@@ -141,6 +158,7 @@ export function serviceCertifiedViews(
     : !output.current ? "error"
     : partial ? previewStatus
     : output.current.status === "complete" ? "complete"
+    : preview && !final && !value.interruption ? "running"
     : !final || output.status === "incomplete" ? "incomplete"
     : preview ? previewStatus
     : waitDay !== undefined ? "date"
@@ -158,7 +176,7 @@ export function serviceCertifiedViews(
   if (preview && (final || partial) &&
       (!legacyD0 || (output.status === "withheld" && output.reason === "legacy_current_only"))) {
     const current = output.current;
-    const records = output.records;
+    const records = partial ? ackedRecords(output) : output.records;
     const ordered = records.length <= 15 && records.every((record, day) => record.day === day);
     views.detail.previewEvidence = {
       ...(partial ? {prefixMetrics:records.map(({day,value:{p,c}}) => ({
@@ -184,6 +202,7 @@ export function serviceCertifiedViews(
     };
     if (!legacyD0) views.detail.previewTimedSupply = value.previewTimedSupply ?? null;
   }
+  if (preview && value.previewComparisonContext) views.detail.previewComparisonContext = value.previewComparisonContext;
   return views;
 }
 
@@ -192,9 +211,10 @@ function serviceCertifiedBaseViews(
   value: ServiceCertifiedResult,
 ): { result: ResultView; detail: DetailView } {
   const { output, action } = value;
+  const acked = ackedRecords(output).length;
   const solverLabel = value.previewLegacyD0 ? "Rust/WASM · D0"
-    : adaptiveShell && value.interruption && output.records.length
-      ? `Rust/WASM · ${output.records.length === 1 ? "D0" : `D0–D${output.records.length-1}`}`
+    : adaptiveShell && value.interruption && acked
+      ? `Rust/WASM · ${acked === 1 ? "D0" : `D0–D${acked-1}`}`
       : "Rust/WASM · exact Current / bounded H14";
   if (output.status === "claim_required" || (output.status === "withheld" && !value.final)) {
     const explanation = message(output.status === "claim_required"
@@ -231,8 +251,11 @@ function serviceCertifiedBaseViews(
         : message(Object.values(input.stock).some(pieces => pieces >= 10)
           ? "result.previewActionUnavailable" : "result.previewNoUsableKit")
       : message(preserve ? "result.certifiedPreserve" : "detail.wait.noFirstKit");
+    const readOnly = readOnlyCurrent(value);
     return {
-      result: { type: "callout", reason: preserve ? "certified_preserve" : "adaptive_no_first_kit", message: explanation },
+      // A loading view renders the action card without O/X controls.
+      result: readOnly ? { type: "loading", previousAction: readOnly }
+        : { type: "callout", reason: preserve ? "certified_preserve" : "adaptive_no_first_kit", message: explanation },
       detail: {
         type: "metrics",
         successProbability: formatReadablePercent(output.current.value.display.successP, 2),

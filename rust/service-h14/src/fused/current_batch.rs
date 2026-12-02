@@ -4,29 +4,65 @@
 use super::*;
 
 impl Solver {
+    fn primary_bounds(&self,e:&mut Engine,s:usize,u:Units)->Result<[f64;2]> {
+        if s==TERMINAL {return Ok([1.;2]);}
+        let u=std::array::from_fn(|k|u[k].min(e.caps[s][k]));
+        if e.insufficient(s,u) {return Ok([0.;2]);}
+        if e.certain(s,u) {return Ok([1.;2]);}
+        if let Some(f)=self.guide.as_ref().and_then(|g|g.center(s,u)) {
+            return Ok([down(1.-self.errors.hi(f,false)).max(0.),up(1.-self.errors.lo(f,false)).min(1.)]);
+        }
+        if let Some((lo,hi))=e.screen_bounds(s,u)? {return Ok([down(1.-hi).max(0.),up(1.-lo).min(1.)]);}
+        e.primary_enclosure(s,u)
+    }
     pub(super) fn batch_regret(&mut self, e: &mut Engine, batch: &minimum_wait::Batch, units: Units, threshold_ticks: usize) -> Result<([f64; 2], Option<bool>)> {
-        let (root, units) = self.root(e, units)?;
+        if now()>=e.deadline {return Err("request_budget_exhausted");}
+        let units:Units=std::array::from_fn(|k|units[k].min(e.caps[self.sid][k]));
+        if (0..3).any(|k|units[k]>self.max[k]) {return Err("fused_units_outside_domain");}
         let k = batch.kit;
         if batch.uses() == 0 || units[k] < batch.uses() { return Err("batch_regret_infeasible"); }
-        let bounds = |s: &Solver, c: Cell| {
-            let exact = c.tag & (ONE | ZERO) != 0;
-            [s.errors.lo(c.v[0], exact), s.errors.hi(c.v[0], exact).min(1.)]
-        };
+        if self.zero_regret.is_some_and(|(kit,n,u,certain)|kit==k && n==batch.uses() &&
+            (u==units || (certain && (0..3).all(|j|u[j]<=units[j])))) {return Ok(([0.;2],Some(false)));}
+        let guaranteed=batch.path.iter().enumerate().all(|(i,&(_, [p,g,n]))|{
+            let mut rest=units; rest[k]-=i+1;
+            e.certain(g,rest) && (p==1000 || i+1!=batch.uses() || e.certain(n,rest))
+        });
+        if guaranteed {
+            self.zero_regret=Some((k,batch.uses(),units,true));
+            return Ok(([0.;2],Some(false)));
+        }
+        if !self.guide_attempted {
+            self.guide_attempted=true;
+            self.guide=gate_sweep::Guide::new(e,self.sid,self.max,batch);
+        }
+        if let Some(guide)=&mut self.guide {
+            if !guide.prepare_root(e,units)? {self.guide=None;}
+        }
+        let optimal=batch.path.iter().enumerate().all(|(i,&(s,_))| {
+            let mut u=units;u[k]-=i;
+            let u=std::array::from_fn(|j|u[j].min(e.caps[s][j]));
+            let key=self.key(s,u);
+            if self.pages.get(&(key>>PAGE_SHIFT)).and_then(|p|p.get(key&(PAGE_SLOTS-1))).is_some_and(|c|c.mask&(1<<k)!=0)
+                || e.memo.get(&(s,u)).is_some_and(|v|v.mask&(1<<k)!=0) {return true;}
+            self.guide.as_ref().and_then(|g|g.mask(s,u)).is_some_and(|m|m&(1<<k)!=0 && (m&7==1<<k || m&gate_sweep::EQUAL!=0))
+        });
+        if optimal {
+            self.zero_regret=Some((k,batch.uses(),units,false));
+            return Ok(([0.;2],Some(false)));
+        }
         let mut tail = [0.; 2];
         for (i, &(_, [p, g, n])) in batch.path.iter().enumerate().rev() {
             let mut rest = units;
             rest[k] -= i + 1;
-            let great = self.visit(e, g, rest)?;
-            let a = bounds(self, great);
+            let a = self.primary_bounds(e,g,rest)?;
             if p == 1000 { tail = a; continue; }
             if i + 1 == batch.uses() {
-                let normal = self.visit(e, n, rest)?;
-                tail = bounds(self, normal);
+                tail = self.primary_bounds(e,n,rest)?;
             }
             tail = [down(down(down(p as f64*a[0]) + down((1000-p) as f64*tail[0]))/1000.).max(0.),
                     up(up(up(p as f64*a[1]) + up((1000-p) as f64*tail[1]))/1000.).min(1.)];
         }
-        let v = bounds(self, root);
+        let v = self.primary_bounds(e,self.sid,units)?;
         let r = [down(v[0]-tail[1]).max(0.), up(v[1]-tail[0]).min(1.)];
         if r[0] > r[1] { return Err("batch_regret_inconsistent"); }
         let h = threshold_ticks as f64 / 10_000.;

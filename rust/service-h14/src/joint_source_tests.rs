@@ -123,6 +123,47 @@ fn assert_l1(actual: &BTreeMap<[u32;3],f64>, exact: &BTreeMap<[u32;3],Q>) {
     assert!(actual.values().sum::<f64>() <= 1.0+2e-14);
 }
 #[test]
+fn parseval_bound_sums_coherent_aliases_before_squaring() {
+    // Two aligned omitted aliases in each of a pair of conjugate bins.
+    // Their 4-point normalized inverse has these exact real coordinates.
+    let error = [0.6_f64, -0.8, -0.6, 0.8].map(|v| v.abs()*MODE_BOUND).iter().sum::<f64>();
+    assert!(error > 2.0*MODE_BOUND);
+    let mut starts = [[0;14];4];
+    for j in [1,3] { starts[j][0]=1; starts[j][1]=1; }
+    let mut bound = [0.0;14];
+    accumulate_omissions(&starts,&mut bound,&mut Ledger::default()).unwrap();
+    assert!(error/2.0 <= bound[0] && bound[0] < error);
+    assert!(bound[1..].iter().all(|&b| error <= b));
+    accumulate_omissions(&starts,&mut bound,&mut Ledger::default()).unwrap();
+    assert!(bound[1..].iter().all(|&b| 2.0*error <= b));
+    assert!(2.0*omitted_l1(2880*4000*4000) <= STOP_RESERVE);
+}
+
+#[test]
+fn stopped_modes_and_lazy_inverses_preserve_dated_binomial_subprobability() {
+    let events = (1..=14).map(|d| event(d,"coin",12)).collect::<Vec<_>>();
+    let mut r = request(json!([law("coin",json!([fraction([0;3],1,2),fraction([1,0,0],1,2)]))]),
+        json!(events),[0;3],[30,0,0]);
+    r.prepare().unwrap();
+    assert_eq!(r.work.ledger.scalar[Category::Inverse as usize],0);
+    let first = through(&mut r,1);
+    let one_inverse = r.work.ledger.scalar[Category::Inverse as usize];
+    assert!(one_inverse>0);
+    let rest = through(&mut r,14);
+    assert_eq!(r.work.ledger.scalar[Category::Inverse as usize],14*one_inverse);
+    assert!(r.omitted[13]>0.0);
+    for (d,actual) in first.iter().chain(&rest) {
+        let n = 12*d;
+        let mut exact = BTreeMap::new();
+        let mut choose = BigInt::one();
+        for k in 0..=n {
+            *exact.entry([(k/10) as u32,0,0]).or_insert_with(Q::zero) += Q::new(choose.clone(),BigInt::one()<<n);
+            choose = choose*(n-k)/(k+1);
+        }
+        assert_l1(actual,&exact);
+    }
+}
+#[test]
 fn exact_joint_oracle_residues_dated_phases_caps_and_all_fourteen_acks() {
     let draw=vec![([0,9,0],Q::new(1.into(),2.into())),([9,0,1],Q::new(1.into(),2.into()))];
     let mut r=request(json!([law("joint",json!([fraction([0,9,0],1,2),fraction([9,0,1],1,2)]))]),
@@ -144,14 +185,14 @@ fn exact_joint_oracle_residues_dated_phases_caps_and_all_fourteen_acks() {
 }
 #[test]
 fn persistent_cohort_mixture_is_not_a_product_of_daily_mixtures() {
-    let coin=|a,b| json!([fraction([a,0,0],1,2),fraction([b,0,0],1,2)]);
-    let mut m=model(json!([{"id":"cohort","kind":"finite","outcomesByCohort":[coin(0,10),coin(20,30),coin(0,0),coin(0,0)]}]),
+    let coin=|a,b| (0..6).map(|i| fraction([if i%2==0 {a} else {b},0,0],1,6)).collect::<Vec<_>>();
+    let mut m=model(json!([{"id":"cohort","kind":"finite","outcomesByCohort":[coin(0,10),coin(620,630),coin(0,0),coin(0,0)]}]),
         json!([event(1,"cohort",1),event(2,"cohort",1)]));
     m.priors=vec![wire(&Q::new(1.into(),2.into())),wire(&Q::new(1.into(),2.into())),wire(&Q::zero()),wire(&Q::zero())];
-    let mut r=from_model(m,[0;3],[8;3]);
+    let mut r=from_model(m,[0;3],[128;3]);
     let actual=through(&mut r,2);
     let exact=BTreeMap::from([([0,0,0],Q::new(1.into(),8.into())),([1,0,0],Q::new(1.into(),4.into())),([2,0,0],Q::new(1.into(),8.into())),
-        ([4,0,0],Q::new(1.into(),8.into())),([5,0,0],Q::new(1.into(),4.into())),([6,0,0],Q::new(1.into(),8.into()))]);
+        ([124,0,0],Q::new(1.into(),8.into())),([125,0,0],Q::new(1.into(),4.into())),([126,0,0],Q::new(1.into(),8.into()))]);
     assert_l1(&actual[&2],&exact);
     assert!(actual[&2].get(&[3,0,0]).copied().unwrap_or(0.0)<1e-10);
 }
@@ -245,6 +286,41 @@ fn nonreplacement_physical_board_remains_joint() {
     }
     assert_l1(&actual[&1],&exact);
     assert!(r.work.ledger.scalar[Category::Physical as usize]>r.work.host);
+}
+
+#[test]
+fn pooled_tickets_and_box_shapes_preserve_persistent_mixture() {
+    fn choose(n: usize, k: usize) -> i64 {
+        if k > n { return 0; }
+        (0..k).fold(1,|a,i| a*(n-i) as i64/(i+1) as i64)
+    }
+    let mut m = model_with_classes(json!([]),json!([
+        event(1,"dispatch-board-v1",1),event(1,"regular-box-v1",2),
+        event(2,"dispatch-board-v1",1),event(2,"box-ii-v1",2)]),json!([
+        {"weight":1,"keep":false,"raw":[0,0,0,0,0]},
+        {"weight":1,"keep":true,"raw":[2,2,2,0,0]},
+        {"weight":1,"keep":false,"raw":[0,0,0,0,0]}]));
+    m.priors = [1,1,0,0].map(|n| wire(&Q::new(n.into(),2.into()))).to_vec();
+    let mut r = from_model(m,[39,9,9],[3,3,3]);
+    let actual = through(&mut r,2);
+    let reg = vec![([3,0,0],Q::new(4.into(),5.into())),([0,1,0],Q::new(1.into(),5.into()))];
+    let ii = vec![([5,0,0],Q::new(7.into(),10.into())),([0,2,0],Q::new(1.into(),5.into())),([0,0,2],Q::new(1.into(),10.into()))];
+    let mut expected = BTreeMap::new();
+    for reroll in [false,true] {
+        let mut draw = Vec::new();
+        for k in 0..=4 {
+            let mass = Q::new((choose(4,k)*choose(8,4-k)).into(),choose(12,4).into());
+            if reroll {
+                for j in 0..=4-k {
+                    draw.push(([(2*(j+k)) as u64;3],&mass * Q::new((choose(4-k,j)*choose(8,4-k-j)).into(),choose(12-k,4-k).into())));
+                }
+            } else { draw.push(([(2*k) as u64;3],mass)); }
+        }
+        for (key,p) in oracle([39,9,9],[3;3],&[draw.clone(),draw,reg.clone(),reg.clone(),ii.clone(),ii.clone()]) {
+            *expected.entry(key).or_insert_with(Q::zero) += p * Q::new(1.into(),2.into());
+        }
+    }
+    assert_l1(&actual[&2],&expected);
 }
 
 #[test]
