@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { add, div, fromWire, ONE, q, sum, toNumber } from '../../shared/certifiedRational.ts';
-import { assertCertifiedRuntimeSupplySnapshot, certifiedCohortWeights, certifiedRecurringRate, expectedCertifiedRefs } from '../../shared/certifiedSupply.ts';
+import { assertCertifiedRuntimeSupplySnapshot, certifiedCohortWeights, certifiedRecurringRate, expectedCertifiedRefs, viewCertifiedSupplySnapshot } from '../../shared/certifiedSupply.ts';
 import { validateConditionalSupplyDocument } from '../../shared/conditionalSupplyDocument.ts';
 import { GAME_DAY_MS } from '../../shared/gameDay.ts';
 import previewTrust from '../../preview-gateway/trust.json' with { type: 'json' };
@@ -63,6 +63,18 @@ it('prices only receipts strictly before round 44 Day 3 and preserves the condit
   expect(afterWindow.map(e => e.refs)).toEqual(expectedTimes.map(at =>
     baseSnapshot.events.filter(e => e.at === at).flatMap(e => e.refs)));
   expect(extended.epochs.every(e => e.at < cutoff)).toBe(true);
+
+  const liveAsOf = '2026-12-02T06:33:44.756Z';
+  const viewedBase = viewCertifiedSupplySnapshot(baseSnapshot, liveAsOf);
+  expect(viewedBase.coverage.future.complete).toBe(false);
+  expect(viewedBase.coverage.future.missing).toEqual(['authority_coverage']);
+  const viewedModel = compileComparisonModel({ ...context, asOf: liveAsOf, baseSnapshot: viewedBase });
+  expect(viewedModel.raid).toMatchObject({ round: 44, cutoff: Date.parse('2026-12-12T05:00:00+09:00'), status: 'estimated' });
+  expect(viewedModel.epochs.length).toBeGreaterThan(0);
+  const missingRules = compileComparisonModel({ ...context, asOf: liveAsOf, baseSnapshot: {
+    ...viewedBase, coverage: { ...viewedBase.coverage, future: { ...viewedBase.coverage.future, missing: ['authority_coverage', 'reward_rules'] } },
+  } });
+  expect(missingRules.raid).toBeNull();
 });
 
 it('runs all policies, reuses configured supply across stock edits, and drops it on cutoff change and clear', async () => {

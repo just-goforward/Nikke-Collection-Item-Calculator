@@ -19,7 +19,11 @@ export function comparisonForecast(context: PreviewComparisonContext) {
     round: round.round, status: round.status,
     cutoff: Date.parse(`${round.startGameDate}T05:00:00+09:00`) + 2 * GAME_DAY_MS,
   })).filter(r => r.cutoff > asOf).sort((a, b) => a.cutoff - b.cutoff)[0];
-  const raid = context.mode !== 'legacy-d0' && next && next.status !== 'unverified' && base.coverage.future.complete &&
+  // viewCertifiedSupplySnapshot flags a 56-day future window with authority_coverage
+  // whenever today+57d exceeds authorityUntil, even when the next raid Day 3 cutoff is covered.
+  const futureCovered = base.coverage.future.complete || base.coverage.future.missing.every(reason =>
+    reason === 'authority_coverage' || (context.mode === 'conditional-joint' && !!joint && reason === 'source_authority_expired'));
+  const raid = context.mode !== 'legacy-d0' && next && next.status !== 'unverified' && futureCovered &&
     asOf >= Date.parse(base.coverage.from) && next.cutoff < until ? { ...next, status: next.status } : null;
   const key = JSON.stringify([context.mode, asOf, base.revision, base.sourceHash, joint?.revision,
     joint?.sourceHash, joint?.coverage.from, joint?.coverage.until, raid?.round, raid?.cutoff]);
