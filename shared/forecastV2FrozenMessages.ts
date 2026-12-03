@@ -1,11 +1,24 @@
-// Goldens copied verbatim from the pre-split renderer (commit 6d51486).
-//
-// Every entry records the exact embed description and button set that renderer produced.
-// The refactor that split the renderer into `compose` + per-kind bodies must not change
-// one byte of output, so these strings are stored, not recomputed — a regression shows up
-// as a diff against a frozen expectation rather than as agreement with the new code.
-//
-// Regenerating them would defeat the purpose: only do it when a message change is intended.
+const post = "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)";
+const noLink = "원문 링크 확인 필요";
+const check = "공지 원문을 확인해 주세요.";
+const undecided = "자동 판단을 마치지 못했습니다.";
+const overlap = "기존 콜라보 일정과 기간이 겹쳐 새 일정인지 같은 일정인지 확정하지 못했습니다.";
+const guess = "🤔 **추정** 10/23(금) 11:00 ~ 10/23(금) 16:00";
+const quarter = "🤔 **추정** 10/23(금) 11:00 ~ 11/27(금) 16:00";
+const expiry = "⏰ 만료 11/01(일) 09:00 · 누르지 않으면 달력은 바뀌지 않습니다.";
+const reminderAction = "원래 확정 요청에서 공지에 맞는 버튼을 누르세요.";
+const dateAction = "공지와 일치하는 지급일을 누르세요. [오늘]";
+const soloAction = "[일정 수정]에 공지의 시작·종료를 입력하세요. 무관한 공지면 [관련 없음]을 누르세요.";
+const collabAction = "맞는 일정이 없으면 [일정 수정]에 시작·종료를 입력하세요.";
+const maintenanceAction = "공지의 시작·종료를 [일정 수정]에 입력하세요.";
+const dateReason = "지급일 후보가 여러 개라 지급일 하나를 확정하지 못했습니다.";
+const requestText = (goal: string, reason: string, action: string, facts = "", source = post, warning = "") =>
+  `**스테이징 달력 확정 요청**${warning}\n\n${source}\n**${goal}**${reason ? ` · ${reason}` : ""}\n${facts ? `${facts}\n` : ""}👉 **지금 할 일** ${action}\n${expiry}`;
+const reminderText = (goal: string, reason = check, facts = "") =>
+  `**스테이징 달력 확정 대기 알림**${facts ? `\n\n${post}` : `\n${noLink}\n\n🔎 결정 대기 알림`}\n**${goal}** · ${reason}\n${facts ? `${facts}\n` : ""}👉 **지금 할 일** ${reminderAction}${facts ? `\n${expiry}` : ""}`;
+const reportText = (action: string, facts = "") =>
+  `**스테이징 일정 변경 검토**\n\n🔎 [중단](https://game.naver.com/lounge/nikke/board/detail/1) · 게시 11/01(일) 09:00\n**일정 변경 확인** · 중단·재개 공지는 일정을 자동으로 바꾸지 않습니다.\n${facts ? `${facts}\n` : ""}👉 **지금 할 일** ${action}`;
+const reportEdit = "공지의 변경 구간을 확인해 [일정 수정]으로 시작·종료를 직접 입력해 주세요. 근거가 무관하면 [관련 없음].";
 
 export type FrozenMessage = {
   name: string;
@@ -32,7 +45,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 보상 지급일 확정\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 지급일 후보를 아래 버튼으로 모았습니다.\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 아래 버튼에서 맞는 지급일을 골라 주세요. 후보에 없으면 공지의 지급일을 다시 확인해 주세요.\n만료 11/01(일) 09:00 KST",
+        requestText("보상 지급일 확정", check, dateAction),
       buttons: [{ label: "오늘", custom_id: "fv2:s:opt:one:7:a" }],
     },
   },
@@ -51,7 +64,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 보상 지급일 확정\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 10/23(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: 지급일 후보가 여러 개라 지급일 하나를 확정하지 못했습니다.\n👉 해 주실 일: 아래 버튼에서 맞는 지급일을 골라 주세요. 후보에 없으면 공지의 지급일을 다시 확인해 주세요.\n만료 11/01(일) 09:00 KST",
+        requestText("보상 지급일 확정", dateReason, dateAction, guess),
       buttons: [{ label: "오늘", custom_id: "fv2:s:opt:one:7:a" }],
     },
   },
@@ -61,7 +74,7 @@ export const frozenMessages: FrozenMessage[] = [
     payload: { decisionRequestId: "one", type: "grant_date" },
     expected: {
       description:
-        "🔎 결정 대기 알림\n하려던 일: 보상 지급일 확정\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.",
+        reminderText("보상 지급일 확정"),
     },
   },
   {
@@ -77,7 +90,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 보상 지급일 확정\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 10/23(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: 자동 판단을 마치지 못했습니다.\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.\n만료 11/01(일) 09:00 KST",
+        reminderText("보상 지급일 확정", undecided, guess),
     },
   },
   {
@@ -94,7 +107,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 보상 지급일 확정\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 11/27(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: 기존 콜라보 일정과 기간이 겹쳐 새 일정인지 같은 일정인지 확정하지 못했습니다.\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.\n만료 11/01(일) 09:00 KST",
+        reminderText("보상 지급일 확정", overlap, quarter),
     },
   },
   {
@@ -111,7 +124,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 지급 수량 확인\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 지급일 후보를 아래 버튼으로 모았습니다.\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 별도로 더 지급된 것이면 , 기존 수량을 고치는 것이면 .\n만료 11/01(일) 09:00 KST",
+        requestText("지급 수량 확인", check, "[오늘]"),
       buttons: [{ label: "오늘", custom_id: "fv2:s:opt:one:7:a" }],
     },
   },
@@ -130,7 +143,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 지급 수량 확인\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 10/23(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: 같은 날 지급 수량이 이미 달력에 있는 값과 달라 별도 지급인지 정정인지 확인이 필요합니다.\n👉 해 주실 일: 별도로 더 지급된 것이면 , 기존 수량을 고치는 것이면 .\n만료 11/01(일) 09:00 KST",
+        requestText("지급 수량 확인", "같은 날 지급 수량이 이미 달력에 있는 값과 달라 별도 지급인지 정정인지 확인이 필요합니다.", "[오늘]", guess),
       buttons: [{ label: "오늘", custom_id: "fv2:s:opt:one:7:a" }],
     },
   },
@@ -140,7 +153,7 @@ export const frozenMessages: FrozenMessage[] = [
     payload: { decisionRequestId: "one", type: "grant_quantity" },
     expected: {
       description:
-        "🔎 결정 대기 알림\n하려던 일: 지급 수량 확인\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.",
+        reminderText("지급 수량 확인"),
     },
   },
   {
@@ -156,7 +169,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 지급 수량 확인\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 10/23(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: 자동 판단을 마치지 못했습니다.\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.\n만료 11/01(일) 09:00 KST",
+        reminderText("지급 수량 확인", undecided, guess),
     },
   },
   {
@@ -173,7 +186,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 지급 수량 확인\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 11/27(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: 기존 콜라보 일정과 기간이 겹쳐 새 일정인지 같은 일정인지 확정하지 못했습니다.\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.\n만료 11/01(일) 09:00 KST",
+        reminderText("지급 수량 확인", overlap, quarter),
     },
   },
   {
@@ -190,7 +203,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 솔로 레이드 일정 확정\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 공지의 진행 기간을 확인해 [일정 수정]으로 시작·종료를 직접 입력해 주세요. 무관한 공지면 [관련 없음].\n만료 11/01(일) 09:00 KST",
+        requestText("솔로 레이드 일정 확정", check, soloAction),
       buttons: [
         { label: "일정 수정", custom_id: "fv2:s:bedit:one:7" },
         { label: "관련 없음", custom_id: "fv2:s:bno:one:7" },
@@ -212,7 +225,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 솔로 레이드 일정 확정\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 10/23(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: 솔로 레이드 진행 기간(시작·종료)을 확정하지 못했습니다.\n👉 해 주실 일: 공지의 진행 기간을 확인해 [일정 수정]으로 시작·종료를 직접 입력해 주세요. 무관한 공지면 [관련 없음].\n만료 11/01(일) 09:00 KST",
+        requestText("솔로 레이드 일정 확정", "솔로 레이드 진행 기간(시작·종료)을 확정하지 못했습니다.", soloAction, guess),
       buttons: [
         { label: "일정 수정", custom_id: "fv2:s:bedit:one:7" },
         { label: "관련 없음", custom_id: "fv2:s:bno:one:7" },
@@ -225,7 +238,7 @@ export const frozenMessages: FrozenMessage[] = [
     payload: { decisionRequestId: "one", type: "solo_review" },
     expected: {
       description:
-        "🔎 결정 대기 알림\n하려던 일: 솔로 레이드 일정 확정\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.",
+        reminderText("솔로 레이드 일정 확정"),
     },
   },
   {
@@ -241,7 +254,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 솔로 레이드 일정 확정\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 10/23(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: 자동 판단을 마치지 못했습니다.\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.\n만료 11/01(일) 09:00 KST",
+        reminderText("솔로 레이드 일정 확정", undecided, guess),
     },
   },
   {
@@ -258,7 +271,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 솔로 레이드 일정 확정\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 11/27(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: 기존 콜라보 일정과 기간이 겹쳐 새 일정인지 같은 일정인지 확정하지 못했습니다.\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.\n만료 11/01(일) 09:00 KST",
+        reminderText("솔로 레이드 일정 확정", overlap, quarter),
     },
   },
   {
@@ -275,7 +288,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 콜라보 일정 확정\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 아래 버튼에 맞는 시작 일정이 있으면 고르고, 없으면 [일정 수정]으로 시작·종료를 직접 입력해 주세요.\n만료 11/01(일) 09:00 KST",
+        requestText("콜라보 일정 확정", check, collabAction),
       buttons: [{ label: "일정 수정", custom_id: "fv2:s:bedit:one:7" }],
     },
   },
@@ -294,7 +307,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 콜라보 일정 확정\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 10/23(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: 콜라보 시작 시각('점검 완료 후' 등)을 확정하지 못했습니다.\n👉 해 주실 일: 아래 버튼에 맞는 시작 일정이 있으면 고르고, 없으면 [일정 수정]으로 시작·종료를 직접 입력해 주세요.\n만료 11/01(일) 09:00 KST",
+        requestText("콜라보 일정 확정", "콜라보 시작 시각('점검 완료 후' 등)을 확정하지 못했습니다.", collabAction, guess),
       buttons: [{ label: "일정 수정", custom_id: "fv2:s:bedit:one:7" }],
     },
   },
@@ -304,7 +317,7 @@ export const frozenMessages: FrozenMessage[] = [
     payload: { decisionRequestId: "one", type: "collaboration" },
     expected: {
       description:
-        "🔎 결정 대기 알림\n하려던 일: 콜라보 일정 확정\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.",
+        reminderText("콜라보 일정 확정"),
     },
   },
   {
@@ -320,7 +333,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 콜라보 일정 확정\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 10/23(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: 자동 판단을 마치지 못했습니다.\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.\n만료 11/01(일) 09:00 KST",
+        reminderText("콜라보 일정 확정", undecided, guess),
     },
   },
   {
@@ -337,7 +350,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 콜라보 일정 확정\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 11/27(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: 기존 콜라보 일정과 기간이 겹쳐 새 일정인지 같은 일정인지 확정하지 못했습니다.\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.\n만료 11/01(일) 09:00 KST",
+        reminderText("콜라보 일정 확정", overlap, quarter),
     },
   },
   {
@@ -354,7 +367,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 점검 일정 확정\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 공지의 점검 일시를 확인해 [일정 수정]으로 시작·종료를 입력해 주세요. 점검과 무관하면 .\n만료 11/01(일) 09:00 KST",
+        requestText("점검 일정 확정", check, maintenanceAction),
       buttons: [{ label: "일정 수정", custom_id: "fv2:s:bedit:one:7" }],
     },
   },
@@ -373,7 +386,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 점검 일정 확정\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 10/23(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: 점검 공지에서 점검 일시(시작·종료)를 읽지 못했습니다.\n👉 해 주실 일: 공지의 점검 일시를 확인해 [일정 수정]으로 시작·종료를 입력해 주세요. 점검과 무관하면 .\n만료 11/01(일) 09:00 KST",
+        requestText("점검 일정 확정", "점검 공지에서 점검 일시(시작·종료)를 읽지 못했습니다.", maintenanceAction, guess),
       buttons: [{ label: "일정 수정", custom_id: "fv2:s:bedit:one:7" }],
     },
   },
@@ -383,7 +396,7 @@ export const frozenMessages: FrozenMessage[] = [
     payload: { decisionRequestId: "one", type: "maintenance" },
     expected: {
       description:
-        "🔎 결정 대기 알림\n하려던 일: 점검 일정 확정\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.",
+        reminderText("점검 일정 확정"),
     },
   },
   {
@@ -399,7 +412,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 점검 일정 확정\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 10/23(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: 자동 판단을 마치지 못했습니다.\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.\n만료 11/01(일) 09:00 KST",
+        reminderText("점검 일정 확정", undecided, guess),
     },
   },
   {
@@ -416,7 +429,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 점검 일정 확정\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 11/27(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: 기존 콜라보 일정과 기간이 겹쳐 새 일정인지 같은 일정인지 확정하지 못했습니다.\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.\n만료 11/01(일) 09:00 KST",
+        reminderText("점검 일정 확정", overlap, quarter),
     },
   },
   {
@@ -434,7 +447,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 보상 지급일 확정\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 지급일 후보를 아래 버튼으로 모았습니다.\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 아래 버튼에서 맞는 지급일을 골라 주세요. 후보에 없으면 공지의 지급일을 다시 확인해 주세요.\n만료 11/01(일) 09:00 KST",
+        requestText("보상 지급일 확정", check, dateAction, "", `🔎 [${"가".repeat(200)}](https://game.naver.com/lounge/nikke/board/detail/1)`),
       buttons: [{ label: "오늘", custom_id: "fv2:s:opt:one:7:a" }],
     },
   },
@@ -452,7 +465,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 @​everyone \\*\\*공지\\*\\*\n하려던 일: 보상 지급일 확정\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 지급일 후보를 아래 버튼으로 모았습니다.\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 아래 버튼에서 맞는 지급일을 골라 주세요. 후보에 없으면 공지의 지급일을 다시 확인해 주세요.\n만료 11/01(일) 09:00 KST",
+        requestText("보상 지급일 확정", check, dateAction, "", "🔎 @​everyone \\*\\*공지\\*\\*", `\n${noLink}`),
       buttons: [{ label: "오늘", custom_id: "fv2:s:opt:one:7:a" }],
     },
   },
@@ -472,7 +485,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 보상 지급일 확정\n✅ 확인한 것: 확인 0 · 확인 1 · 확인 2 · 확인 3 · 확인 4 · 확인 5\n🤔 추측한 것: 읽은 후보 후보 0 · 후보 1 · 후보 2 · 후보 3 · 후보 4 · 후보 5\n❌ 막힌 이유: 지급일 후보가 여러 개라 지급일 하나를 확정하지 못했습니다.\n👉 해 주실 일: 아래 버튼에서 맞는 지급일을 골라 주세요. 후보에 없으면 공지의 지급일을 다시 확인해 주세요.\n만료 11/01(일) 09:00 KST",
+        requestText("보상 지급일 확정", dateReason, dateAction, "✅ **확인한 것** 확인 0 · 확인 1 · 확인 2 · 확인 3 · 확인 4 · 확인 5\n🤔 **추정** 후보 0 · 후보 1 · 후보 2 · 후보 3 · 후보 4 · 후보 5"),
       buttons: [{ label: "오늘", custom_id: "fv2:s:opt:one:7:a" }],
     },
   },
@@ -491,7 +504,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 보상 지급일 확정\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 지급일 후보를 아래 버튼으로 모았습니다.\n❌ 막힌 이유: [없는 버튼]과 [일정 수정] 안내\n👉 해 주실 일: 아래 버튼에서 맞는 지급일을 골라 주세요. 후보에 없으면 공지의 지급일을 다시 확인해 주세요.\n만료 11/01(일) 09:00 KST",
+        requestText("보상 지급일 확정", "", dateAction),
       buttons: [{ label: "오늘", custom_id: "fv2:s:opt:one:7:a" }],
     },
   },
@@ -509,7 +522,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [@​everyone \\*\\*공지\\*\\*](https://game.naver.com/lounge/nikke/board/detail/1)\n하려던 일: 보상 지급일 확정\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 지급일 후보를 아래 버튼으로 모았습니다.\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 아래 버튼에서 맞는 지급일을 골라 주세요. 후보에 없으면 공지의 지급일을 다시 확인해 주세요.\n만료 11/01(일) 09:00 KST",
+        requestText("보상 지급일 확정", check, dateAction),
       buttons: [{ label: "오늘", custom_id: "fv2:s:opt:one:7:a" }],
     },
   },
@@ -519,7 +532,7 @@ export const frozenMessages: FrozenMessage[] = [
     payload: { decisionRequestId: "one" },
     expected: {
       description:
-        "🔎 결정 대기 알림\n하려던 일: 결정 대기 중인 요청 확인\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.",
+        reminderText("결정 대기 중인 요청 확인"),
     },
   },
   {
@@ -528,7 +541,7 @@ export const frozenMessages: FrozenMessage[] = [
     payload: { decisionRequestId: "one" },
     expected: {
       description:
-        "🔎 결정 대기 알림\n하려던 일: 결정 대기 중인 요청 확인\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.",
+        reminderText("결정 대기 중인 요청 확인"),
     },
   },
   {
@@ -537,7 +550,7 @@ export const frozenMessages: FrozenMessage[] = [
     payload: { decisionRequestId: "one", type: "collaboration" },
     expected: {
       description:
-        "🔎 결정 대기 알림\n하려던 일: 콜라보 일정 확정\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.",
+        reminderText("콜라보 일정 확정"),
     },
   },
   {
@@ -550,7 +563,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 결정 대기 알림\n하려던 일: 콜라보 일정 확정\n✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n🤔 추측한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다\n❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다\n👉 해 주실 일: 원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.",
+        reminderText("콜라보 일정 확정"),
     },
   },
   {
@@ -566,7 +579,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [중단](https://game.naver.com/lounge/nikke/board/detail/1) · 게시 11/01(일) 09:00\n하려던 일: B 게시판의 일정 변경 근거를 달력에 반영할지 확인\n✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다\n🤔 추측한 것: 공지에서 구간을 읽지 못해 직접 입력이 필요합니다.\n❌ 막힌 이유: B 게시판 공지는 근거 자료일 뿐이라 자동으로 확정하지 않았습니다.\n👉 해 주실 일: 공지의 변경 구간을 확인해 [일정 수정]으로 시작·종료를 직접 입력해 주세요. 근거가 무관하면 [관련 없음].",
+        reportText(reportEdit),
       buttons: [
         { label: "일정 수정", custom_id: "fv2:s:bedit:one:7" },
         { label: "관련 없음", custom_id: "fv2:s:bno:one:7" },
@@ -587,7 +600,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [중단](https://game.naver.com/lounge/nikke/board/detail/1) · 게시 11/01(일) 09:00\n하려던 일: B 게시판의 일정 변경 근거를 달력에 반영할지 확인\n✅ 확인한 것: 중단: 시각 미확정\n🤔 추측한 것: 이 일정(10/23(금) 11:00 ~ 10/23(금) 16:00)으로 하면 될까요?\n❌ 막힌 이유: B 게시판 공지는 근거 자료일 뿐이라 자동으로 확정하지 않았습니다.\n👉 해 주실 일: 추출한 일정이 맞으면 [이 일정으로 확정], 다르면 [일정 수정]으로 직접 입력, 근거가 무관하면 [관련 없음].",
+        reportText("추출한 일정이 맞으면 [이 일정으로 확정], 다르면 [일정 수정]으로 직접 입력, 근거가 무관하면 [관련 없음].", `✅ **확인한 것** 중단: 시각 미확정\n${guess}`),
       buttons: [
         { label: "이 일정으로 확정", custom_id: "fv2:s:bok:one:7" },
         { label: "일정 수정", custom_id: "fv2:s:bedit:one:7" },
@@ -609,7 +622,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [중단](https://game.naver.com/lounge/nikke/board/detail/1) · 게시 11/01(일) 09:00\n하려던 일: B 게시판의 일정 변경 근거를 달력에 반영할지 확인\n✅ 확인한 것: 중단: 시각 미확정\n🤔 추측한 것: 읽은 구간: 중단: 시각 미확정\n❌ 막힌 이유: B 게시판 공지는 근거 자료일 뿐이라 자동으로 확정하지 않았습니다.\n👉 해 주실 일: 공지의 변경 구간을 확인해 [일정 수정]으로 시작·종료를 직접 입력해 주세요. 근거가 무관하면 [관련 없음].",
+        reportText(reportEdit, "✅ **확인한 것** 중단: 시각 미확정"),
       buttons: [
         { label: "일정 수정", custom_id: "fv2:s:bedit:one:7" },
         { label: "관련 없음", custom_id: "fv2:s:bno:one:7" },
@@ -704,7 +717,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🔎 [중단](https://game.naver.com/lounge/nikke/board/detail/1) · 게시 11/01(일) 09:00\n하려던 일: B 게시판의 일정 변경 근거를 달력에 반영할지 확인\n✅ 확인한 것: 중단: 시각 미확정 · 중단: 시각 미확정 · 중단: 시각 미확정 · 중단: 시각 미확정 · 중단: 시각 미확정 · 중단: 시각 미확정 · 외 64건\n🤔 추측한 것: 읽은 구간: 중단: 시각 미확정 / 중단: 시각 미확정 / 중단: 시각 미확정 / 중단: 시각 미확정 / 중단: 시각 미확정 / 중단: 시각 미확정 / 중단: 시각 미확정 / 중단: 시각 미확정 / 중단: 시각 미확정 / 중단: 시각 미확정 / 중단: 시각 미확정 / 중단: 시각 미확…\n❌ 막힌 이유: B 게시판 공지는 근거 자료일 뿐이라 자동으로 확정하지 않았습니다.\n👉 해 주실 일: 공지의 변경 구간을 확인해 [일정 수정]으로 시작·종료를 직접 입력해 주세요. 근거가 무관하면 [관련 없음].",
+        reportText(reportEdit, `✅ **확인한 것** ${"중단: 시각 미확정 · ".repeat(6)}+64건`),
       buttons: [
         { label: "일정 수정", custom_id: "fv2:s:bedit:one:7" },
         { label: "관련 없음", custom_id: "fv2:s:bno:one:7" },
@@ -722,7 +735,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🗓 달력 변경 (rev 2)\n• 의미 있는 변경 없음\n\n[달력 보기](https://forecast-admin-staging.nikkecollection.com/?rev=2#gd-2026-10-18)",
+        "🗓 **스테이징 달력이 바뀌었습니다** · 변경 0건\n[달력에서 전체 보기](https://forecast-admin-staging.nikkecollection.com/?rev=2#gd-2026-10-18)",
     },
   },
   {
@@ -752,7 +765,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🗓 달력 변경 (rev 9)\n• 추가 [솔로] 솔로 1: 없음 → 2026-10-18\n• 변경 [콜라보] 콜라보: 10/23(금) 11:00 ~ 10/23(금) 16:00 → 10/23(금) 11:00 ~ 10/23(금) 16:00\n• 추가 [지급] 10/18(일): 없음 → 10/18(일) 관리 키트 II 3 · 상자 4\n• 삭제 [점검] 점검: plain label → 없음\n\n[달력 보기](https://forecast-admin-staging.nikkecollection.com/?rev=9#gd-2026-10-18)",
+        "🗓 **스테이징 달력이 바뀌었습니다** · 변경 4건\n➕ 솔로 · 솔로 1: 10/18(일)\n✏️ 콜라보 · 콜라보: 10/23(금) 11:00~16:00 → 10/23(금) 11:00~16:00\n➕ 지급 · 10/18(일): 10/18(일) 관리 키트 II 3 · 상자 4\n🗑 점검 · 점검: plain label\n[달력에서 전체 보기](https://forecast-admin-staging.nikkecollection.com/?rev=9#gd-2026-10-18)",
     },
   },
   {
@@ -775,7 +788,7 @@ export const frozenMessages: FrozenMessage[] = [
     },
     expected: {
       description:
-        "🗓 달력 변경 (rev 2)\n• 변경 [지급] xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…(생략)\n[달력 보기](https://forecast-admin-staging.nikkecollection.com/?rev=2#gd-2026-10-18)",
+        `🗓 **스테이징 달력이 바뀌었습니다** · 변경 1건\n✏️ 지급 · ${"x".repeat(159)}…: 1 → 2\n[달력에서 전체 보기](https://forecast-admin-staging.nikkecollection.com/?rev=2#gd-2026-10-18)`,
     },
   },
 ];

@@ -1,8 +1,11 @@
 import { errorCode } from "../../shared/errorCodes.ts";
-import { publicNoticeUrl } from "../../shared/forecastV2Messages.ts";
 import { publicationBytesHash as sha256Hex } from "../../shared/forecastPublicationBytes.ts";
 import { assertUsageAllowed } from "../../shared/usageGuard.ts";
 import type { InteractionRouterEnv } from "./types.ts";
+import {
+  dirtyMessage, isMessageTerminal, registerMessage, withMessageEdit,
+} from "../../shared/forecast-publication/presentation.ts";
+import { decisionOutcome, renderForecastV2Notification, type ForecastV2NotificationKind } from "../../shared/forecastV2Notifications.ts";
 
 type DecisionPayload = {
   env: "staging" | "production";
@@ -132,7 +135,7 @@ function authorizeType(interaction: V2Interaction, modal: boolean) {
     (modal
       ? interaction.type !== 5
       : interaction.type !== 3 || interaction.data?.component_type !== 2) ||
-    (modal && !/^[A-Za-z0-9._-]{1,512}$/.test(interaction.token ?? ""))
+    !/^[A-Za-z0-9._-]{1,512}$/.test(interaction.token ?? "")
   )
     throw new Error("invalid_type");
 }
@@ -145,6 +148,9 @@ async function readDecision(db: D1Database, { decisionId, action, option }: Acti
       payload_hash: string;
       event_id: string | null;
       type: string;
+      status: string;
+      expires_at: string;
+      expected_calendar_revision: number;
     }>();
   if (!request || (await sha256Hex(request.payload_json)) !== request.payload_hash)
     throw new Error("invalid_request");
@@ -154,7 +160,7 @@ async function readDecision(db: D1Database, { decisionId, action, option }: Acti
     payload.eventId !== request.event_id ||
     !/^[0-9a-f]{64}$/.test(payload.sourceHash) ||
     !Array.isArray(payload.options) ||
-    !permitsAction(request.type, action, payload, option)
+    !(action === "opt" && /^page_\d+$/.test(option ?? "")) && !permitsAction(request.type, action, payload, option)
   )
     throw new Error("invalid_payload");
   return { request, payload };
@@ -171,7 +177,12 @@ const currentSource = `json_type(payload_json,'$.feedIds')='array'
             AND v.version_id=(SELECT latest.version_id FROM forecast_v2_post_versions latest
               WHERE latest.feed_id=v.feed_id
               ORDER BY julianday(latest.updated_date) DESC,julianday(latest.fetched_at) DESC,latest.version_id DESC LIMIT 1)
-        ))`;
+        ))
+      AND NOT EXISTS(SELECT 1 FROM json_each(payload_json,'$.options') option
+        WHERE json_extract(option.value,'$.eventId') IS NOT NULL
+          AND json_extract(option.value,'$.expectedRevision') IS NOT NULL
+          AND json_extract(option.value,'$.expectedRevision')<>COALESCE(
+            (SELECT revision FROM forecast_v2_calendar_heads h WHERE h.event_id=json_extract(option.value,'$.eventId')),0))`;
 
 async function commitDecision(
   db: D1Database,
@@ -188,7 +199,9 @@ async function commitDecision(
       AND event_id IS json_extract(payload_json,'$.eventId')
       AND COALESCE((SELECT revision FROM forecast_v2_calendar_heads h WHERE h.event_id=forecast_v2_decision_requests.event_id),0)=?
       AND EXISTS(SELECT 1 FROM forecast_v2_notification_outbox o WHERE o.decision_id=forecast_v2_decision_requests.decision_id
-        AND o.state='sent' AND o.message_id=? AND o.channel_id=? AND o.channel_role='approval')`;
+        AND o.state='sent' AND o.message_id=? AND o.channel_id=? AND o.channel_role='approval')
+      AND NOT EXISTS(SELECT 1 FROM forecast_runtime_message_lifecycle l
+        WHERE l.environment='staging' AND l.channel_id=? AND l.message_id=? AND l.state!='open')`;
   const args = [
     decisionId,
     now,
@@ -197,6 +210,8 @@ async function commitDecision(
     revision,
     interaction.message?.id,
     env.DISCORD_APPROVAL_CHANNEL_ID,
+    env.DISCORD_APPROVAL_CHANNEL_ID,
+    interaction.message?.id,
   ];
   await assertUsageAllowed(env.USAGE_GUARD_DB, "staging_automation");
   const statements = [
@@ -255,7 +270,7 @@ function editModal({ decisionId, revision }: Action, payload: DecisionPayload) {
     title: "일정 수정",
     components: ["start", "end"].map((key) => ({
       type: 18,
-      label: key === "start" ? "시작 (KST)" : "종료 (KST)",
+      label: key === "start" ? "시작 (한국 시간)" : "종료 (한국 시간)",
       component: {
         type: 4,
         custom_id: key,
@@ -269,72 +284,27 @@ function editModal({ decisionId, revision }: Action, payload: DecisionPayload) {
     })),
   });
 }
-/** The webhook PATCH result is advisory; an unread body discard failure must not mask the
- * already-recorded decision, so it is logged instead of rejected. */
-async function discardDiscordBody(response: Response) {
-  try {
-    await response.body?.cancel();
-  } catch (error) {
-    console.warn(
-      JSON.stringify({
-        event: "v2_message_body_discard_failed",
-        code: errorCode(error),
-      }),
-    );
-  }
-}
 
 function outcomeResponse(
   result: DecisionResult,
   payload: DecisionPayload,
-  modal: boolean,
   interaction: V2Interaction,
   env: InteractionRouterEnv,
   context: Pick<ExecutionContext, "waitUntil">,
 ) {
-  const outcome =
-    result.action === "edit"
-      ? `일정 수정: ${result.startAt} → ${result.endAt}`
-      : result.action === "opt"
-        ? `선택: ${result.optionId}`
-        : result.action === "bok"
-          ? "추출 일정 확정"
-          : "관련 없음";
-  const decidedAtKst = new Date(Date.parse(result.decidedAt) + 9 * 60 * 60 * 1000)
-    .toISOString()
-    .replace("T", " ")
-    .slice(0, 19);
-  const title = payload.title.slice(0, 300).replace(/([\\`*_~|<>[\]])/g, "\\$1").replace(/[\r\n]/g, " ");
-  const url = publicNoticeUrl(payload.url);
-  const source = url.length <= 500 ? `\n${url}` : "";
-  const content = `${outcome}\n관리자 결정이 기록되었습니다. 다음 처리에서 반영됩니다.\n결정 기록: ${decidedAtKst} KST\n요청: ${title}${source}`;
-  if (!modal) return reply(7, { content, embeds: [], components: [] });
-  context.waitUntil(
-    fetch(
-      `https://discord.com/api/v10/webhooks/${env.DISCORD_APPLICATION_ID}/${encodeURIComponent(interaction.token ?? "")}/messages/@original`,
-      {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ content, embeds: [], components: [], allowed_mentions: { parse: [] } }),
-        signal: AbortSignal.timeout(8000),
-      },
-    )
-      .then(async (response) => {
-        await discardDiscordBody(response);
-        if (!response.ok)
-          console.warn(
-            JSON.stringify({ event: "v2_message_update_failed", code: response.status }),
-          );
-      })
-      .catch((error) => {
-        console.warn(
-          JSON.stringify({
-            event: "v2_message_update_failed",
-            code: errorCode(error),
-          }),
-        );
-      }),
-  );
+  const content = decisionOutcome(payload, result);
+  const address = { environment: "staging" as const, channelId: env.DISCORD_APPROVAL_CHANNEL_ID, messageId: interaction.message!.id! };
+  context.waitUntil(withMessageEdit(env.STAGING_FORECAST_DB, address, Date.now(), async () => ({
+    content, components: [], allowed_mentions: { parse: [] },
+  }), (message) => fetch(
+    `https://discord.com/api/v10/webhooks/${env.DISCORD_APPLICATION_ID}/${encodeURIComponent(interaction.token ?? "")}/messages/@original`,
+    {
+      method: "PATCH", headers: { "content-type": "application/json" },
+      body: JSON.stringify(message), signal: AbortSignal.timeout(8000),
+    },
+  )).catch((error) => {
+    console.warn(JSON.stringify({ event: "v2_message_update_failed", code: errorCode(error) }));
+  }));
   return reply(6, {});
 }
 export async function handleV2Interaction(
@@ -347,7 +317,40 @@ export async function handleV2Interaction(
     authorizeIdentity(interaction, env);
     authorizeType(interaction, action.modal);
     const db = env.STAGING_FORECAST_DB;
+    if (env.STAGING_PUBLICATION_MODE !== "enabled") return denied();
+    const address = { environment: "staging" as const, channelId: env.DISCORD_APPROVAL_CHANNEL_ID, messageId: interaction.message!.id! };
+    const binding = await db.prepare(`SELECT 1 FROM forecast_v2_notification_outbox o JOIN forecast_v2_decision_requests d ON d.decision_id=o.decision_id
+      WHERE o.decision_id=? AND o.state='sent' AND o.channel_role='approval' AND o.message_id=? AND o.channel_id=?
+        AND json_extract(d.payload_json,'$.env')='staging'`)
+      .bind(action.decisionId, address.messageId, address.channelId).first();
+    if (!binding || await isMessageTerminal(db, address)) return denied();
+    await registerMessage(db, { ...address, kind: "v2" }, Date.now());
     const { request, payload } = await readDecision(db, action);
+    if (action.action === "opt" && /^page_\d+$/.test(action.option ?? "")) {
+      const page = Number(action.option!.slice(5));
+      if (!Number.isSafeInteger(page)) return denied();
+      const current = await currentNavigation(db, action, interaction, env);
+      if (!current) return denied();
+      // Validate the requested page before persisting presentation state.
+      renderForecastV2Notification(current.kind, JSON.parse(current.payload_json), {
+        environment: "staging", expectedRevision: action.revision, idempotencyKey: current.idempotency_key, decisionPage: page,
+      });
+      await db.prepare(`UPDATE forecast_runtime_message_lifecycle SET decision_page=?
+        WHERE environment='staging' AND channel_id=? AND message_id=? AND state='open'`)
+        .bind(page, address.channelId, address.messageId).run();
+      context.waitUntil(withMessageEdit(db, address, Date.now(), async () => {
+        const notification = await currentNavigation(db, action, interaction, env);
+        if (!notification) return { content: "이 확정 요청은 더 이상 유효하지 않습니다.", components: [], allowed_mentions: { parse: [] } };
+        return { content: "", ...renderForecastV2Notification(notification.kind, JSON.parse(notification.payload_json), {
+          environment: "staging", expectedRevision: action.revision, idempotencyKey: notification.idempotency_key, decisionPage: page,
+        }) };
+      }, (message) => fetch(
+        `https://discord.com/api/v10/webhooks/${env.DISCORD_APPLICATION_ID}/${encodeURIComponent(interaction.token ?? "")}/messages/@original`,
+        { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(message), signal: AbortSignal.timeout(8000) },
+      )).catch((error) => console.warn(JSON.stringify({ event: "v2_message_update_failed", code: errorCode(error) }))));
+      return reply(6, {});
+    }
+    await dirtyMessage(db, address, Date.now());
     // Read-only repair of a resolved decision is not another decision. Keep the
     // original actor, source/version, revision and sent-message binding fences.
     const recorded = await db.prepare(`SELECT result_json FROM forecast_v2_decision_results
@@ -363,14 +366,19 @@ export async function handleV2Interaction(
         interaction.message?.id, env.DISCORD_APPROVAL_CHANNEL_ID)
       .first<{ result_json: string }>();
     if (recorded)
-      return outcomeResponse(JSON.parse(recorded.result_json) as DecisionResult, payload, action.modal, interaction, env, context);
+      return outcomeResponse(JSON.parse(recorded.result_json) as DecisionResult, payload, interaction, env, context);
+    if (request.status !== "pending" || Date.parse(request.expires_at) <= Date.now() || request.expected_calendar_revision !== action.revision) return denied();
     const now = new Date().toISOString();
     const result = decisionResult(interaction, env, action, now);
     if (!(await commitDecision(db, interaction, env, action, request.payload_hash, now, result)))
       return denied();
     if (!result) return editModal(action, payload);
-    return outcomeResponse(result, payload, action.modal, interaction, env, context);
+    return outcomeResponse(result, payload, interaction, env, context);
   } catch (error) {
+    if (error instanceof Error && error.message === "invalid_time")
+      return reply(4, { content: "한국 시간을 YYYY-MM-DD HH:mm 형식으로 입력하세요. 날짜와 시각도 확인해 주세요.", flags: 64 });
+    if (error instanceof Error && error.message === "invalid_range")
+      return reply(4, { content: "종료 시각은 시작 시각보다 늦어야 합니다. 일정을 다시 입력하세요.", flags: 64 });
     if (error instanceof Error && error.message === "source_changed")
       return reply(4, {
         content: "공지가 수정되어 이 결정은 더 이상 유효하지 않습니다",
@@ -386,4 +394,19 @@ export async function handleV2Interaction(
     );
     return denied();
   }
+}
+
+async function currentNavigation(db: D1Database, action: Action, interaction: V2Interaction, env: InteractionRouterEnv) {
+  return db.prepare(`SELECT o.kind,o.payload_json,o.idempotency_key FROM forecast_v2_notification_outbox o
+    JOIN forecast_v2_decision_requests d ON d.decision_id=o.decision_id
+    WHERE o.decision_id=? AND o.state='sent' AND o.message_id=? AND o.channel_id=? AND o.channel_role='approval'
+      AND o.kind IN ('decision_request','b_report')
+      AND d.status='pending' AND julianday(d.expires_at)>julianday('now') AND d.expected_calendar_revision=?
+      AND d.expected_calendar_revision=COALESCE((SELECT revision FROM forecast_v2_calendar_heads h WHERE h.event_id=d.event_id),0)
+      AND EXISTS(SELECT 1 FROM forecast_v2_decision_requests WHERE decision_id=d.decision_id AND ${currentSource})
+      AND NOT EXISTS(SELECT 1 FROM forecast_runtime_message_lifecycle l
+        WHERE l.environment='staging' AND l.channel_id=o.channel_id AND l.message_id=o.message_id AND l.state!='open')
+    ORDER BY o.created_at DESC LIMIT 1`)
+    .bind(action.decisionId, interaction.message?.id, env.DISCORD_APPROVAL_CHANNEL_ID, action.revision)
+    .first<{ kind: ForecastV2NotificationKind; payload_json: string; idempotency_key: string }>();
 }

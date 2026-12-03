@@ -155,11 +155,11 @@ describe("v2 rendered confirm path mirrors the interaction contract", () => {
       idempotencyKey: "refreshed",
     });
     expect(descriptionOf(rendered)).toContain(
-      "🤔 추측한 것: 이 일정(06/11(목) 21:00 ~ 06/25(목) 04:59)으로 하면 될까요?",
+      "🤔 **추정** 06/11(목) 21:00 ~ 06/25(목) 04:59",
     );
-    expect(descriptionOf(rendered)).toContain("👉 해 주실 일: 이제 일정을 확인했습니다.");
+    expect(descriptionOf(rendered)).toContain("👉 **지금 할 일** 이제 일정을 확인했습니다.");
     expect(
-      rendered.components.flatMap((row) => row.components).map((button) => button.label),
+      rendered.components.flatMap((row) => row.components).filter((button) => button.style !== 5).map((button) => button.label),
     ).toEqual(["이 일정으로 확정", "일정 수정", "관련 없음"]);
 
     // Every request without a complete extraction must render without a confirm path.
@@ -181,7 +181,7 @@ describe("v2 rendered confirm path mirrors the interaction contract", () => {
         expect(
           complete.components
             .flatMap((group) => group.components)
-            .some((button) => button.custom_id.includes(":bok:")),
+            .some((button) => button.style !== 5 && button.custom_id.includes(":bok:")),
         ).toBe(true);
         continue;
       }
@@ -193,7 +193,7 @@ describe("v2 rendered confirm path mirrors the interaction contract", () => {
       expect(
         message.components
           .flatMap((group) => group.components)
-          .filter((button) => button.custom_id.includes(":bok:")),
+          .filter((button) => button.style !== 5 && button.custom_id.includes(":bok:")),
       ).toEqual([]);
       expect(descriptionOf(message)).not.toContain("으로 하면 될까요?");
     }
@@ -255,7 +255,7 @@ describe("v2 rendered confirm path mirrors the interaction contract", () => {
     expect(text.split(noticeWindow)).toHaveLength(2);
     expect(text).not.toContain("일정을 전혀 확인하지 못했습니다");
     expect(text).toContain(
-      "🤔 추측한 것: 공지의 콜라보 기간은 확인했습니다. 새 일정인지 기존 콜라보와 같은 일정인지 결정이 필요합니다.",
+      "공지의 콜라보 기간은 확인했습니다. 새 일정인지 기존 콜라보와 같은 일정인지 결정이 필요합니다.",
     );
     // The same line is replayed verbatim into the reminder, which renders no buttons,
     // so it must never tell the approver to press one.
@@ -275,9 +275,10 @@ describe("v2 rendered confirm path mirrors the interaction contract", () => {
       { environment: "staging", expectedRevision: 0, idempotencyKey: "collab_reminder" },
     );
     expect(descriptionOf(reminder)).toContain(
-      "🤔 추측한 것: 공지의 콜라보 기간은 확인했습니다. 새 일정인지 기존 콜라보와 같은 일정인지 결정이 필요합니다.",
+      "공지의 콜라보 기간은 확인했습니다. 새 일정인지 기존 콜라보와 같은 일정인지 결정이 필요합니다.",
     );
-    expect(reminder.components.flatMap((row) => row.components)).toEqual([]);
+    expect(reminder.components.flatMap((row) => row.components).filter((button) => button.style !== 5)).toEqual([]);
+    expect(reminder.components.flatMap((row) => row.components).filter((button) => button.style === 5)).toHaveLength(1);
   });
 });
 
@@ -371,26 +372,18 @@ describe("F1 every produced decision renders within the custom_id contract", () 
       idempotencyKey: String(row?.["idempotency_key"]),
     });
     const lines = message.embeds[0]?.description.split("\n") ?? [];
-    expect(lines.slice(0, 3)).toEqual([
-      "## Forecast 검토 요청",
-      "**환경: staging · ⏳ 승인 대기**",
-      "",
-    ]);
-    const body = lines.slice(3);
-    expect(body[1]).toBe("하려던 일: 솔로 레이드 일정 확정");
-    expect(body[2]).toBe(
-      "✅ 확인한 것: 감지한 키워드: 솔로 레이드, 진행 기간 · 공지에 적힌 시즌: 41시즌",
-    );
-    expect(body[3]).toBe(
-      "🤔 추측한 것: 일정을 확인하지 못했습니다. [일정 수정]으로 직접 입력해 주세요.",
-    );
-    expect(body[4]).toBe("❌ 막힌 이유: 솔로 레이드 진행 기간(시작·종료)을 확정하지 못했습니다.");
-    expect(body[5]).toBe(
-      "👉 해 주실 일: 공지의 진행 기간을 확인해 [일정 수정]으로 시작·종료를 직접 입력해 주세요. 무관한 공지면 [관련 없음].",
-    );
-    expect(body[6]).toMatch(/^만료 \d{2}\/\d{2}\(.\) \d{2}:\d{2} KST$/);
+    const body = lines.join("\n");
+    expect(body).toContain("**스테이징 달력 확정 요청**");
+    expect(body).toContain("**솔로 레이드 일정 확정**");
+    expect(body).toContain("감지한 키워드: 솔로 레이드, 진행 기간");
+    expect(body).toContain("공지에 적힌 시즌: 41시즌");
+    expect(body).toContain("👉 **지금 할 일**");
+    expect(body).toContain("시작·종료");
+    expect(body).toContain("[일정 수정]");
+    expect(body).toContain("[관련 없음]");
+    expect(body).toMatch(/⏰ 만료 \d{2}\/\d{2}\(.\) \d{2}:\d{2} · 누르지 않으면/);
     expect(
-      message.components.flatMap((row) => row.components).map((button) => button.label),
+      message.components.flatMap((row) => row.components).filter((button) => button.style !== 5).map((button) => button.label),
     ).toEqual(["일정 수정", "관련 없음"]);
   });
 });

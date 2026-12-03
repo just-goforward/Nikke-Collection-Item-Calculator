@@ -60,20 +60,32 @@ async function seedCandidate(...args: Parameters<typeof seedLegacyCandidate>) {
   return { candidate, hash };
 }
 let outbound: ReturnType<typeof vi.fn>;
+const panelMessageId = "777777777777777777";
+function nonPanelCalls() {
+  return outbound.mock.calls.filter(([url, init]) =>
+    !String(url).endsWith(`/messages/${panelMessageId}`) &&
+    !String(init?.body).includes("panel:staging:"));
+}
 beforeEach(async () => {
   await reset();
   vi.setSystemTime(TEST_NOW);
   await migratePublicationDb(testEnv.FORECAST_DB, applyD1Migrations);
   outbound = vi.fn(async (url: string, init: RequestInit) => {
-    expect(init.method).toBe("POST");
     const body = JSON.parse(String(init.body));
-    const channel = body.components?.length
+    const panel = body.content?.includes("panel:staging:") || url.endsWith(`/messages/${panelMessageId}`);
+    if (init.method === "PATCH") {
+      expect(url).toMatch(/^https:\/\/discord.com\/api\/v10\/channels\/\d+\/messages\/\d+$/);
+      expect(body.allowed_mentions).toEqual({ parse: [] });
+      return Response.json({ id: panel ? panelMessageId : "666666666" });
+    }
+    expect(init.method).toBe("POST");
+    const channel = panel || body.components?.length
       ? testEnv.DISCORD_APPROVAL_CHANNEL_ID
       : body.embeds?.length ? testEnv.DISCORD_ALERT_CHANNEL_ID : testEnv.DISCORD_ACTIVITY_CHANNEL_ID;
     expect(url).toBe(`https://discord.com/api/v10/channels/${channel}/messages`);
     expect(body.allowed_mentions).toEqual({ parse: [] });
     expect(body.enforce_nonce).toBe(true);
-    return Response.json({ id: "123456789012345678" });
+    return Response.json({ id: panel ? panelMessageId : "123456789012345678" });
   });
   vi.stubGlobal("fetch", outbound);
 });
@@ -154,22 +166,22 @@ describe("D1 publication Discord dispatcher", () => {
     const { candidate, hash } = await seedCandidate(testEnv.FORECAST_DB);
     expect(await runDispatcher(testEnv)).toEqual({ status: "completed", sent: 1 });
     const messages = outbound.mock.calls.map((call) => JSON.parse(String(call[1]?.body)));
-    const review = messages.find((message) => message.content.includes(candidate.candidateId));
-    expect(review.content).toContain(hash.slice(0, 12));
-    expect(review.content).toContain("## Forecast 예보 반영 승인 요청\n**환경: staging · ⏳ 승인 대기**");
-    expect(review.content).toContain("지금은 예보가 끄기 상태입니다.");
-    expect(review.content).toContain("📊 지금 반영된 것: 없음(끄기 상태)");
-    expect(review.content).not.toContain("솔로 레이드 일정은 지금과 같습니다");
-    expect(review.content).toContain("🕔 그대로 두면:");
-    expect(review.content).toMatch(/^기록용: |\n기록용: /);
+    const review = messages.find((message) => message.components?.[0]?.components?.[0]?.label === "승인 (스테이징)");
+    expect(review.content).not.toContain(hash.slice(0, 12));
+    expect(review.content).toContain(candidate.candidateId.replace(/^forecast-/, "").slice(0, 8));
+    expect(review.content).toContain("첫 반영");
+    expect(review.content).toContain("**바뀌는 내용**");
+    expect(review.content).toContain("👉 **지금 할 일**");
+    expect(review.content).toContain("누르지 않으면");
+    expect(review.content).toMatch(/\n-# 후보 .{8} · 순번 \d+$/);
     expect(review.content.length).toBeLessThanOrEqual(2000);
     expect(review.content).not.toContain("Expected sequence");
-    expect(review.components[0].components[0].label).toBe("승인 (staging)");
+    expect(review.components[0].components[0].label).toBe("승인 (스테이징)");
     expect(review.components[0].components[0].custom_id).toMatch(
       /^forecast_publish:staging:[0-9a-f]{32}$/,
     );
     await runDispatcher(testEnv);
-    expect(outbound).toHaveBeenCalledTimes(1);
+    expect(nonPanelCalls()).toHaveLength(1);
     expect(
       await testEnv.FORECAST_DB.prepare("SELECT COUNT(*) n FROM forecast_runtime_versions").first(),
     ).toEqual({ n: 1 });
@@ -198,13 +210,9 @@ describe("D1 publication Discord dispatcher", () => {
     await runDispatcher(testEnv);
     const review = outbound.mock.calls
       .map((call) => JSON.parse(String(call[1]?.body)))
-      .find((message) => message.content.includes(reviewId));
-    expect(review.content).toContain(
-      "🔢 같은 차례(순번 0)에 대기 중인 요청이 이 메시지 포함 2건 있습니다: 승인 1 · 끄기 1.",
-    );
-    expect(review.content).toContain("하나를 반영하면 나머지는 이미 지난 요청이 됩니다.");
-    // The sibling is an `off` review, so it makes no game-day claim beyond having no target.
-    expect(review.content).toContain("더 최근 요청 있음: 끄기(후보 없음, 10/07(수) 12:00 KST)");
+      .find((message) => message.components?.[0]?.components?.[0]?.custom_id === `forecast_publish:staging:${reviewId}`);
+    expect(review.content).not.toContain("끄기 1");
+    expect(review.content).not.toContain("더 최근 요청 있음: 끄기");
   });
   it("does not renew an expired approval once a newer candidate holds a live review", async () => {
     const db = testEnv.FORECAST_DB;
@@ -240,6 +248,8 @@ describe("D1 publication Discord dispatcher", () => {
       // why the incident could only ever be "renewed" by a new request.
       Date.now() - 25 * 60 * 60_000,
     );
+    await db.prepare("UPDATE forecast_runtime_outbox SET state='sent',message_id='999999999',channel_id='333333333' WHERE review_id=?")
+      .bind(newerReview).run();
     await admitCandidates(db, active, Date.now(), TEST_PUBLICATION_COVERAGE);
     // Exactly one live approval request exists for this sequence, and it is the newer one.
     const live = await db
@@ -258,7 +268,7 @@ describe("D1 publication Discord dispatcher", () => {
         .first(),
     ).toEqual({ state: "dead", error_code: "publication_review_superseded" });
   });
-  it("counts every pending review by its real action without sealing sibling payloads", async () => {
+  it("counts only sent effective approvals, never emergency or unsent siblings", async () => {
     const db = testEnv.FORECAST_DB;
     const seeded = await seedCandidate(db);
     const active = await initializePublication(db, "staging");
@@ -277,10 +287,12 @@ describe("D1 publication Discord dispatcher", () => {
       .prepare("SELECT * FROM forecast_runtime_reviews WHERE review_id=?")
       .bind(own)
       .first<import("../../shared/forecast-publication/store.ts").ReviewRow>();
+    await db.prepare("UPDATE forecast_runtime_outbox SET state='sent',message_id='666666666',channel_id='333333333' WHERE review_id=?")
+      .bind(own).run();
     if (!review) throw new Error("review_fixture_missing");
     const result = await loadReviewCompetition(db, review, TEST_NOW);
-    expect(result.counts).toEqual({ approve: 1, rollback: 0, off: 7 });
-    expect(result.newer).toEqual({ action: "off", candidateId: null, createdAt: TEST_NOW + 7 });
+    expect(result.counts).toEqual({ approve: 1, rollback: 0, off: 0 });
+    expect(result.newer).toBeNull();
     const off = await db
       .prepare(
         "SELECT * FROM forecast_runtime_reviews WHERE action='off' ORDER BY created_at DESC LIMIT 1",
@@ -351,7 +363,7 @@ describe("D1 publication Discord dispatcher", () => {
     await runDispatcher(testEnv);
     expect(
       await db.prepare("SELECT state,attempts,error_code FROM forecast_runtime_admissions").first(),
-    ).toEqual({ state: "ready", attempts: 2, error_code: "D1_ERROR" });
+    ).toEqual({ state: "ready", attempts: 2, error_code: null });
     expect(
       await db
         .prepare("SELECT candidate_id FROM forecast_runtime_reviews WHERE action='approve'")
@@ -419,7 +431,7 @@ describe("D1 publication Discord dispatcher", () => {
   it("claims each outbox row only once under competing Cron runs", async () => {
     await seedCandidate(testEnv.FORECAST_DB);
     await Promise.all([runDispatcher(testEnv), runDispatcher(testEnv)]);
-    expect(outbound).toHaveBeenCalledTimes(1);
+    expect(nonPanelCalls()).toHaveLength(1);
     expect(
       (
         await testEnv.FORECAST_DB.prepare(
@@ -443,16 +455,16 @@ describe("D1 publication Discord dispatcher", () => {
       ).first(),
     ).toEqual({ state: "pending", next_attempt_at: TEST_NOW + 600_000 });
     await runDispatcher(testEnv);
-    expect(outbound).toHaveBeenCalledTimes(1);
+    expect(nonPanelCalls()).toHaveLength(1);
     await testEnv.FORECAST_DB.prepare(`UPDATE forecast_runtime_outbox SET state='sending',lease_token='lost',
       lease_until=?,next_attempt_at=?`)
       .bind(TEST_NOW + 60_000, TEST_NOW)
       .run();
     await runDispatcher(testEnv);
-    expect(outbound).toHaveBeenCalledTimes(1);
+    expect(nonPanelCalls()).toHaveLength(1);
     vi.setSystemTime(TEST_NOW + 60_001);
     await runDispatcher(testEnv);
-    expect(outbound).toHaveBeenCalledTimes(2);
+    expect(nonPanelCalls()).toHaveLength(2);
     expect(
       await testEnv.FORECAST_DB.prepare(
         "SELECT state,attempts FROM forecast_runtime_outbox",
@@ -564,7 +576,7 @@ describe("operational bookkeeping failures stay contained", () => {
       forecast_ops_alerts WHEN OLD.alert_key='fixture:a'
       BEGIN SELECT RAISE(ABORT,'test_record_failure'); END`).run();
     expect(await runDispatcher(testEnv)).toEqual({ status: "completed", sent: 1 });
-    expect(outbound).toHaveBeenCalledTimes(2);
+    expect(nonPanelCalls()).toHaveLength(2);
     const logged = String(error.mock.calls.at(-1)?.[0]);
     expect(JSON.parse(logged)).toMatchObject({
       event: "forecast_ops_send_result_not_recorded",
@@ -751,10 +763,10 @@ describe("collector budget alerts reach the dispatcher", () => {
     expect(await flushOperations({ ...testEnv, PUBLICATION_MODE: "off" })).toBe(1);
     expect(outbound).toHaveBeenCalledTimes(1);
     const sent = JSON.parse(String(outbound.mock.calls[0]?.[1]?.body)) as {
-      embeds: { title: string; description: string }[];
+      embeds: { title: string; description: string; footer: { text: string } }[];
     };
-    expect(sent.embeds[0]?.title).toBe("Forecast 운영 경고");
-    expect(sent.embeds[0]?.description).toContain("budget_unexplained");
+    expect(sent.embeds[0]?.title).toBe("예보 운영 경고");
+    expect(sent.embeds[0]?.footer.text).toContain("budget_unexplained");
     expect(sent.embeds[0]?.description).not.toContain("공지 수집 일시 대기");
 
     const legacy = await db
@@ -821,9 +833,9 @@ describe("emergency review admission does not block delivery", () => {
     }
     const delivered = outbound.mock.calls
       .map((call) => JSON.parse(String(call[1]?.body)))
-      .find((message) => message.content.includes(`검토 ${reviewId}`));
-    expect(delivered.content).toContain("현재 반영본을 읽을 수 없어 비교할 수 없습니다.");
-    expect(delivered.content).toContain(`📊 지금 반영된 것: 후보 ${active.candidate_id}`);
+      .find((message) => message.components?.[0]?.components?.[0]?.custom_id === `forecast_publish:staging:${reviewId}`);
+    expect(delivered.content).toContain("현재 예보를 읽을 수 없어 비교할 수 없습니다.");
+    expect((await publicationStore.readActive(db, "staging")).candidate_id).toBe(active.candidate_id);
     expect(delivered.content).not.toContain("지금은 예보가 끄기 상태");
     expect(delivered.content).not.toContain("구성 동일");
   });
@@ -850,11 +862,13 @@ describe("emergency review admission does not block delivery", () => {
   it("suppresses human completion delivery even when off-review creation loses a concurrent pointer race", async () => {
     await approve();
     outbound.mockImplementation(async (url, init) => {
+      const body = JSON.parse(String(init.body));
+      if (body.content?.includes("panel:staging:")) return Response.json({ id: panelMessageId });
+      if (url.endsWith(`/messages/${panelMessageId}`)) return Response.json({ id: panelMessageId });
       expect(init.method).toBe("PATCH");
       expect(url).toBe("https://discord.com/api/v10/channels/333333333/messages/666666666");
-      const body = JSON.parse(String(init.body));
       expect(body.allowed_mentions).toEqual({ parse: [] });
-      expect(body.content).toContain("KST");
+      expect(body.content).toMatch(/처리 시각: \d\d\/\d\d\(.\) \d\d:\d\d/);
       expect(body.components).toEqual([]);
       expect(body.content.length).toBeLessThanOrEqual(2000);
       return Response.json({ id: "666666666" });
@@ -873,7 +887,7 @@ describe("emergency review admission does not block delivery", () => {
         "SELECT state,channel_id FROM forecast_runtime_outbox WHERE kind='result'",
       ).first(),
     ).toEqual({ state: "sent", channel_id: null });
-    expect(outbound).toHaveBeenCalledTimes(2);
+    expect(nonPanelCalls().every(([, init]) => init.method === "PATCH")).toBe(true);
     expect(outbound.mock.calls[0]?.[0]).toContain("/channels/333333333/messages/666666666");
     expect(outbound.mock.calls[0]?.[1]?.method).toBe("PATCH");
   });

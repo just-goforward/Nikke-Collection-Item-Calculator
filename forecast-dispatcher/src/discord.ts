@@ -1,5 +1,6 @@
 import { readBoundedBytes } from "../../shared/boundedHttp.ts";
 import { errorCode } from "../../shared/errorCodes.ts";
+import { environmentName } from "../../shared/forecastDiscordComponents.ts";
 import {
   type BudgetIncidentKind,
   budgetGameDayResetAt,
@@ -39,13 +40,19 @@ export function discordAmbiguous(error: unknown) {
   );
 }
 
+const COMPONENTS: Record<string, string> = { collector: "수집기", dispatcher: "알림 전달기", discord: "디스코드 연동", "github-app": "GitHub 앱", "github-workflow": "GitHub 워크플로" };
+const CONTEXT_LABELS: Record<string, string> = { title: "공지", stream: "수집 대상", used: "사용량", limit: "한도", status: "상태", httpStatus: "응답 상태", count: "건수" };
+const location = (alert: OpsAlertRow) => `${environmentName(alert.environment)} · ${COMPONENTS[alert.component] ?? "예보 서비스"}`;
+const footer = (alert: OpsAlertRow) => ({ text: `오류 코드: ${cleanText(alert.errorCode, 80)}` });
+
 export async function opsAlertMessage(alert: OpsAlertRow) {
   const incident = parseBudgetIncidentKey(alert.alertKey);
   if (incident) return budgetIncidentMessage(alert, incident.kind, incident.gameDay);
   const nonce = await alertNonce(alert, "alert");
   const context = Object.entries(alert.context)
+    .filter(([key, value]) => Object.hasOwn(CONTEXT_LABELS, key) && value !== null)
     .slice(0, 6)
-    .map(([key, value]) => `${cleanText(key, 40)}: ${cleanText(String(value), 180)}`)
+    .map(([key, value]) => `${CONTEXT_LABELS[key]}: ${cleanText(String(value), 180)}`)
     .join("\n");
   return {
     nonce,
@@ -53,17 +60,16 @@ export async function opsAlertMessage(alert: OpsAlertRow) {
     allowed_mentions: { parse: [] as string[] },
     embeds: [
       {
-        title: alert.severity === "critical" ? "Forecast 운영 오류" : "Forecast 운영 경고",
+        title: alert.severity === "critical" ? "예보 운영 오류" : "예보 운영 경고",
         description: [
-          `환경: **${alert.environment}**`,
-          `구성요소: **${cleanText(alert.component, 48)}**`,
-          `오류 코드: \`${cleanText(alert.errorCode, 80)}\``,
+          location(alert),
           `누적 발생: ${alert.occurrenceCount}회`,
           context ? `\n${context}` : "",
         ]
           .filter(Boolean)
           .join("\n"),
         color: alert.severity === "critical" ? 0xe74c3c : 0xf1c40f,
+        footer: footer(alert),
         timestamp: new Date().toISOString(),
       },
     ],
@@ -77,12 +83,9 @@ export async function opsRecoveryMessage(alert: OpsAlertRow) {
     allowed_mentions: { parse: [] as string[] },
     embeds: [
       {
-        title: "Forecast 운영 상태 복구",
-        description: [
-          `환경: **${alert.environment}**`,
-          `구성요소: **${cleanText(alert.component, 48)}**`,
-          `해소된 오류: \`${cleanText(alert.errorCode, 80)}\``,
-        ].join("\n"),
+        title: "예보 운영 복구",
+        description: `${location(alert)} · 오류가 해소되었습니다.`,
+        footer: footer(alert),
         color: 0x2ecc71,
         timestamp: new Date().toISOString(),
       },
@@ -107,8 +110,8 @@ async function budgetIncidentMessage(
   const streams = affectedStreams(alert.context["affectedStreams"]);
   const impact =
     kind === "metadata"
-      ? `다음 한도가 적용될 때까지 새 공지·수정 공지 확인이 멈춥니다(감시: ${streams}).`
-      : `새 공지 본문 확인과 자동 판정이 다음 한도까지 늦어집니다. 본문을 기다리는 감시는 목록 확인도 함께 늦어질 수 있습니다(감시: ${streams}).`;
+      ? `새 공지와 수정 공지 확인을 잠시 멈춥니다(감시: ${streams}).`
+      : `공지 본문과 관련 일정 확인이 늦어집니다(감시: ${streams}).`;
   return {
     // Incident-stable: a later hold only raises the occurrence count, and the same
     // message must not be posted again under a new nonce.
@@ -117,14 +120,14 @@ async function budgetIncidentMessage(
     allowed_mentions: { parse: [] as string[] },
     embeds: [
       {
-        title: "Forecast 운영 경고",
+        title: "공지 수집 일시 대기",
         description: [
-          `**Forecast 공지 수집 일시 대기** · 환경: ${alert.environment}`,
-          `❌ 무슨 일이: ${quota} 승인 오류가 아니라 Naver 요청량을 제한하는 보호 장치입니다.`,
-          `📌 영향: ${impact} 이미 저장된 내용의 승인 처리는 계속됩니다.`,
-          `🕔 자동 재개: ${kstLabel(resetAt)} KST에 새 한도가 적용되고 다음 수집 차례에 자동으로 다시 확인합니다.`,
-          "👉 해 주실 일: 할 일 없음. 이 경고 때문에 승인을 다시 누르지 마세요. 매일 반복되면 운영자가 요청량을 점검해야 합니다.",
+          `${location(alert)} · ${quota}`,
+          `${impact} 저장된 공지는 계속 승인할 수 있습니다.`,
+          `⏰ 자동 재개: ${kstLabel(resetAt)} 이후 첫 수집부터`,
+          "👉 **지금 할 일** 없음. 매일 반복되면 요청량을 확인하세요.",
         ].join("\n"),
+        footer: footer(alert),
         color: 0xf1c40f,
         timestamp: new Date().toISOString(),
       },

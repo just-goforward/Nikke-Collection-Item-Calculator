@@ -1,4 +1,5 @@
 import { renderForecastV2Notification } from "../../../../../shared/forecastV2Notifications";
+import { noticeLinkUrl } from "../../../../../shared/forecastDiscordComponents";
 import { hash } from "../decisions";
 
 // Test helper: renders every outbox row exactly as forecast-dispatcher/src/v2-outbox.ts
@@ -15,6 +16,7 @@ type OutboxRow = {
   payload_hash: string;
   expected_calendar_revision: number | null;
   decision_type: string | null;
+  expires_at: string | null;
 };
 export type RenderReport = {
   rows: number;
@@ -26,7 +28,7 @@ export type RenderReport = {
   problems: string[];
 };
 
-type Payload = { decisionRequestId?: string; options?: { id: string }[] };
+type Payload = { decisionRequestId?: string; options?: { id: string }[]; expiresAt?: string };
 type Environment = "staging" | "production";
 type Rendered = ReturnType<typeof renderForecastV2Notification>;
 
@@ -34,7 +36,7 @@ export async function renderOutbox(db: D1Database): Promise<RenderReport> {
   const rows = (
     await db
       .prepare(`SELECT o.outbox_id,o.idempotency_key,o.kind,o.decision_id,o.payload_json,o.payload_hash,
-      d.expected_calendar_revision,d.type decision_type FROM forecast_v2_notification_outbox o
+      d.expected_calendar_revision,d.expires_at,d.type decision_type FROM forecast_v2_notification_outbox o
       LEFT JOIN forecast_v2_decision_requests d ON d.decision_id=o.decision_id ORDER BY o.created_at,o.outbox_id`)
       .all<OutboxRow>()
   ).results;
@@ -71,18 +73,24 @@ async function checkRow(report: RenderReport, row: OutboxRow) {
   }
   const payload: Payload = JSON.parse(row.payload_json);
   for (const environment of ["staging", "production"] as const) {
-    let rendered: Rendered;
-    try {
-      rendered = renderForecastV2Notification(row.kind, payload, {
-        environment,
-        expectedRevision: row.expected_calendar_revision ?? 0,
-        idempotencyKey: row.idempotency_key,
-      });
-    } catch (error) {
-      report.problems.push(`${where} ${environment}: ${String(error)}`);
-      continue;
+    for (let decisionPage = 0; ; decisionPage++) {
+      let rendered: Rendered;
+      try {
+        rendered = renderForecastV2Notification(row.kind, payload, {
+          environment,
+          expectedRevision: row.expected_calendar_revision ?? 0,
+          idempotencyKey: row.idempotency_key,
+          ...(row.expires_at ? { expiresAt: row.expires_at } : {}),
+          decisionPage,
+        });
+      } catch (error) {
+        report.problems.push(`${where} ${environment}: ${String(error)}`);
+        break;
+      }
+      checkRendered(report, row, payload, environment, rendered);
+      if (!rendered.components.flatMap((group) => group.components).some((button) =>
+        button.style !== 5 && button.custom_id.endsWith(`:page_${decisionPage + 1}`))) break;
     }
-    checkRendered(report, row, payload, environment, rendered);
   }
 }
 
@@ -95,12 +103,17 @@ function checkRendered(
 ) {
   const where = `${row.kind} ${row.outbox_id}`;
   const description = rendered.embeds[0]?.description ?? "";
-  if (!description || description.length > 2000)
+  if (!description || description.length + (rendered.embeds[0]?.footer.text.length ?? 0) > 2000)
     report.problems.push(`${where}: embed description length ${description.length}`);
-  // Every approver message must say what it tried, what blocked it and what to do.
-  if (row.kind !== "calendar_changed")
-    for (const section of ["하려던 일:", "확인한 것:", "추측한 것:", "막힌 이유:", "해 주실 일:"])
-      if (!description.includes(section)) report.problems.push(`${where}: missing ${section}`);
+  const env = environment === "staging" ? "스테이징" : "운영";
+  const title = { calendar_changed: `🗓 **${env} 달력이 바뀌었습니다** · 변경 `,
+    decision_request: `**${env} 달력 확정 요청**`, decision_reminder: `**${env} 달력 확정 대기 알림**`,
+    b_report: `**${env} 일정 변경 검토**` }[row.kind];
+  if (!description.startsWith(title)) report.problems.push(`${where}: missing ${title}`);
+  if (row.kind !== "calendar_changed" && !description.includes("\n👉 **지금 할 일** "))
+    report.problems.push(`${where}: missing action`);
+  if ((payload.expiresAt || row.expires_at) && !/\n⏰ 만료 \d{2}\/\d{2}\([일월화수목금토]\) \d{2}:\d{2} · 누르지 않으면/.test(description))
+    report.problems.push(`${where}: missing expiry`);
   // Raw ISO stamps in any common form ("T" or space separator, optional seconds).
   if (/\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(description))
     report.problems.push(`${where}: raw ISO instant in message`);
@@ -114,9 +127,15 @@ function checkRendered(
   if (rendered.components.length > 5 || rendered.components.some((r) => r.components.length > 5))
     report.problems.push(`${where}: component layout`);
   const buttons = rendered.components.flatMap((r) => r.components);
-  if ((row.kind === "decision_request" || row.kind === "b_report") && !buttons.length)
-    report.problems.push(`${where}: no buttons`);
-  for (const button of buttons) checkCustomId(report, row, payload, environment, button.custom_id);
+  const actions = buttons.filter((button) => button.style !== 5);
+  if ((row.kind === "decision_request" || row.kind === "b_report") && !actions.length)
+    report.problems.push(`${where}: no action buttons`);
+  for (const button of buttons) {
+    if (button.style === 5) {
+      if (noticeLinkUrl(button.url) !== button.url || button.custom_id !== undefined)
+        report.problems.push(`${where}: invalid notice link`);
+    } else checkCustomId(report, row, payload, environment, button.custom_id);
+  }
 }
 
 function checkCustomId(
@@ -140,6 +159,6 @@ function checkCustomId(
     report.problems.push(`${where}: decision ${id}`);
   if (Number(revision) !== row.expected_calendar_revision)
     report.problems.push(`${where}: revision ${id}`);
-  if (action === "opt" && !payload.options?.some((value) => value.id === option))
+  if (action === "opt" && !/^page_\d+$/.test(option ?? "") && !payload.options?.some((value) => value.id === option))
     report.problems.push(`${where}: option ${id}`);
 }

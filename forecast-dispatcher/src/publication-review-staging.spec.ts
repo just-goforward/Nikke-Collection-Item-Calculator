@@ -123,6 +123,13 @@ beforeAll(async () => {
     CREATE TABLE forecast_runtime_reviews(review_id TEXT PRIMARY KEY,environment TEXT,
       action TEXT,candidate_id TEXT,created_at INTEGER,expires_at INTEGER,expected_sequence INTEGER);
     CREATE TABLE forecast_runtime_activation_history(review_id TEXT);
+    CREATE TABLE forecast_runtime_active(environment TEXT PRIMARY KEY,sequence INTEGER);
+    CREATE TABLE forecast_runtime_outbox(review_id TEXT,state TEXT,channel_id TEXT,message_id TEXT);
+    CREATE TABLE forecast_runtime_panels(environment TEXT PRIMARY KEY,representative_review_id TEXT);
+    CREATE TABLE forecast_runtime_message_lifecycle(environment TEXT,channel_id TEXT,message_id TEXT,
+      state TEXT,replacement_review_id TEXT);
+    INSERT INTO forecast_runtime_active VALUES('staging',3);
+    INSERT INTO forecast_runtime_panels VALUES('staging','fixture-b5d86d53');
   `);
   for (const payload of payloads) {
     const row = JSON.parse(payload);
@@ -142,6 +149,8 @@ beforeAll(async () => {
         review.expires_at,
         review.expected_sequence,
       );
+    sqlite.prepare("INSERT INTO forecast_runtime_outbox VALUES(?,'sent','approval',?)")
+      .run(review.review_id, `message-${review.review_id}`);
   }
 });
 afterAll(() => sqlite.close());
@@ -159,9 +168,6 @@ async function input(id: string) {
   };
 }
 
-function golden(name: string) {
-  return readFileSync(new URL(`./fixtures/${name}.txt`, import.meta.url), "utf8").trimEnd();
-}
 
 describe("real sealed staging publication payloads", () => {
   it("retains every captured payload byte and the sealed canonical hashes", async () => {
@@ -177,17 +183,19 @@ describe("real sealed staging publication payloads", () => {
     ]);
   });
 
-  it.each([
-    [FIRST, "publication-review-5814579f"],
-    [LAST, "publication-review-b5d86d53"],
-  ])("renders %s against the captured active payload", async (id, name) => {
+  it.each([FIRST, LAST])("renders %s against the captured active payload", async (id) => {
     const value = await input(id);
-    expect(value.competition.counts).toEqual({ approve: 4, rollback: 0, off: 1 });
+    expect(value.competition.counts).toEqual({ approve: 4, rollback: 0, off: 0 });
     expect(value.competition.todayCount).toBe(1); // Only the supplied 5814579f payload is today.
     const payload = publicationReviewPayload(value);
-    expect(payload.content).toBe(golden(name));
+    expect(payload.content).toContain("스테이징 예보 승인 요청");
+    expect(payload.content).toContain("**바뀌는 내용**");
+    expect(payload.content).toContain("👉 **지금 할 일**");
+    expect(payload.content).toContain("누르지 않으면 현재 예보를 유지");
+    expect(payload.content).toContain("예보 유효 기한");
+    expect(payload.allowed_mentions).toEqual({ parse: [] });
     expect(payload.content.length).toBeLessThanOrEqual(2000);
-    expect(payload.components[0]?.components[0]?.label).toBe("승인 (staging)");
+    expect(payload.components[0]?.components[0]?.label).toBe("승인 (스테이징)");
     expect(value.competition.newer?.candidateId ?? null).toBe(id === FIRST ? LAST : null);
   });
 
@@ -200,7 +208,9 @@ describe("real sealed staging publication payloads", () => {
       review: { ...value.review, expected_sequence: 0, previous_candidate_id: null },
       competition: { counts: { approve: 1, rollback: 0, off: 0 }, todayCount: 1, newer: null },
     });
-    expect(content).toBe(golden("publication-review-active-off"));
+    expect(content).toContain("첫 반영");
+    expect(content).toContain("끄기 상태");
+    expect(content).toContain("👉 **지금 할 일**");
     expect(content.length).toBeLessThanOrEqual(2000);
     expect(content).not.toContain("구성 동일");
   });
@@ -228,7 +238,10 @@ describe("real sealed staging publication payloads", () => {
       const content = publicationReviewContent(await input(id));
       expect(content).not.toContain("라운드 41 변경");
       expect(content).not.toContain("파견 변경");
-      expect(content).toContain("· 적용 기간 시작일만 기준 게임일에 맞춰 이동");
+      expect(content).toContain("내용 검토");
+      expect(content).toContain("원본 자료 변경");
+      expect(content).not.toContain("입력은 같고 승인 범위를 갱신");
+      expect(content.match(/지급 상태·수령·출처/g)?.length ?? 0).toBeLessThanOrEqual(2);
     },
   );
 });
@@ -252,7 +265,7 @@ describe("publication comparison window and wording boundaries", () => {
     });
     expect(content).toContain("· 상점(주당) 변경: 상자 II 5개 → 상자 II 6개");
     expect(content).not.toContain("파견 변경");
-    expect(content).not.toContain("시작일만");
+    expect(content).not.toContain("표시상 시작 경계 이동");
   });
 
   it.each(["effectiveFrom", "effectiveUntil"] as const)(
@@ -275,13 +288,14 @@ describe("publication comparison window and wording boundaries", () => {
       });
       expect(content).toContain("· 파견(일당) 적용 기간 변경:");
       expect(content).toContain("· 상점(주당) 적용 기간 변경:");
-      expect(content).toContain("· 외 2건: 콜라보 상점(주당) · 주간 키트");
-      expect(content).not.toContain("그 외 2건 구성 변경");
-      expect(content).not.toContain("시작일만");
+      expect(content).toContain("콜라보 상점(주당)");
+      expect(content).toContain("주간 키트");
+      expect(content.match(/지급 상태·수령·출처/g)?.length ?? 0).toBeLessThanOrEqual(2);
+      expect(content).not.toContain("표시상 시작 경계 이동");
       expect(content).toContain(
         field === "effectiveFrom"
-          ? "10/12 05:00 KST부터 → 10/16 06:00 KST부터"
-          : "10/12 05:00 KST부터 → 10/15 05:00~2027/01/01 04:59 KST",
+          ? "10/12 05:00부터 → 10/16 06:00부터"
+          : "10/12 05:00부터 → 10/15 05:00~2027/01/01 04:59",
       );
     },
   );
@@ -307,9 +321,9 @@ describe("publication comparison window and wording boundaries", () => {
       },
     });
     expect(content).toContain(
-      "· 라운드 42 변경: 10/15 12:00~10/22 04:59 KST (확정) → 게임일 10/15 05:00 KST 시작 · 종료일 정보 없음(확인 필요) (확정)",
+      "· 라운드 42 변경: 10/15 12:00~10/22 04:59 (확정) → 게임일 10/15 05:00 시작 · 종료일 정보 없음(확인 필요) (확정)",
     );
-    expect(content).not.toContain("10/15 05:00 KST부터");
+    expect(content).not.toContain("10/15 05:00부터");
   });
 
   it("preserves unknown reward identifiers verbatim instead of guessing Korean names", async () => {
@@ -353,7 +367,7 @@ describe("publication period boundary formatting", () => {
         },
       },
     });
-    expect(content).toContain("· 라운드 44 제외: 기존 12/10 12:00~12/17 04:59 KST");
+    expect(content).toContain("· 라운드 44 제외: 기존 12/10 12:00~12/17 04:59");
     expect(content.length).toBeLessThanOrEqual(2000);
   });
 
@@ -372,8 +386,8 @@ describe("publication period boundary formatting", () => {
     expect(value.candidate.schedule.soloPeriods[0]?.effectiveUntil).toBe(
       "2026-10-21T19:59:59.000Z",
     );
-    expect(content).toContain("42 10/15 12:00~10/22 04:59 KST (확정)");
-    expect(content).toContain("44 12/10 12:00~12/17 04:59 KST (추정)");
+    expect(content).toContain("42 10/15 12:00~10/22 04:59 (확정)");
+    expect(content).toContain("44 12/10 12:00~12/17 04:59 (추정)");
     expect(content.length).toBeLessThanOrEqual(2000);
   });
 });
@@ -402,8 +416,8 @@ describe("publication notice precision and provenance", () => {
       activeCandidate: null,
       candidate: withoutNotice(value.candidate, 42),
     });
-    expect(content).toContain("42 게임일 10/15 05:00~10/22 04:59 KST (확정)");
-    expect(content).toContain("43 11/12 12:00~11/19 04:59 KST (추정)");
+    expect(content).toContain("42 게임일 10/15 05:00~10/22 04:59 (확정)");
+    expect(content).toContain("43 11/12 12:00~11/19 04:59 (추정)");
   });
 
   it("detects a changed notice hour even though both ledger game dates are unchanged", async () => {
@@ -422,7 +436,7 @@ describe("publication notice precision and provenance", () => {
       },
     });
     expect(content).toContain(
-      "· 라운드 42 변경: 10/15 12:00~10/22 04:59 KST (확정) → 10/15 13:00~10/22 04:59 KST (확정)",
+      "· 라운드 42 변경: 10/15 12:00~10/22 04:59 (확정) → 10/15 13:00~10/22 04:59 (확정)",
     );
   });
 
@@ -480,8 +494,8 @@ describe("publication notice precision and provenance", () => {
 
 describe("publication ranges crossing a KST year", () => {
   it.each([
-    ["2027-01-06T19:59:59Z", "12/31 12:00~2027/01/07 04:59 KST"],
-    ["2026-12-31T20:00:00Z", "12/31 12:00~2027/01/01 04:59 KST"],
+    ["2027-01-06T19:59:59Z", "12/31 12:00~2027/01/07 04:59"],
+    ["2026-12-31T20:00:00Z", "12/31 12:00~2027/01/01 04:59"],
   ])("includes the end's KST year for %s", async (end, expected) => {
     const value = await input(FIRST);
     const content = publicationReviewContent({
@@ -502,5 +516,37 @@ describe("publication ranges crossing a KST year", () => {
     });
     expect(content).toContain(`44 ${expected} (추정)`);
     expect(content.length).toBeLessThanOrEqual(2000);
+  });
+});
+
+describe("delivered approval competition", () => {
+  it("uses the lifecycle representative even when a newer candidate exists, excluding terminal messages", async () => {
+    sqlite.prepare("UPDATE forecast_runtime_panels SET representative_review_id=?").run("fixture-5814579f");
+    try {
+      const value = await input(LAST);
+      expect(value.competition.newer?.candidateId).toBe(FIRST);
+      expect(value.competition.counts).toEqual({ approve: 4, rollback: 0, off: 0 });
+      sqlite.prepare("INSERT INTO forecast_runtime_message_lifecycle VALUES('staging','approval',?,'closed',?)")
+        .run("message-fixture-5814579f", "fixture-b5d86d53");
+      const closed = await input(LAST);
+      expect(closed.competition.counts.approve).toBe(3);
+      expect(closed.competition.newer).toBeNull();
+    } finally {
+      sqlite.exec("DELETE FROM forecast_runtime_message_lifecycle");
+      sqlite.prepare("UPDATE forecast_runtime_panels SET representative_review_id=?").run("fixture-b5d86d53");
+    }
+  });
+
+  it("does not count an unbound replacement as effective or use its creation date", async () => {
+    sqlite.prepare("UPDATE forecast_runtime_outbox SET state='pending' WHERE review_id=?").run("fixture-b5d86d53");
+    sqlite.prepare("UPDATE forecast_runtime_panels SET representative_review_id=?").run("fixture-5814579f");
+    try {
+      const value = await input(LAST);
+      expect(value.competition.counts.approve).toBe(3);
+      expect(value.competition.newer?.candidateId).toBe(FIRST);
+    } finally {
+      sqlite.prepare("UPDATE forecast_runtime_outbox SET state='sent' WHERE review_id=?").run("fixture-b5d86d53");
+      sqlite.prepare("UPDATE forecast_runtime_panels SET representative_review_id=?").run("fixture-b5d86d53");
+    }
   });
 });

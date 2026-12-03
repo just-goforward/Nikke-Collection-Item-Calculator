@@ -3,6 +3,7 @@ import type { ActiveRow, ReviewRow } from "../../shared/forecast-publication/sto
 import { fixtureCandidate, snapshot } from "./publication-review-fixtures.ts";
 import {
   publicationReviewContent,
+  publicationReviewPayload,
   type ReviewCandidateView,
   translateCandidateWarning,
 } from "./publication-review-message.ts";
@@ -161,17 +162,17 @@ const competition = { counts: { approve: 3, rollback: 0, off: 1 }, todayCount: 1
 
 describe("publication review message", () => {
   it("emphasizes pending action and uses the public Naver post route", () => {
-    const content = publicationReviewContent({
+    const payload = publicationReviewPayload({
       review: review({ action: "rollback" }),
       active, candidate, activeCandidate, competition, now: NOW,
     });
-    expect(content).toContain("## Forecast 이전 후보로 되돌리기 확인");
-    expect(content).toContain("**환경: staging · ⏳ 승인 대기**");
-    expect(content).toContain("https://game.naver.com/lounge/nikke/board/detail/8306665");
-    expect(content).not.toContain("/board/56/detail/");
-    expect(content.indexOf("📊 지금 반영된 것")).toBeLessThan(content.indexOf("**다음 행동**"));
-    expect(content.indexOf("**다음 행동**")).toBeLessThan(content.indexOf("🔗 근거 공지"));
-    expect(content.trim().split("\n").at(-1)).toMatch(/^기록용:/);
+    const content = payload.content;
+    expect(content).toContain("**스테이징 예보 되돌리기 요청**");
+    expect(content).toContain("[되돌리기 (스테이징)]");
+    expect(payload.components.flatMap((row) => row.components).filter((button) => button.style === 5).map((button) => button.url))
+      .toContain("https://game.naver.com/lounge/nikke/board/detail/8306665");
+    expect(content.indexOf("👉 **지금 할 일**")).toBeLessThan(content.indexOf("⏰ 만료"));
+    expect(content.trim().split("\n").at(-1)).toBe("-# 후보 5814579f · 순번 3");
     expect(content.length).toBeLessThanOrEqual(2000);
   });
   it("renders ledger round identities and exclusive end dates against the active candidate", () => {
@@ -184,9 +185,9 @@ describe("publication review message", () => {
       now: NOW,
     });
     expect(content).toContain(
-      "· 라운드 42 변경: 10/22 05:00~10/29 04:59 KST (추정) → 10/15 05:00~10/22 04:59 KST (확정)\n" +
-        "· 라운드 43 변경: 11/19 05:00~11/26 04:59 KST (추정) → 11/12 05:00~11/19 04:59 KST (추정)\n" +
-        "· 라운드 44 추가: 12/10 05:00~12/17 04:59 KST (추정)",
+      "· 라운드 42 변경: 10/22 05:00~10/29 04:59 (추정) → 10/15 05:00~10/22 04:59 (확정)\n" +
+        "· 라운드 43 변경: 11/19 05:00~11/26 04:59 (추정) → 11/12 05:00~11/19 04:59 (추정)\n" +
+        "· 라운드 44 추가: 12/10 05:00~12/17 04:59 (추정)",
     );
     expect(content).toContain("· 변경 없음: 지급·상점·주간 키트·파견·보상 구성 동일");
   });
@@ -202,12 +203,10 @@ describe("publication review message", () => {
     });
     expect(content).toContain("· 지금은 예보가 끄기 상태입니다.");
     expect(content).toContain(
-      "· 라운드: 42 10/15 05:00~10/22 04:59 KST (확정), 43 11/12 05:00~11/19 04:59 KST (추정), 44 12/10 05:00~12/17 04:59 KST (추정)",
+      "· 라운드: 42 10/15 05:00~10/22 04:59 (확정), 43 11/12 05:00~11/19 04:59 (추정), 44 12/10 05:00~12/17 04:59 (추정)",
     );
-    expect(content).toContain("📊 지금 반영된 것: 없음(끄기 상태)");
-    expect(content).toContain(
-      "🔢 같은 차례(순번 3)에 대기 중인 요청이 이 메시지 포함 1건 있습니다: 승인 1.",
-    );
+    expect(content).toContain("누르지 않으면 끄기 상태를 유지합니다");
+    expect(content).toContain("승인 대기 1건");
   });
 
   it("renders rollback and off with their own consequence lines", () => {
@@ -219,10 +218,10 @@ describe("publication review message", () => {
       competition,
       now: NOW,
     });
-    expect(rollback).toContain("## Forecast 이전 후보로 되돌리기 확인\n**환경: staging · ⏳ 승인 대기**");
-    expect(rollback).toContain("**요약**\n지금 반영된 예보를 이전에 승인한 후보로 되돌릴지");
+    expect(rollback).toContain("스테이징 예보 되돌리기 요청");
+    expect(rollback).toContain("다시 확인");
     expect(rollback).toContain(
-      "📌 반영하면 바뀌는 것: 사이트의 예보가 이전 승인본 내용으로 돌아갑니다.",
+      "**바뀌는 내용**\n사이트의 예보가 이전 승인본 내용으로 돌아갑니다.",
     );
     expect(rollback).not.toContain("라운드 42 변경");
 
@@ -234,10 +233,10 @@ describe("publication review message", () => {
       competition,
       now: NOW,
     });
-    expect(off).toContain("## Forecast 예보 끄기 확인\n**환경: staging · ⏳ 승인 대기**");
-    expect(off).toContain("📌 반영하면 바뀌는 것: 사이트에서 예보가 내려가고 끄기 상태가 됩니다.");
+    expect(off).toContain("스테이징 예보 끄기 요청");
+    expect(off).toContain("**바뀌는 내용**\n사이트에서 예보가 내려가고 끄기 상태가 됩니다.");
     expect(off).not.toContain("근거 공지");
-    expect(off).toContain("기록용: 후보 off · 검토");
+    expect(off).toContain("-# 순번 3");
   });
 });
 
@@ -252,7 +251,7 @@ describe("publication review comparison safety", () => {
       now: NOW,
     });
     expect(content).not.toContain("❌");
-    expect(content).toContain("**요약**");
+    expect(content).toContain("스테이징 예보 승인 요청");
   });
 
   it("does not treat an unreadable active candidate as off or as the candidate itself", () => {
@@ -264,10 +263,10 @@ describe("publication review comparison safety", () => {
       competition,
       now: NOW,
     });
-    expect(content).toContain("현재 반영본을 읽을 수 없어 비교할 수 없습니다.");
+    expect(content).toContain("현재 예보를 읽을 수 없어 비교할 수 없습니다.");
     expect(content).not.toContain("지금은 예보가 끄기 상태");
     expect(content).not.toContain("구성 동일");
-    expect(content).toContain("42 10/15 05:00~10/22 04:59 KST (확정)");
+    expect(content).toContain("42 10/15 05:00~10/22 04:59 (확정)");
   });
 
   it("detects a real nested shop quantity change even when round dates match", () => {
@@ -324,7 +323,7 @@ describe("publication review comparison safety", () => {
     expect(content).not.toContain("구성 동일");
   });
 
-  it("names a newer request relative to this message's own creation time", () => {
+  it("names the delivered lifecycle representative rather than claiming the newest candidate wins", () => {
     const content = publicationReviewContent({
       review: review(),
       active,
@@ -336,8 +335,8 @@ describe("publication review comparison safety", () => {
         newer: { action: "approve", createdAt: NOW + 60_000, candidateId: "forecast-newer" },
       },
     });
-    expect(content).toContain("더 최근 요청 있음: 승인(후보 forecast-newer, 10/22(목) 07:07 KST)");
-    expect(content).not.toContain("이 메시지가 가장 최근");
+    expect(content).toContain("다른 후보도 확인하세요");
+    expect(content).not.toContain("가장 최근");
   });
 
   it("states which competing candidates target the game day in progress", () => {
@@ -349,7 +348,7 @@ describe("publication review comparison safety", () => {
       competition: { ...competition, todayCount: 2 },
       now: NOW,
     });
-    expect(withToday).toContain("기준 게임일이 오늘(2026-10-22)인 후보 요청은 2건입니다.");
+    expect(withToday).toContain("오늘 기준 2건");
 
     const noneToday = publicationReviewContent({
       review: review(),
@@ -365,16 +364,14 @@ describe("publication review comparison safety", () => {
       competition: { ...competition, todayCount: 0 },
       now: NOW,
     });
-    expect(noneToday).toContain("기준 게임일이 오늘(2026-10-22)인 후보 요청은 0건입니다.");
+    expect(noneToday).toContain("오늘 기준 0건");
   });
 
   it("translates known warnings and keeps an unknown one verbatim", () => {
-    expect(translateCandidateWarning("Official sources report conflicting schedules.")).toBe(
-      "공식 출처 간 일정이 서로 다릅니다.",
-    );
-    expect(translateCandidateWarning("Some new upstream warning.")).toBe(
-      "Some new upstream warning.",
-    );
+    expect(translateCandidateWarning("Official sources report conflicting schedules.")).toContain("공식 일정 충돌");
+    expect(translateCandidateWarning("Official sources report conflicting schedules.")).toContain("각 출처의 두 기간 대조");
+    expect(translateCandidateWarning("Some new upstream warning.")).toContain("분류되지 않은 경고");
+    expect(translateCandidateWarning("Some new upstream warning.")).toContain("Some new upstream warning.");
     const content = publicationReviewContent({
       review: review(),
       active,
@@ -383,7 +380,8 @@ describe("publication review comparison safety", () => {
       competition,
       now: NOW,
     });
-    expect(content).toContain("⚠️ 후보 경고: Some new upstream warning.");
+    expect(content).toContain("분류되지 않은 경고");
+    expect(content).toMatch(/분류되지 않은 경고 \d+건 · 원문 확인 필요/);
   });
 
   it("omits the warning line when the candidate has none", () => {

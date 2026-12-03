@@ -1,6 +1,7 @@
 import { linkLabel, manualReviewPostLink } from "./forecastManualReview.ts";
-import { type ComposeInput, compose, escapeDisplay, publicNoticeUrl } from "./forecastV2Messages.ts";
+import { type ComposeInput, clip, compose, escapeDisplay } from "./forecastV2Messages.ts";
 import { kstLabel as formatKstLabel, kst } from "./kst.ts";
+import { type DiscordActionButton, type DiscordActionRow, environmentName, noticeLinkButtons, noticeLinkUrl } from "./forecastDiscordComponents.ts";
 
 /** Compatibility entrypoint; the small formatter is shared without a barrel export. */
 export function kstLabel(instant: string): string {
@@ -220,7 +221,7 @@ function validateOptions(options: unknown[], type: string) {
   const limit = WINDOW_OPTION_TYPES.includes(type) ? 24 : 25;
   return (
     options.length <= limit &&
-    options.every((option) => record(option) && id(option["id"]) && text(option["label"])) &&
+    options.every((option) => record(option) && id(option["id"]) && !/^page_\d+$/.test(option["id"]) && text(option["label"])) &&
     new Set(options.map((option) => (option as { id: string }).id)).size === options.length
   );
 }
@@ -294,11 +295,13 @@ export function forecastV2CustomId(
     throw new Error("v2_custom_id_invalid");
   return value;
 }
-type DiscordButton = { type: number; style: number; label: string; custom_id: string };
-type RenderContext = {
+export type RenderContext = {
   environment: "staging" | "production";
   expectedRevision: number;
   idempotencyKey: string;
+  /** Zero-based action page. Navigation never changes a decision. */
+  decisionPage?: number;
+  expiresAt?: string;
 };
 type ButtonAction = "opt" | "bok" | "bedit" | "bno";
 type PushButton = (decision: string, action: ButtonAction, label: string, option?: string) => void;
@@ -311,16 +314,34 @@ export function renderForecastV2Notification<K extends ForecastV2NotificationKin
   if (!validateForecastV2Payload(kind, input)) throw new Error("v2_payload_invalid");
   if (!/^[A-Za-z0-9_:.-]{1,180}$/.test(context.idempotencyKey))
     throw new Error("v2_idempotency_key_invalid");
-  const buttons: DiscordButton[] = [];
+  const buttons: DiscordActionButton[] = [];
   const body = bodyFor(kind, input, context, buttons);
   const marker = `ref:${context.idempotencyKey}`;
+  const pages = buttons.length > 20 ? Math.ceil(buttons.length / 18) : 1;
+  const page = context.decisionPage ?? 0;
+  if (!Number.isSafeInteger(page) || page < 0 || page >= pages) throw new Error("v2_decision_page_invalid");
+  const actions = pages > 1 ? buttons.slice(page * 18, (page + 1) * 18) : buttons;
+  if ((kind === "decision_request" || kind === "b_report") && !actions.length)
+    throw new Error("v2_decision_actions_missing");
+  if (pages > 1) {
+    const decision = (input as ForecastV2Payloads["decision_request"]).decisionRequestId;
+    const push = buttonPusher(actions, context);
+    if (page > 0) push(decision, "opt", "이전 선택지", `page_${page - 1}`);
+    if (page + 1 < pages) push(decision, "opt", "다음 선택지", `page_${page + 1}`);
+  }
+  const components: DiscordActionRow[] = Array.from({ length: Math.ceil(actions.length / 5) }, (_, i) => ({
+    type: 1, components: actions.slice(i * 5, i * 5 + 5),
+  }));
+  if (kind !== "calendar_changed") {
+    const source = input as ForecastV2Payloads["decision_reminder"];
+    const links = noticeLinkButtons(source.url ? [{ url: source.url, label: source.title ?? "대상 공지" }] : []);
+    if (kind === "decision_reminder" && links[0]) links[0].label = "공지 원문 보기";
+    if (links.length) components.push({ type: 1, components: links });
+  }
   return {
     allowed_mentions: { parse: [] as string[] },
     embeds: [{ description: cap(body, 2000 - marker.length), footer: { text: marker } }],
-    components: Array.from({ length: Math.ceil(buttons.length / 5) }, (_, i) => ({
-      type: 1,
-      components: buttons.slice(i * 5, i * 5 + 5),
-    })),
+    components,
   };
 }
 
@@ -329,7 +350,7 @@ function bodyFor(
   kind: ForecastV2NotificationKind,
   input: unknown,
   context: RenderContext,
-  buttons: DiscordButton[],
+  buttons: DiscordActionButton[],
 ) {
   if (kind === "b_report")
     return bReportBody(input as ForecastV2Payloads["b_report"], buttons, context);
@@ -337,10 +358,10 @@ function bodyFor(
     return decisionRequestBody(input as ForecastV2Payloads["decision_request"], buttons, context);
   if (kind === "calendar_changed")
     return calendarChangedBody(input as ForecastV2Payloads["calendar_changed"], context);
-  return reminderBody(input as ForecastV2Payloads["decision_reminder"]);
+  return reminderBody(input as ForecastV2Payloads["decision_reminder"], context);
 }
 
-function buttonPusher(buttons: DiscordButton[], context: RenderContext): PushButton {
+function buttonPusher(buttons: DiscordActionButton[], context: RenderContext): PushButton {
   return (decision, action, label, option) =>
     buttons.push({
       type: 2,
@@ -371,7 +392,7 @@ function confirmableSpan(decision: ForecastV2Payloads["b_report"]["decision"]) {
 
 function bReportBody(
   p: ForecastV2Payloads["b_report"],
-  buttons: DiscordButton[],
+  buttons: DiscordActionButton[],
   context: RenderContext,
 ) {
   const segments = segmentSummaries(p.extracted.segments);
@@ -381,7 +402,7 @@ function bReportBody(
   const actions = [...(window ? [B_CONFIRM] : []), "일정 수정", "관련 없음"];
   const body = renderBody(
     {
-      goal: "B 게시판의 일정 변경 근거를 달력에 반영할지 확인",
+      goal: "일정 변경 확인",
       confirmed: [...segments, ...kits],
       guessed: [],
       manualEntry: true,
@@ -390,23 +411,18 @@ function bReportBody(
       // Ask the explicit question only when a range backs the confirm button: a window
       // without `complete` renders no [이 일정으로 확정], so the question would promise a
       // button the message does not have.
-      ...(window ? { guess: window } : { noGuess: bReadSpan(segments) }),
+      ...(window ? { guess: window } : {}),
       reason: "b_evidence_only",
       todo: p.decision?.todo ?? bReportTodo(Boolean(window)),
     },
-    { title: p.title, url: p.url, postedAt: p.postedAt, environment: context.environment },
+    { title: p.title, url: p.url, postedAt: p.postedAt, environment: context.environment,
+      requestKind: "일정 변경 검토", ...(context.expiresAt ? { expiresAt: context.expiresAt } : {}) },
   );
   const push = buttonPusher(buttons, context);
   if (window) push(p.decisionRequestId, "bok", B_CONFIRM);
   push(p.decisionRequestId, "bedit", "일정 수정");
   push(p.decisionRequestId, "bno", "관련 없음");
   return body;
-}
-
-function bReadSpan(segments: readonly string[]) {
-  return segments.length
-    ? `읽은 구간: ${segments.join(" / ")}`
-    : "공지에서 구간을 읽지 못해 직접 입력이 필요합니다.";
 }
 
 function bReportTodo(confirmable: boolean) {
@@ -416,7 +432,7 @@ function bReportTodo(confirmable: boolean) {
 }
 
 /** The buttons a decision request renders, and the ones the todo may name. */
-function requestLayout(p: ForecastV2Payloads["decision_request"]) {
+function requestLayout(p: ForecastV2Payloads["decision_request"], context: RenderContext) {
   const extracted =
     p.extracted?.startAt && p.extracted.endAt
       ? { startAt: p.extracted.startAt, endAt: p.extracted.endAt }
@@ -427,22 +443,24 @@ function requestLayout(p: ForecastV2Payloads["decision_request"]) {
   const guess = p.type === "solo_review" ? (p.guess ?? extracted) : p.guess;
   const guessRange = guess ? rangeOf(guess.startAt, guess.endAt) : undefined;
   const useGuess = Boolean(guessRange) && guess !== undefined;
-  const optionLabelsForButtons = p.options.map((option) => optionLabel(option.label));
-  const soloConfirm = guessRange ? B_CONFIRM : "확정";
+  const optionLabelsForButtons = p.options.map((option) => buttonLabel(optionLabel(option.label)));
+  const soloConfirm = B_CONFIRM;
   // A solo review renders only action buttons; every other type renders its options.
-  const rendered =
+  const allRendered =
     p.type === "solo_review"
       ? [...(p.extracted?.complete === true ? [soloConfirm] : []), "일정 수정", "관련 없음"]
       : [
           ...optionLabelsForButtons,
           ...(EDITABLE_REQUEST_TYPES.includes(p.type) ? ["일정 수정"] : []),
         ];
-  // Only the non-option buttons need naming in the todo; options speak for themselves.
-  // A solo review has no options, so all of its buttons are actions.
-  const actions =
-    p.type === "solo_review"
-      ? rendered
-      : rendered.filter((label) => !optionLabelsForButtons.includes(label));
+  const pages = allRendered.length > 20 ? Math.ceil(allRendered.length / 18) : 1;
+  const page = context.decisionPage ?? 0;
+  const rendered = pages > 1 ? allRendered.slice(page * 18, (page + 1) * 18) : allRendered;
+  const actions = p.type === "solo_review" ? rendered : [
+    ...rendered.filter((label) => !optionLabelsForButtons.includes(label)),
+    ...(p.reason !== "grant_quantity_ambiguous" && rendered.some((label) => optionLabelsForButtons.includes(label))
+      ? [rendered.find((label) => optionLabelsForButtons.includes(label))!] : []),
+  ];
   return {
     guess: useGuess ? guess : undefined,
     fallbackGuess: guessFallback(p, useGuess),
@@ -450,6 +468,7 @@ function requestLayout(p: ForecastV2Payloads["decision_request"]) {
     actions,
     soloConfirm,
     optionLabelsForButtons,
+    pageLabel: pages > 1 ? `선택지 ${page + 1}/${pages}쪽 · 모든 선택지는 이전/다음 선택지로 확인` : undefined,
   };
 }
 
@@ -470,17 +489,15 @@ function guessFallback(p: ForecastV2Payloads["decision_request"], useGuess: bool
 }
 
 function requestNoGuess(p: ForecastV2Payloads["decision_request"]) {
-  if (p.type === "grant_date" || p.type === "grant_quantity")
-    return p.noGuess ?? "지급일 후보를 아래 버튼으로 모았습니다.";
-  return p.noGuess;
+  return p.type === "grant_quantity" ? undefined : p.noGuess;
 }
 
 function decisionRequestBody(
   p: ForecastV2Payloads["decision_request"],
-  buttons: DiscordButton[],
+  buttons: DiscordActionButton[],
   context: RenderContext,
 ) {
-  const layout = requestLayout(p);
+  const layout = requestLayout(p, context);
   const noGuess = requestNoGuess(p);
   const body = renderBody(
     {
@@ -490,7 +507,7 @@ function decisionRequestBody(
       actions: layout.actions,
       rendered: layout.rendered,
       ...(legacyRequest(p) ? { legacyFormat: true } : {}),
-      manualEntry: EDITABLE_REQUEST_TYPES.includes(p.type),
+      manualEntry: layout.rendered.includes("일정 수정"),
       ...(noGuess ? { noGuess } : {}),
       ...(layout.guess ? { guess: layout.guess } : {}),
       ...(layout.fallbackGuess.length ? { fallbackGuess: layout.fallbackGuess } : {}),
@@ -504,6 +521,8 @@ function decisionRequestBody(
       ...(p.postedAt ? { postedAt: p.postedAt } : {}),
       expiresAt: p.expiresAt,
       environment: context.environment,
+      requestKind: "달력 확정 요청",
+      ...(layout.pageLabel ? { pageLabel: layout.pageLabel } : {}),
     },
   );
   pushRequestButtons(p, layout, buttonPusher(buttons, context));
@@ -527,7 +546,7 @@ function pushRequestButtons(
   if (EDITABLE_REQUEST_TYPES.includes(p.type)) push(p.decisionRequestId, "bedit", "일정 수정");
 }
 
-const CHANGE_LABELS = { added: "추가", removed: "삭제", changed: "변경" } as const;
+const CHANGE_LABELS = { added: "➕", removed: "🗑", changed: "✏️" } as const;
 const KIND_LABELS = {
   solo: "솔로",
   collaboration: "콜라보",
@@ -542,16 +561,16 @@ function calendarChangedBody(p: ForecastV2Payloads["calendar_changed"], context:
     .slice(0, V2_EVIDENCE_LIMITS.items)
     .map(
       (change) =>
-        `• ${CHANGE_LABELS[change.change]} [${KIND_LABELS[change.kind]}] ${changeLabel(change.label)}: ${changeValue(change.before)} → ${changeValue(change.after)}`,
+        `${CHANGE_LABELS[change.change]} ${KIND_LABELS[change.kind]} · ${changeLabel(change.label)}: ${[change.before, change.after].filter(Boolean).map(changeValue).join(" → ")}`,
     );
   const body =
-    `🗓 달력 변경 (rev ${p.revision})\n` +
-    (changes.length ? `${changes.join("\n")}\n` : "• 의미 있는 변경 없음\n");
-  const link = `\n[달력 보기](${admin.href})`;
+    `🗓 **${environmentName(context.environment)} 달력이 바뀌었습니다** · 변경 ${p.changes.length}건` +
+    (changes.length ? `\n${changes.join("\n")}` : "");
+  const link = `\n${p.changes.length > changes.length ? `+${p.changes.length - changes.length}건 더 있음 → ` : ""}[달력에서 전체 보기](${admin.href})`;
   return cap(body, 2000 - link.length - context.idempotencyKey.length - 4) + link;
 }
 
-function reminderBody(p: ForecastV2Payloads["decision_reminder"]) {
+function reminderBody(p: ForecastV2Payloads["decision_reminder"], context: RenderContext) {
   // Reminders repeat the stored evidence; without it nothing about the judgment is
   // known, so only the type-based goal is safe to show.
   return renderBody(
@@ -559,19 +578,22 @@ function reminderBody(p: ForecastV2Payloads["decision_reminder"]) {
       goal: p.goal ?? (p.type ? GOALS[p.type] : "결정 대기 중인 요청 확인"),
       confirmed: p.confirmed ?? [],
       guessed: p.guessed ?? [],
-      ...(p.noGuess ? { noGuess: p.noGuess } : {}),
+      ...(p.noGuess && p.type !== "grant_quantity" ? { noGuess: p.noGuess } : {}),
       ...(p.guess ? { guess: p.guess } : {}),
       ...(p.reason ? { reason: p.reason } : {}),
       ...(p.blocked ? { blocked: p.blocked } : {}),
       // Buttons live on the original request message, not on this reminder.
-      todo: p.todo ?? "원래 결정 요청 메시지에서 버튼을 눌러 처리해 주세요.",
+      todo: p.reason === "grant_quantity_ambiguous" ? "원문의 지급일·수량을 기존 기록과 대조하세요."
+        : "원래 확정 요청에서 공지에 맞는 버튼을 누르세요.",
       ...(legacyRequest(p) ? { legacyFormat: true } : {}),
     },
     {
       title: p.title ?? "결정 대기 알림",
       ...(p.url ? { url: p.url } : {}),
       ...(p.postedAt ? { postedAt: p.postedAt } : {}),
-      ...(p.expiresAt ? { expiresAt: p.expiresAt } : {}),
+      ...(p.expiresAt || context.expiresAt ? { expiresAt: p.expiresAt ?? context.expiresAt! } : {}),
+      environment: context.environment,
+      requestKind: "달력 확정 대기 알림",
     },
   );
 }
@@ -655,7 +677,8 @@ function rangeOf(startAt: string | undefined, endAt: string | undefined) {
   return `${kst(start)} ~ ${kst(end)}`;
 }
 function heading(title: string, url: string | undefined, postedAt: string | undefined) {
-  const label = url ? manualReviewPostLink(title, publicNoticeUrl(url)) : linkLabel(title);
+  const safeUrl = url ? noticeLinkUrl(url) : null;
+  const label = safeUrl ? manualReviewPostLink(title, safeUrl) : linkLabel(title);
   return `🔎 ${label}${postedAt ? ` · 게시 ${kst(Date.parse(postedAt))}` : ""}`;
 }
 /** Human button label: KST dates instead of raw ISO, everything else verbatim. */
@@ -680,18 +703,20 @@ function optionLabel(label: string) {
 function changeLabel(label: string) {
   return /^\d{4}-\d{2}-\d{2}$/.test(label)
     ? kstLabel(`${label}T00:00:00+09:00`).slice(0, 8)
-    : linkLabel(label);
+    : clip(linkLabel(optionLabel(label)), V2_EVIDENCE_LIMITS.item);
 }
 /** Calendar diff values carry JSON snapshots; show their schedule in KST. */
 function changeValue(value: string | undefined) {
   if (!value) return "없음";
   const parsed = jsonObject(value);
-  if (parsed && typeof parsed["startAt"] === "string" && typeof parsed["endAt"] === "string")
-    return rangeOf(parsed["startAt"], parsed["endAt"]) ?? "일정 확인 필요";
+  if (parsed && typeof parsed["startAt"] === "string" && typeof parsed["endAt"] === "string") {
+    const range = rangeOf(parsed["startAt"], parsed["endAt"]);
+    return range?.replace(/^(.+?) (\d\d:\d\d) ~ \1 (\d\d:\d\d)$/, "$1 $2~$3") ?? "일정 확인 필요";
+  }
   if (parsed && typeof parsed["gameDay"] === "string")
     return `${kstLabel(`${parsed["gameDay"]}T00:00:00+09:00`).slice(0, 8)} 관리 키트 II ${Number(parsed["ii"] ?? 0)} · 상자 ${Number(parsed["box"] ?? 0)}`;
   // A diff value that is not JSON is already a plain human label.
-  return linkLabel(value);
+  return parsed ? "내용 확인 필요" : linkLabel(optionLabel(value));
 }
 
 /** `JSON.parse` as a typed result: null when the value is not a JSON object. */
@@ -713,7 +738,9 @@ function renderBody(
     url?: string;
     postedAt?: string;
     expiresAt?: string;
-    environment?: "staging" | "production";
+    environment: "staging" | "production";
+    requestKind: string;
+    pageLabel?: string;
   },
 ) {
   // The window comes from the one place the composer reads it (`input.guess`): taking it
@@ -721,9 +748,11 @@ function renderBody(
   // reminder then rendered the question with no KST span.
   const range = input.guess ? rangeOf(input.guess.startAt, input.guess.endAt) : undefined;
   return compose(input, V2_EVIDENCE_LIMITS, {
-    ...(labels.environment
-      ? { pending: `## Forecast 검토 요청\n**환경: ${labels.environment} · ⏳ 승인 대기**` }
-      : {}),
+    pending: [
+      `**${environmentName(labels.environment)} ${labels.requestKind}**`,
+      ...(labels.pageLabel ? [labels.pageLabel] : []),
+      ...(!labels.url || !noticeLinkUrl(labels.url) ? ["원문 링크 확인 필요"] : []),
+    ].join("\n"),
     // The heading keeps a valid masked link; only its visible text is shortened.
     heading: (titleLimit, withLink) =>
       heading(
@@ -734,6 +763,25 @@ function renderBody(
     ...(range ? { guessRange: range } : {}),
     ...(labels.expiresAt ? { expiry: kstLabel(labels.expiresAt) } : {}),
   });
+}
+
+type OutcomeNotice = {
+  title?: string; url?: string;
+  options?: { id: string; label: string; startAt?: string; endAt?: string }[];
+  extracted?: { startAt?: string; endAt?: string };
+};
+export function decisionNotice(notice: OutcomeNotice) {
+  return heading(clipTitle(notice.title ?? "대상 공지", 200), notice.url, undefined);
+}
+export function decisionOutcome(notice: OutcomeNotice, result: {
+  action: string; optionId?: string; startAt?: string; endAt?: string; decidedAt: string;
+}) {
+  const option = notice.options?.find((item) => item.id === result.optionId);
+  const selected = result.action === "edit" ? result : result.action === "bok" ? notice.extracted : option;
+  const range = rangeOf(selected?.startAt, selected?.endAt);
+  const label = result.action === "opt" ? (option ? escapeDisplay(buttonLabel(optionLabel(option.label))) : "선택한 항목")
+    : result.action === "edit" ? "일정 수정" : result.action === "bok" ? B_CONFIRM : "관련 없음";
+  return `✅ **달력 확정 완료**\n${decisionNotice(notice)}\n${label}${range && !label.includes(range) ? ` · ${range}` : ""}\n확정 시각: ${kstLabel(result.decidedAt)}`;
 }
 
 /** Shorten the visible title text while `manualReviewPostLink` keeps the URL intact. */

@@ -123,16 +123,12 @@ async function click(customId: string, overrides: object = {}) {
 it.each(["bok", "bno", "opt"])("records %s once and rejects replay", async (action) => {
   await seed(action === "opt" ? "grant_date" : "solo_review");
   const id = `fv2:s:${action}:d:0${action === "opt" ? ":a" : ""}`;
-  expect(await click(id)).toMatchObject({
-    type: 7,
-    data: {
-      content: expect.stringMatching(/관리자 결정이 기록되었습니다\.[\s\S]*결정 기록: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} KST/),
-      embeds: [],
-      components: [],
-      allowed_mentions: { parse: [] },
-    },
-  });
-  expect(fetch).not.toHaveBeenCalled();
+  expect(await click(id)).toMatchObject({ type: 6 });
+  const delivered = JSON.parse(String(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.body));
+  expect(delivered).toMatchObject({ components: [], allowed_mentions: { parse: [] } });
+  expect(delivered.content).toContain("**달력 확정 완료**");
+  expect(delivered.content).toContain("[공지](https://game.naver.com/)");
+  expect(delivered.content).toContain(action === "opt" ? "선택" : action === "bno" ? "관련 없음" : "11/01(일) 12:00 ~ 11/02(월) 05:00");
   expect(await click(id)).toMatchObject({
     type: 4,
     data: { content: expect.stringContaining("만료") },
@@ -154,7 +150,7 @@ it("reports the latest v2 decision click in staging health", async () => {
     return ((await response.json()) as { databases: { staging: Record<string, unknown> } })
       .databases.staging;
   };
-  expect(await health()).toMatchObject({ schemaVersion: 33, latestV2Interaction: null });
+  expect(await health()).toMatchObject({ schemaVersion: 35, latestV2Interaction: null });
   await seed();
   await click("fv2:s:bno:d:0");
   const consumed = await db
@@ -171,7 +167,7 @@ it("repairs a resolved decision on a fresh bound click without recording another
   expect(repaired).toEqual(first);
   expect(await db.prepare("SELECT COUNT(*) n FROM forecast_v2_decision_results").first()).toEqual({ n: 1 });
   expect(await click("fv2:s:bok:d:0", { id: "1003", message: { id: "777777777" } })).toMatchObject({ type: 4 });
-  expect(fetch).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 it("repairs a failed modal PATCH on a fresh submission without accepting changed form values", async () => {
   await seed();
@@ -186,6 +182,7 @@ it("repairs a failed modal PATCH on a fresh submission without accepting changed
   expect(await click("fv2m:s:d:0", submission)).toMatchObject({ type: 6 });
   const original = await db.prepare("SELECT result_json FROM forecast_v2_decision_results").first();
   const firstBody = vi.mocked(fetch).mock.calls[0]?.[1]?.body;
+  await db.prepare("UPDATE forecast_runtime_message_lifecycle SET next_attempt_at=0").run();
   expect(await click("fv2m:s:d:0", { ...submission, id: "1002",
     data: { custom_id: "fv2m:s:d:0", components: [] },
   })).toMatchObject({ type: 6 });
@@ -210,8 +207,8 @@ it.each(["solo_review", "collaboration", "maintenance"])(
       data: {
         custom_id: "fv2m:s:d:0",
         components: [
-          { component: { value: "2026-11-01 12:00" } },
-          { component: { value: "2026-11-02 05:00" } },
+          { label: "시작 (한국 시간)", component: { value: "2026-11-01 12:00" } },
+          { label: "종료 (한국 시간)", component: { value: "2026-11-02 05:00" } },
         ],
       },
     });
@@ -289,6 +286,16 @@ it.each(["2026-02-30 12:00", "2026-01-01 24:00", "2026-01-01T12:00"])(
     expect(() => kstInput(value)).toThrow();
   },
 );
+it.each([
+  ["2026-02-30 12:00", "YYYY-MM-DD HH:mm"],
+  ["2026-11-01 12:00", "종료 시각은 시작 시각보다 늦어야"],
+])("explains an invalid modal end %s privately without applying it", async (value, reason) => {
+  await seed();
+  expect(await click("fv2m:s:d:0", { type: 5, data: { custom_id: "fv2m:s:d:0", components: [
+    { component: { custom_id: "start", value: "2026-11-01 12:00" } }, { component: { custom_id: "end", value } },
+  ] } })).toMatchObject({ type: 4, data: { flags: 64, content: expect.stringContaining(reason) } });
+  expect(await db.prepare("SELECT COUNT(*) n FROM forecast_v2_decision_results").first()).toEqual({ n: 0 });
+});
 it.each([{ guild_id: "wrong" }, { channel_id: "wrong" }, { member: { user: { id: "wrong" } } }])(
   "rejects unauthorized context %j",
   async (overrides) => {
@@ -329,7 +336,7 @@ it("atomically chooses one concurrent click", async () => {
     click("fv2:s:bok:d:0"),
     click("fv2:s:bno:d:0", { id: "1002" }),
   ]);
-  expect(responses.map((r) => r.type).sort()).toEqual([4, 7]);
+  expect(responses.map((r) => r.type).sort()).toEqual([4, 6]);
   expect(
     await db.prepare("SELECT COUNT(*) n FROM forecast_v2_consumed_interactions").first(),
   ).toEqual({ n: 1 });

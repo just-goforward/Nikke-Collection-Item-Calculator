@@ -258,11 +258,10 @@ describe("Discord budget incident messages", () => {
     expect(message).toMatchObject({ allowed_mentions: { parse: [] } });
     expect(message.embeds[0]?.description).toBe(
       [
-        "**Forecast 공지 수집 일시 대기** · 환경: staging",
-        "❌ 무슨 일이: 오늘 공지 목록 조회 한도 240/240회를 모두 사용했습니다. 승인 오류가 아니라 Naver 요청량을 제한하는 보호 장치입니다.",
-        "📌 영향: 다음 한도가 적용될 때까지 새 공지·수정 공지 확인이 멈춥니다(감시: A, B, C-open). 이미 저장된 내용의 승인 처리는 계속됩니다.",
-        "🕔 자동 재개: 10/19(월) 05:00 KST에 새 한도가 적용되고 다음 수집 차례에 자동으로 다시 확인합니다.",
-        "👉 해 주실 일: 할 일 없음. 이 경고 때문에 승인을 다시 누르지 마세요. 매일 반복되면 운영자가 요청량을 점검해야 합니다.",
+        "스테이징 · 수집기 · 오늘 공지 목록 조회 한도 240/240회를 모두 사용했습니다.",
+        "새 공지와 수정 공지 확인을 잠시 멈춥니다(감시: A, B, C-open). 저장된 공지는 계속 승인할 수 있습니다.",
+        "⏰ 자동 재개: 10/19(월) 05:00 이후 첫 수집부터",
+        "👉 **지금 할 일** 없음. 매일 반복되면 요청량을 확인하세요.",
       ].join("\n"),
     );
   });
@@ -280,11 +279,10 @@ describe("Discord budget incident messages", () => {
     )) as { embeds: { description: string }[] };
     expect(message.embeds[0]?.description).toBe(
       [
-        "**Forecast 공지 수집 일시 대기** · 환경: staging",
-        "❌ 무슨 일이: 오늘 공지 본문 조회 한도 48/48회를 모두 사용했습니다. 승인 오류가 아니라 Naver 요청량을 제한하는 보호 장치입니다.",
-        "📌 영향: 새 공지 본문 확인과 자동 판정이 다음 한도까지 늦어집니다. 본문을 기다리는 감시는 목록 확인도 함께 늦어질 수 있습니다(감시: D). 이미 저장된 내용의 승인 처리는 계속됩니다.",
-        "🕔 자동 재개: 10/19(월) 05:00 KST에 새 한도가 적용되고 다음 수집 차례에 자동으로 다시 확인합니다.",
-        "👉 해 주실 일: 할 일 없음. 이 경고 때문에 승인을 다시 누르지 마세요. 매일 반복되면 운영자가 요청량을 점검해야 합니다.",
+        "스테이징 · 수집기 · 오늘 공지 본문 조회 한도 48/48회를 모두 사용했습니다.",
+        "공지 본문과 관련 일정 확인이 늦어집니다(감시: D). 저장된 공지는 계속 승인할 수 있습니다.",
+        "⏰ 자동 재개: 10/19(월) 05:00 이후 첫 수집부터",
+        "👉 **지금 할 일** 없음. 매일 반복되면 요청량을 확인하세요.",
       ].join("\n"),
     );
   });
@@ -325,17 +323,14 @@ describe("Discord budget incident messages", () => {
     expect(description).not.toMatch(/\d+\/\d+회/);
     expect(description).toContain("(감시: 전체 스트림)");
     // The game day in the key still gives an exact reset instant.
-    expect(description).toContain("10/19(월) 05:00 KST");
+    expect(description).toContain("10/19(월) 05:00 이후");
   });
 
   it("keeps generic operations alerts on the existing layout", async () => {
-    const message = (await opsAlertMessage(alertRow())) as {
-      embeds: { title: string; description: string }[];
-    };
-    expect(message.embeds[0]?.title).toBe("Forecast 운영 오류");
-    expect(message.embeds[0]?.description).toContain(
-      "오류 코드: `dispatch_work_remaining_20_minutes`",
-    );
+    const message = await opsAlertMessage(alertRow());
+    expect(message.embeds[0]?.title).toBe("예보 운영 오류");
+    expect(message.embeds[0]?.description).toContain("스테이징 · GitHub 워크플로");
+    expect(message.embeds[0]?.footer.text).toBe("오류 코드: dispatch_work_remaining_20_minutes");
   });
 });
 

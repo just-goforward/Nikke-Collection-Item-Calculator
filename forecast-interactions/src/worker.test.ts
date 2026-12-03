@@ -8,11 +8,12 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as coverage from "../../shared/certifiedEvidenceCoverage.ts";
 import * as publicationStore from "../../shared/forecast-publication/store.ts";
-import { applyPublicationCommand } from "../../shared/forecast-publication/store.ts";
+import {
+  applyPublicationCommand, bindDirectReviewMessage, createReview, readActive, readSealedCandidate,
+} from "../../shared/forecast-publication/store.ts";
 import { TEST_PUBLICATION_COVERAGE } from "../../shared/forecast-publication/test-coverage.ts";
 import {
   approvalReview,
-  emergencyReview,
   migratePublicationDb,
   TEST_NOW,
 } from "../../shared/forecast-publication/test-fixtures.ts";
@@ -29,10 +30,60 @@ type SharedRouterTestEnv = InteractionRouterEnv & { PRODUCTION_FORECAST_DB: D1Da
 let testEnv: SharedRouterTestEnv;
 let discordKey: CryptoKeyPair;
 let webhook: ReturnType<typeof vi.fn>;
+const panelMessageId = "777777777";
+const emergencyMessageId = "888888888";
+type MessageBody = {
+  content: string;
+  embeds?: { description: string }[];
+  components: { components: { custom_id: string; label: string }[] }[];
+  allowed_mentions: { parse: string[] };
+  flags?: number;
+};
+type PanelAction = { reviewId: string; action: "off" | "rollback"; candidateId: string | null; payloadHash: string | null };
+function discordResponse(url: string, init: RequestInit) {
+  expect(JSON.parse(String(init.body)).allowed_mentions).toEqual({ parse: [] });
+  return Response.json({ id: url.includes("/channels/") ? panelMessageId : "666666666" });
+}
+function originalMessage(token = "test-token"): MessageBody {
+  const call = webhook.mock.calls.findLast(([url, init]) =>
+    String(url).endsWith(`/${token}/messages/@original`) && init.method === "PATCH");
+  if (!call) throw new Error("original_patch_missing");
+  return JSON.parse(String(call[1].body)) as MessageBody;
+}
+async function currentPanel() {
+  const panel = await testEnv.STAGING_FORECAST_DB.prepare(`SELECT state,message_id,rendered_sequence,rendered_candidate_id,ready_actions_json
+    FROM forecast_runtime_panels WHERE environment='staging'`)
+    .first<{ state: string; message_id: string; rendered_sequence: number; rendered_candidate_id: string | null; ready_actions_json: string }>();
+  if (!panel) throw new Error("panel_missing");
+  expect(panel.state).toBe("ready");
+  expect(panel.message_id).toBe(panelMessageId);
+  const call = webhook.mock.calls.findLast(([url, init]) =>
+    String(url).endsWith(`/messages/${panel.message_id}`) && init.method === "PATCH");
+  if (!call) throw new Error("panel_patch_missing");
+  const body = JSON.parse(String(call[1].body)) as MessageBody;
+  const actions = JSON.parse(panel.ready_actions_json) as PanelAction[];
+  expect(body.components.flatMap((row) => row.components.map((button) => button.custom_id)).sort())
+    .toEqual(actions.map((action) => custom(action.reviewId)).sort());
+  return { ...panel, body, actions };
+}
+async function emergencyAt(
+  action: "off" | "rollback",
+  candidateId: string | null = null,
+  messageId = emergencyMessageId,
+) {
+  const db = testEnv.STAGING_FORECAST_DB;
+  const active = await readActive(db, "staging");
+  const target = candidateId ? await readSealedCandidate(db, candidateId) : null;
+  const interactionId = `fixture:${messageId}:${action}:${active.sequence}`;
+  const reviewId = await createReview(db, active, action, candidateId, target?.hash ?? null, TEST_NOW, interactionId);
+  await bindDirectReviewMessage(db, { reviewId, interactionId, messageId, channelId: testEnv.DISCORD_APPROVAL_CHANNEL_ID });
+  return reviewId;
+}
 beforeEach(async () => {
   await reset();
   vi.setSystemTime(TEST_NOW);
   testEnv = { ...env } as unknown as SharedRouterTestEnv;
+  testEnv.DISCORD_BOT_TOKEN = "test-bot-token";
   for (const db of [testEnv.STAGING_FORECAST_DB, testEnv.PRODUCTION_FORECAST_DB])
     await migratePublicationDb(db, applyD1Migrations);
   await executeTestSql(testEnv.USAGE_GUARD_DB, usageSchema, applyD1Migrations);
@@ -54,8 +105,13 @@ beforeEach(async () => {
   testEnv.FORECAST_PUBLICATION_SIGNING_KEY = encodeBase64(
     new Uint8Array(await crypto.subtle.exportKey("pkcs8", signing.privateKey)),
   );
-  webhook = vi.fn().mockImplementation(async () => Response.json({ id: "777777777" }));
+  webhook = vi.fn().mockImplementation(discordResponse);
   vi.stubGlobal("fetch", webhook);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 function interaction(customId: string, overrides: object = {}) {
   return {
@@ -94,7 +150,7 @@ it("rejects uncovered frozen-engine publication through the deployed handler", a
   await request(interaction(custom(review.reviewId)), {}, testEnv, deployedWorker);
   expect(await count()).toEqual({ n: 0 });
   expect(String(webhook.mock.calls.at(-1)?.[1]?.body)).toContain(
-    "publication_evidence_uncovered",
+    "승인할 근거 자료가 부족합니다",
   );
 });
 
@@ -110,7 +166,7 @@ describe("new publication Router", () => {
       status: "ok",
       deploymentSha: "test-router-sha",
       productionMutationsEnabled: false,
-      databases: { staging: { schemaVersion: 23 }, production: { schemaVersion: 23 } },
+      databases: { staging: { schemaVersion: 35 }, production: { schemaVersion: 35 } },
     });
     expect(webhook).not.toHaveBeenCalled();
   });
@@ -137,7 +193,7 @@ describe("new publication Router", () => {
     });
     expect(await response.json()).toMatchObject({
       type: 4,
-      data: { flags: 64, content: expect.stringContaining("disabled") },
+      data: { flags: 64, content: expect.stringContaining("이전 게시 버튼") },
     });
     expect(prepare).not.toHaveBeenCalled();
     expect(await count()).toEqual({ n: 0 });
@@ -268,7 +324,7 @@ describe("new publication Router", () => {
           PRODUCTION_MUTATIONS_ENABLED: "true",
         })
       ).json(),
-    ).toMatchObject({ type: 4, data: { content: expect.stringContaining("disabled") } });
+    ).toMatchObject({ type: 4, data: { content: expect.stringContaining("운영 게시가 꺼져") } });
     expect(await count(testEnv.PRODUCTION_FORECAST_DB)).toEqual({ n: 0 });
     expect(await count()).toEqual({ n: 0 });
   });
@@ -313,7 +369,7 @@ describe("isolated staging Router", () => {
     expect(await response.json()).toEqual({
       type: 4,
       data: {
-        content: "production actions are disabled on this deployment. No changes were made.",
+        content: "여기서는 운영 예보를 변경할 수 없습니다. 반영된 내용은 없습니다.",
         flags: 64,
       },
     });
@@ -339,7 +395,9 @@ describe("isolated staging Router", () => {
         stagingPublication: keyAvailable,
         productionPublication: false,
         publicationError: keyAvailable ? null : "publication_signing_key_unavailable",
-        databases: { staging: { schemaVersion: 23, latestInteraction: null } },
+        databases: {
+          staging: { schemaVersion: 35, latestInteraction: null, latestV2Interaction: null },
+        },
       });
       expect(productionReads).not.toHaveBeenCalled();
       expect(webhook).not.toHaveBeenCalled();
@@ -356,7 +414,7 @@ describe("isolated staging Router", () => {
           stagingEnv,
         )
       ).json(),
-    ).toMatchObject({ type: 4, data: { content: expect.stringContaining("disabled") } });
+    ).toMatchObject({ type: 4, data: { content: expect.stringContaining("스테이징 게시가 꺼져") } });
     expect(await count()).toEqual({ n: 0 });
     expect(await (await request(interaction(custom(reviewId)), {}, stagingEnv)).json()).toEqual({
       type: 6,
@@ -377,7 +435,7 @@ describe("human-triggered rollback confirmation", () => {
     const db = testEnv.STAGING_FORECAST_DB;
     const a = await approvalReview(db);
     await request(interaction(custom(a.reviewId), { id: "1301" }));
-    const rollback = await emergencyReview(db, "rollback", a.candidate.candidateId);
+    const rollback = await emergencyAt("rollback", a.candidate.candidateId);
     const b = await approvalReview(db, 2);
     await request(interaction(custom(b.reviewId), { id: "1302" }));
     if (expired) vi.setSystemTime(TEST_NOW + 2 * 24 * 60 * 60_000);
@@ -420,9 +478,9 @@ describe("human-triggered rollback confirmation", () => {
     const gate = vi.spyOn(coverage, "hasCertifiedEvidenceCoverage");
     if (policy === "uncovered") gate.mockReturnValue(false);
     try {
-      await request(interaction(custom(rollback), { id: "1303" }));
+      await request(interaction(custom(rollback), { id: "1303", message: { id: emergencyMessageId } }));
       expect(await state()).toEqual(before);
-      const body = JSON.parse(String(webhook.mock.calls.at(-1)?.[1]?.body));
+      const body = originalMessage();
       if (policy === "covered") {
         expect(await controls()).toEqual({
           reviews: Number(beforeControls?.reviews) + 1,
@@ -432,18 +490,21 @@ describe("human-triggered rollback confirmation", () => {
       } else {
         expect(await controls()).toEqual(beforeControls);
         expect(body.components ?? []).toEqual([]);
-        expect(body.content).toContain("**Forecast 반영 안 됨**");
-        expect(body.content).toContain("아무것도 반영되지 않았습니다");
-        expect(body.content).toContain(
-          expired ? "publication_review_expired" : "publication_review_stale",
-        );
+        expect(await db.prepare("SELECT state,error_code FROM forecast_runtime_commands WHERE interaction_id='1303'").first())
+          .toEqual({ state: "failed", error_code: expired ? "publication_review_expired" : "publication_review_stale" });
+        const noticeCall = webhook.mock.calls.findLast(([url, init]) =>
+          String(url).endsWith(`/${testEnv.DISCORD_APPLICATION_ID}/test-token`) && init.method === "POST");
+        const notice = JSON.parse(String(noticeCall?.[1].body));
+        expect(notice).toMatchObject({ flags: 64, allowed_mentions: { parse: [] } });
+        expect(notice.content).toContain("반영 안 됨");
+        expect(notice.content).toContain("근거");
       }
     } finally {
       reader.mockRestore();
       gate.mockRestore();
     }
   });
-  it("offers exact previous-target rollback on approval without Cron and confirms it during hard-stop", async () => {
+  it("keeps exact previous-target rollback on the one bound panel and usable during hard-stop", async () => {
     const db = testEnv.STAGING_FORECAST_DB;
     const a = await approvalReview(db);
     await request(interaction(custom(a.reviewId), { id: "1101" }));
@@ -451,166 +512,100 @@ describe("human-triggered rollback confirmation", () => {
     await request(interaction(custom(b.reviewId), { id: "1102" }));
     await testEnv.USAGE_GUARD_DB.prepare("UPDATE usage_guard_state SET action='hard_stop'").run();
     expect(await count()).toEqual({ n: 2 });
-    const response = JSON.parse(String(webhook.mock.calls.at(-1)?.[1]?.body));
-    expect(response.content).toContain("**Forecast 승인 반영 완료** · 환경: staging");
-    expect(response.content).toContain("처리 당시 순번은 2입니다");
-    expect(response.content).toContain(
-      "🛟 비상 조치(선택): 문제가 있을 때만 아래 버튼을 누르세요. 누르면 현재 순번 2 기준으로 이전 후보로 되돌아갑니다. 필요 없으면 누르지 마세요.",
-    );
-    expect(response.content).not.toContain("확인 필요");
-    expect(response.content).toContain(`· 대상 후보: ${a.candidate.candidateId}`);
-    expect(response.content).toContain(`· SHA-256: ${a.hash.slice(0, 12)}…`);
-    const rollbackCustomId = response.components[0].components[0].custom_id;
-    expect(response.components[0].components[0].label).toBe("롤백 확인 (staging)");
-    expect(response.components[0].components[1].label).toBe("끄기 확인 (staging)");
-    expect(
-      await db
-        .prepare(`SELECT r.action,r.candidate_id,r.payload_hash,r.expected_sequence,
-        r.previous_candidate_id,o.state,o.message_id FROM forecast_runtime_reviews r
-        JOIN forecast_runtime_outbox o ON o.review_id=r.review_id WHERE r.review_id=?`)
-        .bind(rollbackCustomId.split(":")[2])
-        .first(),
-    ).toEqual({
-      action: "rollback",
-      candidate_id: a.candidate.candidateId,
-      payload_hash: a.hash,
-      expected_sequence: 2,
-      previous_candidate_id: b.candidate.candidateId,
-      state: "sent",
-      message_id: "777777777",
+    expect(originalMessage().components).toEqual([]);
+    const panel = await currentPanel();
+    expect(panel).toMatchObject({ rendered_sequence: 2, rendered_candidate_id: b.candidate.candidateId });
+    expect(panel.actions.map((action) => action.action).sort()).toEqual(["off", "rollback"]);
+    const rollback = panel.actions.find((action) => action.action === "rollback")!;
+    expect(rollback).toMatchObject({ candidateId: a.candidate.candidateId, payloadHash: a.hash });
+    const rollbackCustomId = custom(rollback.reviewId);
+    expect(await db.prepare(`SELECT r.action,r.candidate_id,r.payload_hash,r.expected_sequence,r.previous_candidate_id,o.state,o.message_id
+      FROM forecast_runtime_reviews r JOIN forecast_runtime_outbox o ON o.review_id=r.review_id WHERE r.review_id=?`)
+      .bind(rollback.reviewId).first()).toEqual({
+      action: "rollback", candidate_id: a.candidate.candidateId, payload_hash: a.hash,
+      expected_sequence: 2, previous_candidate_id: b.candidate.candidateId, state: "sent", message_id: panelMessageId,
     });
-    // The control remains subject to the same approver and exact message binding.
-    expect(
-      await (
-        await request(
-          interaction(rollbackCustomId, {
-            id: "1103",
-            member: { user: { id: "123" } },
-            message: { id: "777777777" },
-          }),
-        )
-      ).json(),
-    ).toMatchObject({ type: 4 });
-    await request(interaction(rollbackCustomId, { id: "1104", message: { id: "888888888" } }));
-    expect(String(webhook.mock.calls.at(-1)?.[1]?.body)).toContain("publication_review_binding");
+    expect(await (await request(interaction(rollbackCustomId, {
+      id: "1103", member: { user: { id: "123" } }, message: { id: panelMessageId },
+    }))).json()).toMatchObject({ type: 4 });
+    const sendsBeforeInvalidBinding = webhook.mock.calls.length;
+    await request(interaction(rollbackCustomId, { id: "1104", message: { id: emergencyMessageId } }));
+    expect(webhook).toHaveBeenCalledTimes(sendsBeforeInvalidBinding);
     expect(await count()).toEqual({ n: 2 });
-    await request(interaction(rollbackCustomId, { id: "1105", message: { id: "777777777" } }));
+    await request(interaction(rollbackCustomId, { id: "1105", message: { id: panelMessageId } }));
     expect(await count()).toEqual({ n: 3 });
-    const active = await db
-      .prepare("SELECT sequence,candidate_id,signed_pointer_json FROM forecast_runtime_active")
+    const active = await db.prepare("SELECT sequence,candidate_id,signed_pointer_json FROM forecast_runtime_active")
       .first<{ sequence: number; candidate_id: string; signed_pointer_json: string }>();
     expect(active).toMatchObject({ sequence: 3, candidate_id: a.candidate.candidateId });
-    expect(JSON.parse(active?.signed_pointer_json ?? "{}").statement).toMatchObject({
-      sequence: 3,
-      candidateId: a.candidate.candidateId,
-      contentHash: a.hash,
+    expect(JSON.parse(active!.signed_pointer_json).statement).toMatchObject({
+      sequence: 3, candidateId: a.candidate.candidateId, contentHash: a.hash,
     });
-    await request(interaction(rollbackCustomId, { id: "1105", message: { id: "777777777" } }));
+    await request(interaction(rollbackCustomId, { id: "1105", message: { id: panelMessageId } }));
     expect(await count()).toEqual({ n: 3 });
-    expect(String(webhook.mock.calls.at(-1)?.[1]?.body)).toContain(
-      "이미 처리된 요청이라 다시 반영하지 않았습니다",
-    );
-    // Replaying approval B must not offer an inverse rollback for the now-current A.
+    expect(await currentPanel()).toMatchObject({ rendered_sequence: 3, rendered_candidate_id: a.candidate.candidateId });
     await request(interaction(custom(b.reviewId), { id: "1102" }));
-    const replay = JSON.parse(String(webhook.mock.calls.at(-1)?.[1]?.body));
-    expect(replay.components).toEqual([]);
-    expect(replay.content).toContain("처리 당시 순번은 2입니다");
-    expect(replay.content).toContain("원래 처리 결과");
-    expect(replay.content).not.toContain("아래 버튼");
-    expect(replay.content).not.toContain("현재 시퀀스");
+    expect(originalMessage().components).toEqual([]);
     expect(await count()).toEqual({ n: 3 });
+    expect(await db.prepare("SELECT operation_id,sequence FROM forecast_runtime_activation_history WHERE review_id=?")
+      .bind(b.reviewId).first()).toEqual({ operation_id: "1102", sequence: 2 });
+    expect(webhook.mock.calls.filter(([url, init]) => String(url).includes("/channels/") && init.method === "POST")).toHaveLength(1);
   });
 });
 
 describe("durable emergency controls without Cron", () => {
-  it.each(["", "\n🕔 그대로 두면: 예전 만료 안내\n👉 해 주실 일: 예전 버튼 안내"])("updates the request with bounded committed KST status and preserves change context without pending instructions %s", async (legacyInstructions) => {
+  it.each(["", "\n**추정** 과거 기록 기준"])("retains only the requested changes on completion %s", async (estimate) => {
     const a = await approvalReview(testEnv.STAGING_FORECAST_DB);
     const response = await request(interaction(custom(a.reviewId), {
-      message: { id: "666666666", content: `## 승인\n**환경: staging · ⏳ 승인 대기**\n📌 반영하면 바뀌는 것 (기준 게임일 2026-10-01):\n변경 근거${legacyInstructions}\n📊 지금 반영된 것: 이전\n🕔 그대로 두면: 만료\n**다음 행동**\n눌러 주세요\n🔗 근거 공지: Naver · https://game.naver.com/lounge/nikke/board/11/detail/8207413` },
+      message: { id: "666666666", content: `**스테이징 예보 승인 요청**\n**바뀌는 내용**\n일반 상자 5개 → 6개\n수령 마감 변경${estimate}\n👉 **지금 할 일** 예전 버튼 안내` },
     }));
     expect(await response.json()).toEqual({ type: 6 });
-    const body = JSON.parse(String(webhook.mock.calls.at(-1)?.[1]?.body));
-    expect(body.content).toContain("처리 기록:");
-    expect(body.content).toContain("KST");
-    expect(body.content).toContain("변경 근거");
+    const body = originalMessage();
+    expect(body.embeds).toEqual([{ description: "**반영된 내용**\n일반 상자 5개 → 6개\n수령 마감 변경" }]);
+    expect(body.content).toContain("승인");
+    expect(await testEnv.STAGING_FORECAST_DB.prepare("SELECT sequence,applied_at,candidate_id FROM forecast_runtime_activation_history").first())
+      .toEqual({ sequence: 1, applied_at: TEST_NOW, candidate_id: a.candidate.candidateId });
     expect(body.content).not.toContain("⏳ 승인 대기");
     expect(body.content).not.toContain("🕔 그대로 두면");
     expect(body.content).not.toContain("예전 버튼 안내");
-    expect(body.content).toContain("https://game.naver.com/lounge/nikke/board/detail/8207413");
+    expect((await readSealedCandidate(testEnv.STAGING_FORECAST_DB, a.candidate.candidateId)).hash).toBe(a.hash);
     expect(body.content.length).toBeLessThanOrEqual(2000);
     expect(webhook.mock.calls.at(-1)?.[1]?.method).toBe("PATCH");
   });
-  it("keeps first-activation off and subsequent rollback confirmations public, bound and usable during hard-stop", async () => {
+  it("keeps off and rollback on one public panel with exact sent bindings during hard-stop", async () => {
     const db = testEnv.STAGING_FORECAST_DB;
     const a = await approvalReview(db);
-    const activation = await request(interaction(custom(a.reviewId), { id: "1201" }));
-    expect(await activation.json()).toEqual({ type: 6 });
-    const firstMessage = JSON.parse(String(webhook.mock.calls.at(-1)?.[1]?.body));
-    expect(firstMessage.content).toContain(
-      [
-        "**Forecast 승인 반영 완료** · 환경: staging",
-        "✅ 처리 결과: 요청대로 반영했습니다. 처리 당시 순번은 1입니다.",
-        "📌 영향: 이 작업은 사이트 예보를 요청한 후보 내용으로 반영했습니다. 이후 다른 작업으로 상태가 바뀌었을 수 있습니다.",
-        "👉 해 주실 일: 할 일 없음.",
-        "기록용: 시퀀스 1 · 작업 1201",
-        "🛟 비상 조치(선택): 문제가 있을 때만 아래 버튼을 누르세요. 누르면 현재 순번 1 기준으로 예보가 꺼집니다. 필요 없으면 누르지 마세요.",
-        "· 대상 후보: 없음(끄기)",
-        "· 만료: 10/08(목) 12:00 KST (누르지 않으면 추가 변경 없음)",
-      ].join("\n"),
-    );
-    expect(firstMessage.components[0].components).toHaveLength(1);
-    const offButton = firstMessage.components[0].components[0];
-    expect(offButton.label).toBe("끄기 확인 (staging)");
-    expect(
-      await db
-        .prepare(`SELECT r.expected_sequence,r.previous_candidate_id,r.review_key,
-      o.state,o.message_id,o.channel_id FROM forecast_runtime_reviews r
-      JOIN forecast_runtime_outbox o ON o.review_id=r.review_id WHERE r.review_id=?`)
-        .bind(offButton.custom_id.split(":")[2])
-        .first(),
-    ).toEqual({
-      expected_sequence: 1,
-      previous_candidate_id: a.candidate.candidateId,
-      review_key: expect.stringContaining(":1201"),
-      state: "sent",
-      message_id: "777777777",
+    expect(await (await request(interaction(custom(a.reviewId), { id: "1201" }))).json()).toEqual({ type: 6 });
+    expect(originalMessage().components).toEqual([]);
+    const first = await currentPanel();
+    expect(first).toMatchObject({ rendered_sequence: 1, rendered_candidate_id: a.candidate.candidateId });
+    expect(first.actions).toHaveLength(1);
+    const off = first.actions[0]!;
+    expect(off).toMatchObject({ action: "off", candidateId: null, payloadHash: null });
+    expect(await db.prepare(`SELECT r.expected_sequence,r.previous_candidate_id,r.review_key,o.state,o.message_id,o.channel_id
+      FROM forecast_runtime_reviews r JOIN forecast_runtime_outbox o ON o.review_id=r.review_id WHERE r.review_id=?`)
+      .bind(off.reviewId).first()).toEqual({
+      expected_sequence: 1, previous_candidate_id: a.candidate.candidateId,
+      review_key: expect.stringContaining(":panel:1"), state: "sent", message_id: panelMessageId,
       channel_id: testEnv.DISCORD_APPROVAL_CHANNEL_ID,
     });
     await testEnv.USAGE_GUARD_DB.prepare("UPDATE usage_guard_state SET action='hard_stop'").run();
-    // A fresh signed request/context models a reloaded client: only persisted message
-    // and review identities are needed. No Cron or manually seeded emergency review.
-    const off = await request(
-      interaction(offButton.custom_id, {
-        id: "1202",
-        message: { id: "777777777" },
-      }),
-    );
-    expect(await off.json()).toEqual({ type: 6 });
-    expect(
-      await db.prepare("SELECT sequence,candidate_id FROM forecast_runtime_active").first(),
-    ).toEqual({ sequence: 2, candidate_id: null });
-    const offMessage = JSON.parse(String(webhook.mock.calls.at(-1)?.[1]?.body));
-    expect(offMessage.content).toContain("기록용: 시퀀스 2 · 작업 1202");
-    expect(offMessage.content).toContain(`· 대상 후보: ${a.candidate.candidateId}`);
-    expect(offMessage.content).toContain(`· SHA-256: ${a.hash.slice(0, 12)}…`);
-    expect(offMessage.components[0].components).toHaveLength(1);
-    const rollbackButton = offMessage.components[0].components[0];
-    expect(rollbackButton.label).toBe("롤백 확인 (staging)");
-    await request(
-      interaction(rollbackButton.custom_id, {
-        id: "1203",
-        message: { id: "777777777" },
-      }),
-    );
-    expect(
-      await db.prepare("SELECT sequence,candidate_id FROM forecast_runtime_active").first(),
-    ).toEqual({ sequence: 3, candidate_id: a.candidate.candidateId });
-    const rollbackMessage = JSON.parse(String(webhook.mock.calls.at(-1)?.[1]?.body));
-    expect(rollbackMessage.content).toContain(
-      "🛟 비상 조치(선택): 문제가 있을 때만 아래 버튼을 누르세요. 누르면 현재 순번 3 기준으로 예보가 꺼집니다. 필요 없으면 누르지 마세요.",
-    );
-    expect(rollbackMessage.content).not.toContain("확인 필요");
+    expect(await (await request(interaction(custom(off.reviewId), { id: "1202", message: { id: panelMessageId } }))).json()).toEqual({ type: 6 });
+    expect(await db.prepare("SELECT sequence,candidate_id FROM forecast_runtime_active").first()).toEqual({ sequence: 2, candidate_id: null });
+    const offPanel = await currentPanel();
+    expect(offPanel).toMatchObject({ rendered_sequence: 2, rendered_candidate_id: null });
+    expect(offPanel.actions).toHaveLength(1);
+    const rollback = offPanel.actions[0]!;
+    expect(rollback).toMatchObject({ action: "rollback", candidateId: a.candidate.candidateId, payloadHash: a.hash });
+    await request(interaction(custom(rollback.reviewId), { id: "1203", message: { id: panelMessageId } }));
+    expect(await db.prepare("SELECT sequence,candidate_id FROM forecast_runtime_active").first())
+      .toEqual({ sequence: 3, candidate_id: a.candidate.candidateId });
+    const restored = await currentPanel();
+    expect(restored).toMatchObject({ rendered_sequence: 3, rendered_candidate_id: a.candidate.candidateId });
+    expect(restored.actions.some((action) => action.action === "off")).toBe(true);
     expect(await count()).toEqual({ n: 3 });
+    const panelPosts = webhook.mock.calls.filter(([url, init]) => String(url).includes("/channels/") && init.method === "POST");
+    expect(panelPosts).toHaveLength(1);
+    expect(JSON.parse(String(panelPosts[0]![1].body)).components).toEqual([]);
   });
 });
 
@@ -646,39 +641,36 @@ describe("publication emergency controls and delivery recovery", () => {
         .prepare("SELECT state FROM forecast_runtime_commands WHERE interaction_id='1001'")
         .first(),
     ).toEqual({ state: "failed" });
-    const off = await emergencyReview(db, "off");
+    const off = await emergencyAt("off");
     vi.setSystemTime(TEST_NOW + 2 * 24 * 60 * 60_000);
-    await request(interaction(custom(off), { id: "1002" }));
+    await request(interaction(custom(off), { id: "1002", message: { id: emergencyMessageId } }));
     expect(await count()).toEqual({ n: 1 });
-    const reconfirmation = JSON.parse(String(webhook.mock.calls.at(-1)?.[1]?.body));
-    expect(reconfirmation.content).toContain(
-      "🔁 확인 필요: 현재 순번 1에 대해 끄기 버튼을 눌러 확정합니다.",
-    );
-    expect(reconfirmation.content).not.toContain("비상 조치(선택)");
+    const reconfirmation = originalMessage();
     const refreshedOff = await db
       .prepare(`SELECT review_id FROM forecast_runtime_reviews
-      WHERE action='off' AND created_at=?`)
-      .bind(Date.now())
+      WHERE action='off' AND review_key LIKE '%:1002'`)
       .first<{ review_id: string }>();
     expect(refreshedOff).not.toBeNull();
+    expect(reconfirmation.components.flatMap((row) => row.components.map((button) => button.custom_id)))
+      .toContain(custom(refreshedOff!.review_id));
     await request(
-      interaction(custom(refreshedOff!.review_id), { id: "1004", message: { id: "777777777" } }),
+      interaction(custom(refreshedOff!.review_id), { id: "1004", message: { id: emergencyMessageId } }),
     );
     expect(await count()).toEqual({ n: 2 });
-    const rollback = await emergencyReview(db, "rollback", a.candidate.candidateId);
+    const rollbackMessageId = "999999999";
+    const rollback = await emergencyAt("rollback", a.candidate.candidateId, rollbackMessageId);
     await testEnv.USAGE_GUARD_DB.prepare("DELETE FROM usage_guard_state").run();
-    await request(interaction(custom(rollback), { id: "1003" }));
+    await request(interaction(custom(rollback), { id: "1003", message: { id: rollbackMessageId } }));
     expect(await count()).toEqual({ n: 2 });
     const refreshedRollback = await db
       .prepare(`SELECT review_id FROM forecast_runtime_reviews
-      WHERE action='rollback' AND created_at=?`)
-      .bind(Date.now())
+      WHERE action='rollback' AND review_key LIKE '%:1003'`)
       .first<{ review_id: string }>();
     expect(refreshedRollback).not.toBeNull();
     await request(
       interaction(custom(refreshedRollback!.review_id), {
         id: "1005",
-        message: { id: "777777777" },
+        message: { id: rollbackMessageId },
       }),
     );
     expect(await count()).toEqual({ n: 3 });
@@ -689,37 +681,44 @@ describe("publication emergency controls and delivery recovery", () => {
   it("refreshes a stale emergency pointer without applying it, even when Cron is stopped", async () => {
     const db = testEnv.STAGING_FORECAST_DB;
     const a = await approvalReview(db);
-    const off = await emergencyReview(db, "off");
+    const off = await emergencyAt("off");
     await request(interaction(custom(a.reviewId)));
     await testEnv.USAGE_GUARD_DB.prepare("UPDATE usage_guard_state SET action='hard_stop'").run();
-    await request(interaction(custom(off), { id: "1002" }));
+    await request(interaction(custom(off), { id: "1002", message: { id: emergencyMessageId } }));
     expect(await count()).toEqual({ n: 1 });
     const next = await db
       .prepare(
-        "SELECT review_id FROM forecast_runtime_reviews WHERE action='off' AND expected_sequence=1",
+        "SELECT review_id FROM forecast_runtime_reviews WHERE action='off' AND expected_sequence=1 AND review_key LIKE '%:1002'",
       )
       .first<{ review_id: string }>();
     expect(next).not.toBeNull();
     await request(
-      interaction(custom(next!.review_id), { id: "1003", message: { id: "777777777" } }),
+      interaction(custom(next!.review_id), { id: "1003", message: { id: emergencyMessageId } }),
     );
     expect(await count()).toEqual({ n: 2 });
     const reviewsBeforeReplay = await db
       .prepare("SELECT COUNT(*) n FROM forecast_runtime_reviews")
       .first();
     await request(
-      interaction(custom(next!.review_id), { id: "1003", message: { id: "777777777" } }),
+      interaction(custom(next!.review_id), { id: "1003", message: { id: emergencyMessageId } }),
     );
     expect(await db.prepare("SELECT COUNT(*) n FROM forecast_runtime_reviews").first()).toEqual(
       reviewsBeforeReplay,
     );
-    expect(String(webhook.mock.calls.at(-1)?.[1]?.body)).toContain(
-      "이미 처리된 요청이라 다시 반영하지 않았습니다",
-    );
+    expect(await count()).toEqual({ n: 2 });
+    expect(await db.prepare("SELECT operation_id,sequence FROM forecast_runtime_activation_history WHERE review_id=?")
+      .bind(next!.review_id).first()).toEqual({ operation_id: "1003", sequence: 2 });
   });
   it("retains committed outcome and durable result when Discord fails after DB commit", async () => {
     const a = await approvalReview(testEnv.STAGING_FORECAST_DB);
-    webhook.mockRejectedValueOnce(new Error("connection lost"));
+    let loseOriginalResponse = true;
+    webhook.mockImplementation(async (url: string, init: RequestInit) => {
+      if (loseOriginalResponse && url.endsWith("/messages/@original")) {
+        loseOriginalResponse = false;
+        throw new Error("connection lost");
+      }
+      return discordResponse(url, init);
+    });
     expect(await (await request(interaction(custom(a.reviewId)))).json()).toEqual({
       type: 6,
     });
@@ -732,68 +731,69 @@ describe("publication emergency controls and delivery recovery", () => {
     vi.setSystemTime(TEST_NOW + 60_000);
     await request(interaction(custom(a.reviewId), { id: "1002" }));
     expect(await count()).toEqual({ n: 1 });
-    const repaired = JSON.parse(String(webhook.mock.calls.at(-1)?.[1]?.body));
-    expect(repaired.content).toContain("이미 처리된 요청이라 다시 반영하지 않았습니다");
-    expect(repaired.content).toContain("작업 1001");
-    expect(repaired.content).toContain(new Date(TEST_NOW + 9 * 60 * 60 * 1000).toISOString().slice(0, 19).replace("T", " "));
+    const repaired = originalMessage();
+    expect(repaired.components).toEqual([]);
+    expect(await testEnv.STAGING_FORECAST_DB.prepare("SELECT operation_id,sequence FROM forecast_runtime_activation_history").first())
+      .toEqual({ operation_id: "1001", sequence: 1 });
+    expect(repaired.content).toContain("처리 시각: 10/07(수) 12:00");
     expect(repaired.content).not.toContain("반영 안 됨");
     expect(await testEnv.STAGING_FORECAST_DB.prepare("SELECT state FROM forecast_runtime_outbox WHERE kind='result'").first()).toEqual({ state: "sent" });
   });
-  it.each(["winner-first", "loser-first"])("preserves the winning outcome after concurrent fresh clicks: %s", async (order) => {
+  it.each(["winner-first", "loser-first"])("keeps one mutation and an ephemeral busy response under concurrent clicks: %s", async (order) => {
     const a = await approvalReview(testEnv.STAGING_FORECAST_DB);
     const gate = () => {
       let release!: () => void;
       const promise = new Promise<void>((resolve) => { release = resolve; });
       return { promise, release };
     };
-    const bothPrechecks = gate(), committed = gate(), bothPatches = gate();
-    const winnerPatch = gate(), loserPatch = gate();
-    let prechecks = 0, patches = 0;
+    const enteredApply = gate(), allowApply = gate(), busyStarted = gate(), allowBusyResponse = gate();
     const realApply = publicationStore.applyPublicationCommand;
     const apply = vi.spyOn(publicationStore, "applyPublicationCommand").mockImplementation(async (...args) => {
-      const id = args[1].interactionId;
-      if (prechecks < 2) {
-        prechecks++;
-        if (prechecks === 2) bothPrechecks.release();
-        await bothPrechecks.promise;
-        if (id === "1002") await committed.promise;
-        const result = await realApply(...args);
-        if (id === "1001") committed.release();
-        return result;
-      }
+      expect(args[1].interactionId).toBe("1001");
+      enteredApply.release();
+      await allowApply.promise;
       return realApply(...args);
     });
-    const delivered: { content: string; components: unknown[] }[] = [];
     webhook.mockImplementation(async (url: string, init: RequestInit) => {
-      expect(init.method).toBe("PATCH");
-      expect(url).toContain("/messages/@original");
-      if (++patches === 2) bothPatches.release();
-      await (url.includes("/winner/") ? winnerPatch : loserPatch).promise;
-      delivered.push(JSON.parse(String(init.body)));
-      return Response.json({ id: "777777777" });
+      if (url.endsWith("/loser")) {
+        expect(init.method).toBe("POST");
+        expect(JSON.parse(String(init.body))).toMatchObject({ flags: 64, allowed_mentions: { parse: [] } });
+        busyStarted.release();
+        await allowBusyResponse.promise;
+      }
+      return discordResponse(url, init);
     });
     const winner = request(interaction(custom(a.reviewId), { id: "1001", token: "winner" }));
-    const loser = request(interaction(custom(a.reviewId), { id: "1002", token: "loser" }));
+    let loser: Promise<Response> | undefined;
     try {
-      await bothPatches.promise;
-      const first = order === "winner-first" ? winner : loser;
-      (order === "winner-first" ? winnerPatch : loserPatch).release();
-      await first;
-      (order === "winner-first" ? loserPatch : winnerPatch).release();
-      await Promise.all([winner, loser]);
-      expect(prechecks).toBe(2);
-      expect(await count()).toEqual({ n: 1 });
-      expect(delivered).toHaveLength(2);
-      for (const body of delivered) {
-        expect(body.content).toContain("승인 반영 완료");
-        expect(body.content).toContain("작업 1001");
-        expect(body.content).toContain(new Date(TEST_NOW + 9 * 60 * 60 * 1000).toISOString().slice(0, 19).replace("T", " "));
-        expect(body.content).not.toContain("반영 안 됨");
-        expect(body.components).not.toEqual([]);
+      await enteredApply.promise;
+      loser = request(interaction(custom(a.reviewId), { id: "1002", token: "loser" }));
+      await busyStarted.promise;
+      if (order === "winner-first") {
+        allowApply.release();
+        await winner;
+        allowBusyResponse.release();
+      } else {
+        allowBusyResponse.release();
+        await loser;
+        expect(await count()).toEqual({ n: 0 });
+        allowApply.release();
       }
+      const responses = await Promise.all([winner, loser]);
+      for (const response of responses) expect(await response.json()).toEqual({ type: 6 });
+      expect(apply).toHaveBeenCalledTimes(1);
+      expect(await count()).toEqual({ n: 1 });
+      expect(await testEnv.STAGING_FORECAST_DB.prepare("SELECT interaction_id,state FROM forecast_runtime_commands").all())
+        .toMatchObject({ results: [{ interaction_id: "1001", state: "applied" }] });
+      expect(webhook.mock.calls.some(([url]) => String(url).includes("/loser/messages/@original"))).toBe(false);
+      const applied = originalMessage("winner");
+      expect(applied.components).toEqual([]);
+      expect(applied.content).toMatch(/처리 시각: \d\d\/\d\d\(.\) \d\d:\d\d/);
       expect(await testEnv.STAGING_FORECAST_DB.prepare("SELECT state FROM forecast_runtime_outbox WHERE kind='result'").first()).toEqual({ state: "sent" });
     } finally {
-      bothPrechecks.release(); committed.release(); winnerPatch.release(); loserPatch.release();
+      allowApply.release();
+      allowBusyResponse.release();
+      await Promise.allSettled(loser ? [winner, loser] : [winner]);
       apply.mockRestore();
     }
   });
@@ -806,7 +806,7 @@ describe("publication emergency controls and delivery recovery", () => {
       expect(await response.json()).toMatchObject({
         type: 4,
         data: {
-          content: expect.stringContaining("publication_signing_key_unavailable"),
+          content: expect.stringContaining("게시 서명 키를 확인할 수 없어"),
         },
       });
       expect(await count()).toEqual({ n: 0 });
@@ -835,10 +835,8 @@ describe("stale activation re-confirmation is decided by the registered trigger 
       } finally {
         apply.mockRestore();
       }
-      const body = JSON.parse(String(webhook.mock.calls.at(-1)?.[1]?.body));
-      expect(body.content).toContain("이미 지난 승인 요청");
-      expect(body.content).toContain("가장 최신 검토 메시지의 버튼");
-      expect(body.content).not.toContain("한 번 다시 눌러");
+      const body = originalMessage();
+      expect(body.content).toContain("최신 승인 요청을 확인하세요");
       expect(body.components).toEqual([]);
       expect(await count()).toEqual({ n: 0 });
     },
@@ -856,7 +854,7 @@ describe("stale activation re-confirmation is decided by the registered trigger 
   ])("re-confirms a stale activation whatever the %s of the trigger abort", async (_, message) => {
     const db = testEnv.STAGING_FORECAST_DB;
     const a = await approvalReview(db);
-    const off = await emergencyReview(db, "off");
+    const off = await emergencyAt("off");
     await request(interaction(custom(a.reviewId)));
     const reviews = () =>
       db.prepare("SELECT COUNT(*) n FROM forecast_runtime_reviews").first<{ n: number }>();
@@ -867,22 +865,24 @@ describe("stale activation re-confirmation is decided by the registered trigger 
       .spyOn(publicationStore, "applyPublicationCommand")
       .mockRejectedValueOnce(new Error(message));
     try {
-      await request(interaction(custom(off), { id: "1002" }));
+      await request(interaction(custom(off), { id: "1002", message: { id: emergencyMessageId } }));
     } finally {
       apply.mockRestore();
     }
     expect(await count()).toEqual({ n: 1 });
     expect(await reviews()).toEqual({ n: Number(before?.n) + 1 });
-    const body = String(webhook.mock.calls.at(-1)?.[1]?.body);
-    expect(body).toContain("**Forecast 확인 필요**");
-    expect(body).toContain("아무것도 반영되지 않았습니다");
-    expect(body).not.toContain("SENTINEL_layout_9f3a");
-    expect(body).not.toContain("D1_ERROR");
+    const body = originalMessage();
+    const refreshed = await db.prepare("SELECT review_id FROM forecast_runtime_reviews WHERE review_key LIKE '%:1002'")
+      .first<{ review_id: string }>();
+    expect(refreshed).not.toBeNull();
+    expect(body.components.flatMap((row) => row.components.map((button) => button.custom_id))).toContain(custom(refreshed!.review_id));
+    expect(JSON.stringify(body)).not.toContain("SENTINEL_layout_9f3a");
+    expect(JSON.stringify(body)).not.toContain("D1_ERROR");
   });
   it("does not re-confirm when the token is only a fragment of an unregistered abort", async () => {
     const db = testEnv.STAGING_FORECAST_DB;
     const a = await approvalReview(db);
-    const off = await emergencyReview(db, "off");
+    const off = await emergencyAt("off");
     await request(interaction(custom(a.reviewId)));
     const reviews = () =>
       db.prepare("SELECT COUNT(*) n FROM forecast_runtime_reviews").first<{ n: number }>();
@@ -893,48 +893,45 @@ describe("stale activation re-confirmation is decided by the registered trigger 
         new Error("D1_ERROR: runtime_activation_stale_sentinel_9f3a: SQLITE_CONSTRAINT"),
       );
     try {
-      await request(interaction(custom(off), { id: "1002" }));
+      await request(interaction(custom(off), { id: "1002", message: { id: emergencyMessageId } }));
     } finally {
       apply.mockRestore();
     }
     expect(await count()).toEqual({ n: 1 });
     expect(await reviews()).toEqual(before);
-    const body = String(webhook.mock.calls.at(-1)?.[1]?.body);
-    // Rendered from the registry: the fixed D1 category, never the unregistered token.
-    expect(body).toContain("**Forecast 끄기 처리 실패** · 오류 코드: `D1_ERROR`");
+    const body = JSON.stringify(originalMessage());
+    expect(body).toContain("게시 처리를 마치지 못했습니다");
     expect(body).not.toContain("sentinel_9f3a");
   });
 });
 
-describe("publication failure action wording", () => {
+describe("retryable publication failures preserve usable controls", () => {
   it.each([
     ["approve", "승인"],
     ["rollback", "되돌리기"],
     ["off", "끄기"],
-  ] as const)("names the available %s review on failure", async (action, label) => {
+  ] as const)("keeps the valid %s control and sanitized reason after failure", async (action, label) => {
     const db = testEnv.STAGING_FORECAST_DB;
     const a = await approvalReview(db);
     let reviewId = a.reviewId;
     if (action !== "approve") {
       await request(interaction(custom(a.reviewId), { id: "2100" }));
-      reviewId = await emergencyReview(
-        db,
-        action,
-        action === "rollback" ? a.candidate.candidateId : null,
-      );
+      reviewId = await emergencyAt(action, action === "rollback" ? a.candidate.candidateId : null);
     }
     const before = await count();
     const apply = vi
       .spyOn(publicationStore, "applyPublicationCommand")
       .mockRejectedValueOnce(new Error("publication_signing_key_unavailable"));
     try {
-      await request(interaction(custom(reviewId), { id: "2101" }));
+      await request(interaction(custom(reviewId), { id: "2101", message: { id: action === "approve" ? "666666666" : emergencyMessageId } }));
     } finally {
       apply.mockRestore();
     }
-    const body = JSON.parse(String(webhook.mock.calls.at(-1)?.[1]?.body));
-    expect(body.content).toContain(`**Forecast ${label} 처리 실패**`);
-    expect(body).not.toHaveProperty("components");
+    const body = originalMessage();
+    expect(body.content).toContain(label);
+    expect(body.content).toContain("게시 처리를 마치지 못했습니다");
+    expect(body.content).not.toContain("publication_signing_key_unavailable");
+    expect(body.components.flatMap((row) => row.components.map((button) => button.custom_id))).toContain(custom(reviewId));
     expect(await count()).toEqual(before);
   });
 
@@ -948,9 +945,44 @@ describe("publication failure action wording", () => {
     } finally {
       read.mockRestore();
     }
-    const body = JSON.parse(String(webhook.mock.calls.at(-1)?.[1]?.body));
-    expect(body.content).toContain("**Forecast 처리 실패**");
-    expect(body.content).not.toContain("승인 처리 실패");
+    const body = originalMessage();
+    expect(body.content).toContain("승인 요청을 찾지 못했습니다");
+    expect(body.components.flatMap((row) => row.components.map((button) => button.custom_id))).toContain(custom(a.reviewId));
     expect(await count()).toEqual({ n: 0 });
   });
+});
+
+it.each(["legacy-shared", "panel"] as const)("keeps the failed click reason accessible without overwriting latest %s state", async (location) => {
+  const db = testEnv.STAGING_FORECAST_DB;
+  const a = await approvalReview(db);
+  await request(interaction(custom(a.reviewId), { id: "2200" }));
+  const panel = await currentPanel();
+  const reviewId = location === "legacy-shared"
+    ? await emergencyAt("off", null, "666666666")
+    : panel.actions.find((action) => action.action === "off")!.reviewId;
+  const messageId = location === "legacy-shared" ? "666666666" : panelMessageId;
+  const before = await db.prepare("SELECT sequence,candidate_id FROM forecast_runtime_active").first();
+  const callsBefore = webhook.mock.calls.length;
+  const apply = vi.spyOn(publicationStore, "applyPublicationCommand")
+    .mockRejectedValueOnce(new Error("publication_signing_key_unavailable"));
+  try {
+    await request(interaction(custom(reviewId), { id: "2201", message: { id: messageId } }));
+  } finally {
+    apply.mockRestore();
+  }
+  expect(await db.prepare("SELECT sequence,candidate_id FROM forecast_runtime_active").first()).toEqual(before);
+  expect(await count()).toEqual({ n: 1 });
+  const calls = webhook.mock.calls.slice(callsBefore);
+  const privateCalls = calls.filter(([url, init]) => String(url).endsWith(`/${testEnv.DISCORD_APPLICATION_ID}/test-token`) && init.method === "POST");
+  expect(privateCalls).toHaveLength(1);
+  const notice = JSON.parse(String(privateCalls[0]![1].body));
+  expect(notice).toMatchObject({ flags: 64, allowed_mentions: { parse: [] } });
+  expect(notice.content).toContain("게시 처리를 마치지 못했습니다");
+  expect(notice.content).not.toContain("publication_signing_key_unavailable");
+  expect(notice.content).toContain("끄기");
+  expect(notice.content.length).toBeLessThanOrEqual(2000);
+  const current = location === "panel" ? (await currentPanel()).body : originalMessage();
+  expect(current.content).not.toMatch(/끄기 (?:처리됨|반영 완료)/);
+  expect(current.components.flatMap((row) => row.components.map((button) => button.custom_id))).toContain(custom(reviewId));
+  expect(calls.some(([url, init]) => String(url).includes("/channels/") && init.method === "POST")).toBe(false);
 });

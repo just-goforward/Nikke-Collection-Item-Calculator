@@ -15,6 +15,7 @@ import evidenceMigration from "../../forecast-collector/migrations/0026_source_j
 import grantsMigration from "../../forecast-collector/migrations/0027_board11_grants.sql?raw";
 import exclusionsMigration from "../../forecast-collector/migrations/0028_publication_exclusions.sql?raw";
 import cacheMigration from "../../forecast-collector/migrations/0029_candidate_replay_cache.sql?raw";
+import lifecycleMigration from "../../forecast-collector/migrations/0035_publication_message_lifecycle.sql?raw";
 import collectorSchema from "../../forecast-collector/schema.sql?raw";
 import { resolveSoloSchedule } from "../../forecast-collector/src/candidate.ts";
 import { processSourceQueue } from "../../forecast-collector/src/candidate-persistence.ts";
@@ -140,6 +141,7 @@ it.each([true, false])("historical ingestion with median cadence=%s", async (med
   await executeTestSql(db, grantsMigration, applyD1Migrations);
   await executeTestSql(db, exclusionsMigration, applyD1Migrations);
   await executeTestSql(db, cacheMigration, applyD1Migrations);
+  await executeTestSql(db, lifecycleMigration, applyD1Migrations);
   await seedNormalUsageGuard(testEnv.USAGE_GUARD_DB);
   const discordKey = (await crypto.subtle.generateKey("Ed25519", true, [
     "sign",
@@ -153,9 +155,10 @@ it.each([true, false])("historical ingestion with median cadence=%s", async (med
   testEnv.FORECAST_PUBLICATION_SIGNING_KEY = encodeBase64(
     new Uint8Array(await crypto.subtle.exportKey("pkcs8", signing.privateKey)),
   );
-  const outbound = vi.fn(async (input: RequestInfo | URL) => {
+  let nextMessageId = 777777776;
+  const outbound = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     expect(String(input)).toMatch(/^https:\/\/discord\.com\/api\/v10\//);
-    return Response.json({ id: "777777777" });
+    return Response.json({ id: String(++nextMessageId) });
   });
   vi.stubGlobal("fetch", outbound);
   const candidateNowMs = Date.parse("2026-08-20T12:00:00Z");
@@ -187,7 +190,8 @@ it.each([true, false])("historical ingestion with median cadence=%s", async (med
     expect(
       await db.prepare("SELECT sequence,candidate_id FROM forecast_runtime_active").first(),
     ).toEqual({ sequence: 0, candidate_id: null });
-    expect(outbound).not.toHaveBeenCalled();
+    const sentBodies = outbound.mock.calls.map(([, init]) => JSON.parse(String((init as RequestInit | undefined)?.body ?? "{}")));
+    expect(sentBodies.every((body) => (body.components ?? []).length === 0)).toBe(true);
     return;
   }
   expect(await runDispatcher(dispatcher)).toEqual({ status: "completed", sent: 1 });

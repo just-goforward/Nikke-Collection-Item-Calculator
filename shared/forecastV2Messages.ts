@@ -2,9 +2,9 @@
 //
 // Pure string work: the caller supplies already-formatted heading, guess-range and
 // expiry labels, plus the evidence caps, so this module never parses a payload. The
-// order is fixed — evidence lists lose items ("외 N건") first, the visible title
+// order is fixed — evidence lists lose items ("+N건") first, the visible title
 // shrinks second, and the link is dropped only when the body still overflows — so
-// 막힌 이유 / 해 주실 일 / expiry always survive.
+// the action and expiry always survive.
 
 import { linkLabel } from "./forecastManualReview.ts";
 import { FALLBACK_GUIDANCE, guidance } from "./forecastV2Guidance.ts";
@@ -85,7 +85,7 @@ export function compose(input: ComposeInput, limits: EvidenceLimits, labels: Com
   // clip must not cut an escape sequence in half.
   const goal = clip(escapeDisplay(input.goal), limits.goal);
   const blocked = clip(
-    escapeDisplay(input.blocked ?? fallbackBlocked(input, table)),
+    escapeDisplay(dropMissingReferences((input.blocked ?? fallbackBlocked(input, table)).replace("일정 판정 방식", "일정 확정 방식"), input.rendered)),
     limits.blocked,
   );
   // The table line is written for the buttons that reason's request renders; only an
@@ -106,7 +106,7 @@ export function compose(input: ComposeInput, limits: EvidenceLimits, labels: Com
   // payload may carry many segments and none of them may displace the guidance.
   const noGuess =
     input.noGuess === undefined ? undefined : clip(escapeDisplay(input.noGuess), limits.item);
-  const tail = labels.expiry ? [`만료 ${labels.expiry} KST`] : [];
+  const tail = labels.expiry ? [`⏰ 만료 ${labels.expiry} · 누르지 않으면 달력은 바뀌지 않습니다.`] : [];
   const prefix = labels.pending ? `${labels.pending}\n\n` : "";
   const room = MESSAGE_BUDGET - tail.join("\n").length - 1 - prefix.length;
   let body = fitted(input, limits, labels, lists, noGuess, goal, blocked, todo, room, true);
@@ -119,7 +119,7 @@ export function compose(input: ComposeInput, limits: EvidenceLimits, labels: Com
 
 /** The reason table's blocked line, or the legacy/branch fallback when unmapped. */
 function fallbackBlocked(input: ComposeInput, table: ReturnType<typeof guidance>) {
-  if (input.legacyFormat) return "이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다";
+  if (input.legacyFormat) return "공지 원문을 확인해 주세요.";
   return (table ?? FALLBACK_GUIDANCE)[0];
 }
 
@@ -178,48 +178,29 @@ function sections(
   titleLimit: number,
   withLink: boolean,
 ): string {
-  const { input, labels, lists } = parts;
+  const { labels, lists } = parts;
   return [
     labels.heading(titleLimit, withLink),
-    `하려던 일: ${parts.goal}`,
-    confirmedLine(input, lists.confirmed, itemLimit),
-    guessLine(input, labels, lists, parts.noGuess, itemLimit),
-    `❌ 막힌 이유: ${parts.blocked}`,
-    `👉 해 주실 일: ${parts.todo}`,
-  ].join("\n");
-}
-
-function confirmedLine(input: ComposeInput, confirmed: Lists["confirmed"], itemLimit: number) {
-  if (confirmed.items.length) return `✅ 확인한 것: ${listLine(confirmed, itemLimit)}`;
-  // Legacy rows store no facts, so the fallbacks must not invent them.
-  return input.legacyFormat
-    ? "✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다"
-    : "✅ 확인한 것: 확정에 쓸 수 있는 항목을 찾지 못했습니다";
+    `**${parts.goal}**${parts.blocked ? ` · ${parts.blocked}` : ""}`,
+    lists.confirmed.items.length ? `✅ **확인한 것** ${listLine(lists.confirmed, itemLimit)}` : "",
+    guessLine(labels, lists, parts.noGuess, itemLimit),
+    `👉 **지금 할 일** ${parts.todo}`,
+  ].filter(Boolean).join("\n");
 }
 
 function guessLine(
-  input: ComposeInput,
   labels: ComposeLabels,
   lists: Lists,
   noGuess: string | undefined,
   itemLimit: number,
 ) {
-  if (labels.guessRange) return `🤔 추측한 것: 이 일정(${labels.guessRange})으로 하면 될까요?`;
-  if (input.guess) return "🤔 추측한 것: 이 일정으로 하면 될까요? (공지에서 추출한 시작·종료)";
+  if (labels.guessRange) return `🤔 **추정** ${labels.guessRange}`;
   if (lists.guessed.items.length)
-    return `🤔 추측한 것: 읽은 후보 ${listLine(lists.guessed, itemLimit)}`;
-  if (noGuess) return `🤔 추측한 것: ${noGuess}`;
+    return `🤔 **추정** ${listLine(lists.guessed, itemLimit)}`;
+  if (noGuess) return noGuess;
   if (lists.fallbackGuess.items.length)
-    return `🤔 추측한 것: 읽은 후보 ${listLine(lists.fallbackGuess, itemLimit)}`;
-  return emptyGuessed(input);
-}
-
-function emptyGuessed(input: ComposeInput) {
-  if (input.legacyFormat)
-    return "🤔 추측한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다";
-  if (input.manualEntry)
-    return "🤔 추측한 것: 일정을 확인하지 못했습니다. [일정 수정]으로 직접 입력해 주세요.";
-  return "🤔 추측한 것: 일정을 확인하지 못했습니다. 원래 결정 요청 메시지의 버튼을 눌러 주세요.";
+    return `🤔 **추정** ${listLine(lists.fallbackGuess, itemLimit)}`;
+  return "";
 }
 
 /**
@@ -233,8 +214,9 @@ function budgetTodo(
   limits: EvidenceLimits,
 ) {
   const limit = limits.todo;
-  let text = dropMissingReferences(todo, rendered);
+  let text = dropMissingReferences(todo.replace("없으면 운영자에게 알려 주세요.", "없으면 원문 지급일을 다시 확인하세요."), rendered);
   if (actions) text = appendMissingActions(text, actions);
+  if (!text) text = rendered?.length ? `[${rendered[0]}] 등 공지에 맞는 항목을 선택하세요.` : "원래 요청에서 일정을 확인하세요.";
   text = text.replace(/\s{2,}/g, " ").trim();
   const escaped = escapeDisplay(text);
   if (escaped.length <= limit) return escaped;
@@ -250,20 +232,16 @@ function budgetTodo(
 /** A todo may only name buttons this message actually renders. */
 function dropMissingReferences(todo: string, rendered: readonly string[] | undefined) {
   if (!rendered) return todo;
-  let text = todo;
-  for (const reference of new Set(text.match(/\[[^\]]+\]/g) ?? []))
-    if (!rendered.some((label) => reference === `[${label}]`))
-      text = text.replaceAll(reference, "");
-  return text;
+  return todo.split(/(?<=[.!?])\s+|\n+/u).filter((sentence) =>
+    [...sentence.matchAll(/\[([^\]]+)\]/g)].every((match) => rendered.includes(match[1]!)),
+  ).join(" ");
 }
 
 /** Every action button must be named, so append the ones the prose omitted. */
 function appendMissingActions(text: string, actions: readonly string[]) {
   const missing = actions.filter((label) => !text.includes(`[${label}]`));
   if (!missing.length) return text;
-  const separator = text.endsWith(".") ? "" : ".";
-  const labels = missing.map((label) => `[${label}]`).join(", ");
-  return `${text.replace(/[,\s]+$/, "")}${separator} 그 밖에 ${labels} 버튼도 있습니다.`;
+  return `${text ? `${text} ` : ""}${missing.map((label) => `[${label}]`).join(" · ")}`;
 }
 
 export function listLine(list: { items: string[]; dropped: number }, limit: number) {
@@ -280,7 +258,7 @@ export function listLine(list: { items: string[]; dropped: number }, limit: numb
     used += separator.length + item.length;
   }
   const text = shown.join(" · ");
-  return dropped ? `${text}${text ? " · " : ""}외 ${dropped}건` : text || "항목 없음";
+  return dropped ? `${text}${text ? " · " : ""}+${dropped}건` : text;
 }
 
 /** Evidence items are display text: escaped, newline-collapsed, length-bounded. */

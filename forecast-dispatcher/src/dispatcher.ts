@@ -4,15 +4,17 @@ import {
 } from "../../shared/certifiedEvidenceCoverage.ts";
 import { errorCode, persistedErrorCode } from "../../shared/errorCodes.ts";
 import {
-  createPreviousRollbackReview,
-  createReview,
   initializePublication,
   type ReviewRow,
   readActive,
   readSealedCandidate,
 } from "../../shared/forecast-publication/store.ts";
+import {
+  acquireEnvironmentLease, cleanupMessages, patchMessage, registerMessage, releaseEnvironmentLease,
+  renewEnvironmentLease, selectRepresentative, syncPublicationPanel, withMessageEdit,
+  type EnvironmentLease,
+} from "../../shared/forecast-publication/presentation.ts";
 import { publicationHash } from "../../shared/forecastPublication.ts";
-import { readBoundedText } from "../../shared/boundedHttp.ts";
 import { admitCandidates } from "./admission.ts";
 import { DiscordMessageError, discordRetryable, resolveDiscordChannelId, sendDiscordMessage } from "./discord.ts";
 import { flushOperations } from "./operations.ts";
@@ -23,6 +25,7 @@ import {
 } from "./publication-review-message.ts";
 import type { DispatcherEnv } from "./types.ts";
 import { drainV2Outbox } from "./v2-outbox.ts";
+import { readActiveCandidateForMessage } from "./publication-change.ts";
 
 const LEASE_MS = 60_000;
 const RETRY_MS = 5 * 60_000;
@@ -63,9 +66,17 @@ export async function runDispatcher(
 ) {
   if (env.DISPATCH_ENABLED !== "true") return { status: "disabled", sent: 0 };
   const operationsSent = (await flushOperations(env)) + (await isolatedV2Drain(env));
-  if (env.PUBLICATION_MODE !== "enabled") return { status: "completed", sent: operationsSent };
   const db = env.FORECAST_DB;
   const now = Date.now();
+  const presentation = { environment: env.ENVIRONMENT, channelId: resolveDiscordChannelId(env, "approval"),
+    botToken: env.DISCORD_BOT_TOKEN, enabled: env.PUBLICATION_MODE === "enabled" };
+  const environmentLease = await acquireEnvironmentLease(db, env.ENVIRONMENT, now);
+  if (!environmentLease) return { status: "completed", sent: operationsSent };
+  try {
+    if (!presentation.enabled) {
+      await cleanupMessages(db, presentation, now, environmentLease);
+      return { status: "completed", sent: operationsSent };
+    }
   const active = await initializePublication(db, env.ENVIRONMENT);
   try {
     // Separate the costly new seal from a backlog of hash-checked deliveries.
@@ -73,13 +84,11 @@ export async function runDispatcher(
     const deliveryDue = await db
       .prepare(`SELECT outbox_id FROM forecast_runtime_outbox
       WHERE environment=? AND attempts<? AND next_attempt_at<=?
+        AND (kind='result' OR EXISTS(SELECT 1 FROM forecast_runtime_reviews r WHERE r.review_id=forecast_runtime_outbox.review_id AND r.action='approve'))
         AND (state='pending' OR (state='sending' AND lease_until<=?)) LIMIT 1`)
       .bind(env.ENVIRONMENT, MAX_ATTEMPTS, now, now)
       .first();
     if (!deliveryDue) await admitCandidates(db, active, now, coverage);
-    if (active.sequence > 0 && active.candidate_id)
-      await createReview(db, active, "off", null, null, now);
-    await createPreviousRollbackReview(db, active, now, undefined, coverage);
   } catch (error) {
     // A concurrent activation can stale this snapshot. Existing outbox deliveries
     // (especially committed results) must still proceed.
@@ -90,6 +99,7 @@ export async function runDispatcher(
   const due = await db
     .prepare(`SELECT outbox_id,kind,review_id,operation_id,attempts,channel_id FROM forecast_runtime_outbox
     WHERE environment=? AND attempts<? AND next_attempt_at<=?
+      AND (kind='result' OR EXISTS(SELECT 1 FROM forecast_runtime_reviews r WHERE r.review_id=forecast_runtime_outbox.review_id AND r.action='approve'))
       AND (state='pending' OR (state='sending' AND lease_until<=?))
     ORDER BY next_attempt_at,outbox_id LIMIT ?`)
     .bind(env.ENVIRONMENT, MAX_ATTEMPTS, now, now, BATCH_SIZE)
@@ -102,6 +112,7 @@ export async function runDispatcher(
     .run();
   let sent = operationsSent;
   for (const row of due.results) {
+    if (!await renewEnvironmentLease(db, environmentLease, Date.now())) break;
     const lease = crypto.randomUUID();
     const claimed = await db
       .prepare(`UPDATE forecast_runtime_outbox SET state='sending',attempts=attempts+1,lease_token=?,lease_until=?
@@ -120,7 +131,7 @@ export async function runDispatcher(
           .bind(row.operation_id)
           .first();
         if (human) {
-          await repairPublicationMessage(db, env, row, now);
+          await repairPublicationMessage(db, env, row, now, environmentLease);
           const consumed = await db
             .prepare(`UPDATE forecast_runtime_outbox SET state='sent',lease_token=NULL,lease_until=NULL,error_code=NULL
               WHERE outbox_id=? AND state='sending' AND lease_token=?`)
@@ -153,6 +164,9 @@ export async function runDispatcher(
         enforce_nonce: true,
         allowed_mentions: { parse: [] },
       });
+      if (row.kind === "review") await registerMessage(db, {
+        environment: env.ENVIRONMENT, channelId: result.channelId, messageId: result.messageId, kind: "review",
+      }, now);
       const changed = await db
         .prepare(`UPDATE forecast_runtime_outbox SET state='sent',message_id=?,channel_id=?,
         lease_token=NULL,lease_until=NULL,error_code=NULL WHERE outbox_id=? AND state='sending' AND lease_token=?`)
@@ -176,57 +190,32 @@ export async function runDispatcher(
       );
     }
   }
+  try {
+    await syncPublicationPanel(db, presentation, Date.now(), environmentLease, coverage);
+  } catch (error) {
+    console.warn(JSON.stringify({ event: "publication_panel_sync_failed", code: errorCode(error, "publication") }));
+  }
+  await selectRepresentative(db, environmentLease, Date.now(), coverage);
+  await cleanupMessages(db, presentation, Date.now(), environmentLease);
   return { status: "completed", sent };
+  } finally {
+    await releaseEnvironmentLease(db, environmentLease);
+  }
 }
 
-async function repairPublicationMessage(db: D1Database, env: DispatcherEnv, row: OutboxRow, now: number) {
+async function repairPublicationMessage(db: D1Database, env: DispatcherEnv, row: OutboxRow, now: number, lease: EnvironmentLease) {
   const binding = await db.prepare(`SELECT message_id,channel_id FROM forecast_runtime_outbox
     WHERE kind='review' AND review_id=? AND environment=? AND state='sent'`)
     .bind(row.review_id, env.ENVIRONMENT)
     .first<{ message_id: string; channel_id: string }>();
-  const channelId = resolveDiscordChannelId(env, "approval");
-  if (!binding || binding.channel_id !== channelId || !/^\d{6,24}$/.test(binding.message_id))
+  if (!binding || !/^\d{6,24}$/.test(binding.message_id) || !/^\d{6,24}$/.test(binding.channel_id))
     throw new DiscordMessageError("publication_review_binding", false);
-  if (!env.DISCORD_BOT_TOKEN) throw new DiscordMessageError("discord_bot_token_missing", false);
-  // Several emergency actions may share the message: repair its latest committed
-  // outcome, not an older outbox result that would overwrite a newer success.
-  const applied = await db.prepare(`SELECT h.environment,h.action,h.sequence,h.candidate_id,h.operation_id,h.applied_at
-    FROM forecast_runtime_activation_history h JOIN forecast_runtime_outbox o
-    ON o.review_id=h.review_id AND o.kind='review'
-    WHERE o.message_id=? AND o.channel_id=? AND h.environment=?
-    ORDER BY h.sequence DESC LIMIT 1`)
-    .bind(binding.message_id, channelId, env.ENVIRONMENT)
-    .first<{ environment: string; action: string; sequence: number; candidate_id: string | null; operation_id: string; applied_at: number }>();
-  if (!applied) throw new DiscordMessageError("publication_result_missing", false);
-  const controls = await db.prepare(`SELECT r.review_id,r.action FROM forecast_runtime_reviews r
-    JOIN forecast_runtime_outbox o ON o.review_id=r.review_id AND o.kind='review'
-    JOIN forecast_runtime_active a ON a.environment=r.environment AND a.sequence=r.expected_sequence
-      AND a.candidate_id IS r.previous_candidate_id
-    WHERE o.state='sent' AND o.message_id=? AND o.channel_id=? AND r.environment=? AND r.expires_at>?
-      AND NOT EXISTS(SELECT 1 FROM forecast_runtime_activation_history h WHERE h.review_id=r.review_id)
-    ORDER BY r.review_id LIMIT 5`)
-    .bind(binding.message_id, channelId, env.ENVIRONMENT, now)
-    .all<{ review_id: string; action: "approve" | "rollback" | "off" }>();
-  const timestamp = `\n처리 기록: ${new Date(applied.applied_at + 9 * 60 * 60 * 1000).toISOString().slice(0, 19).replace("T", " ")} KST`;
-  const content = publicationResultContent({ ...applied, operationId: applied.operation_id });
-  const response = await fetch(`https://discord.com/api/v10/channels/${channelId}/messages/${binding.message_id}`, {
-    method: "PATCH",
-    headers: { authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      content: content.slice(0, 2000 - timestamp.length) + timestamp,
-      components: controls.results.length ? [{ type: 1, components: controls.results.map((review) => ({
-        type: 2, style: 4, label: `${{ approve: "승인", rollback: "롤백", off: "끄기" }[review.action]} 확인 (${env.ENVIRONMENT})`,
-        custom_id: `forecast_publish:${env.ENVIRONMENT}:${review.review_id}`,
-      })) }] : [],
-      allowed_mentions: { parse: [] },
-    }),
-    signal: AbortSignal.timeout(8000),
-  });
-  // Bound all response work, including retry responses. The existing outbox cap,
-  // lease and five-minute backoff apply; never POST on any failure.
-  await readBoundedText(response, 16_384, "discord_response_too_large");
-  if (!response.ok)
-    throw new DiscordMessageError("publication_discord_response_failed", response.status === 429 || response.status >= 500);
+  const address = { environment: env.ENVIRONMENT, channelId: binding.channel_id, messageId: binding.message_id };
+  const options = { environment: env.ENVIRONMENT, channelId: binding.channel_id, botToken: env.DISCORD_BOT_TOKEN, enabled: true };
+  const delivered = await withMessageEdit(db, address, now, async () => ({
+    content: "처리 결과를 확인하는 중입니다. 현재 상태 메시지를 확인해 주세요.", components: [], allowed_mentions: { parse: [] },
+  }), (message) => patchMessage(options, address, message), lease);
+  if (!delivered) throw new DiscordMessageError("publication_discord_response_failed", true);
 }
 
 async function finishDelivery(
@@ -259,7 +248,7 @@ async function outboxMessage(db: D1Database, row: OutboxRow, now: number) {
       }>();
     if (!result) throw new Error("publication_result_missing");
     return {
-      content: publicationResultContent({ ...result, operationId: row.operation_id ?? "unknown" }),
+      content: publicationResultContent(result),
     };
   }
   const review = await db
@@ -289,26 +278,3 @@ async function outboxMessage(db: D1Database, row: OutboxRow, now: number) {
   });
 }
 
-/**
- * A candidate that is no longer sealed must not block an approval request that is still
- * valid, so this one lookup degrades instead of throwing. The reason is logged with its
- * registered code; any other failure propagates because it is not a known absence.
- */
-async function readActiveCandidateForMessage(db: D1Database, candidateId: string) {
-  try {
-    return (await readSealedCandidate(db, candidateId)).candidate;
-  } catch (error) {
-    const code = errorCode(error, "publication");
-    if (
-      code !== "publication_candidate_unsealed" &&
-      code !== "publication_candidate_missing" &&
-      code !== "publication_candidate_hash" &&
-      !(error instanceof SyntaxError)
-    )
-      throw error;
-    console.warn(
-      JSON.stringify({ event: "publication_review_active_candidate_unknown", code, candidateId }),
-    );
-    return null;
-  }
-}

@@ -173,13 +173,16 @@ it("renders a legacy complete solo reminder neutrally, never as a period failure
     expectedRevision: 0,
     idempotencyKey: "reminder_legacy_solo",
   });
-  const lines = (message.embeds[0]?.description ?? "").split("\n");
-  expect(lines[1]).toBe("하려던 일: 솔로 레이드 일정 확정");
-  expect(lines[2]).toBe("✅ 확인한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다");
-  expect(lines[3]).toBe("🤔 추측한 것: 이전 형식의 요청이라 세부 근거가 저장되지 않았습니다");
-  expect(lines[4]).toBe("❌ 막힌 이유: 이전 형식의 요청이라 막힌 이유가 저장되지 않았습니다");
-  expect(lines[4]).not.toContain("진행 기간(시작·종료)을 확정하지 못했습니다");
-  expect(lines.at(-1)).toMatch(/^만료 \d{2}\/\d{2}\(.\) \d{2}:\d{2} KST$/);
+  const content = message.embeds[0]?.description ?? "";
+  expect(content).toContain("솔로 레이드 일정 확정");
+  expect(content).toContain("공지 원문을 확인해 주세요.");
+  expect(content).not.toContain("진행 기간(시작·종료)을 확정하지 못했습니다");
+  expect(content).toContain("원래 확정 요청");
+  expect(content).toMatch(/⏰ 만료 \d{2}\/\d{2}\(.\) \d{2}:\d{2} · 누르지 않으면/);
+  const buttons = message.components.flatMap((row) => row.components);
+  expect(buttons.filter((button) => button.style !== 5)).toEqual([]);
+  expect(buttons.filter((button) => button.style === 5).map((button) => button.url))
+    .toContain("https://game.naver.com/lounge/nikke/board/detail/6252194");
 });
 
 it("clamps oversized evidence instead of failing the outbox insert", async () => {
