@@ -41,7 +41,7 @@ test('a plausible direction/receipt does not substitute for the pinned predecess
   await assert.rejects(readStatsPredecessor(dir), /wrong predecessor/);
 });
 
-test('every emitted privacy article must include the reviewed exact-stock retention text', async t => {
+test('every emitted privacy article must include result-stats retention text and omit retired detailed-report row', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'root-stats-privacy-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   for (const sub of ['en', 'ja']) await mkdir(join(dir, sub));
@@ -51,7 +51,7 @@ test('every emitted privacy article must include the reviewed exact-stock retent
   }
   await assertRootStatsPrivacy(dir);
   const en = renderLegalPage('privacy', 'en', { npmLicensesMarkdown: '', rustCrates: [] });
-  const missingRetention = en.replace(/(<tr><th scope="row">Optional detailed B result reports<\/th><td>[^<]+<\/td><td>[^<]+<\/td><td>)[^<]+/, '$1');
+  const missingRetention = en.replace(/(<tr><th scope="row">Result statistics submission<\/th><td>[^<]+<\/td><td>[^<]+<\/td><td>)[^<]+/, '$1');
   assert.notEqual(missingRetention, en);
   await writeFile(join(dir, 'en/privacy.html'), missingRetention);
   await assert.rejects(assertRootStatsPrivacy(dir), /en\/privacy\.html/);

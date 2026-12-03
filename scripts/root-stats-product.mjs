@@ -12,12 +12,17 @@ import { legalPageFile, renderLegalPage } from './legal-pages.ts';
 // public production endpoint and Turnstile widget. No token or secret is an input.
 const config = 'window.COLLECTION_STATS_CONFIG={endpoint:"https://nikkecollection.com",turnstileSiteKey:"0x4AAAAAADJiF42vmIlh7EOp"};';
 const locales = ['index.html', 'en/index.html', 'ja/index.html'];
-const detailedReportHeadings = {
+const resultStatsHeadings = {
+  ko: '결과 통계 전송',
+  en: 'Result statistics submission',
+  ja: '結果統計の送信',
+};
+const retiredDetailedReportHeadings = {
   ko: '선택 사항: B 상세 결과 기록',
   en: 'Optional detailed B result reports',
   ja: '任意のB詳細結果レポート',
 };
-const privacyFiles = Object.keys(detailedReportHeadings).map(locale => legalPageFile('privacy', locale));
+const privacyFiles = Object.keys(resultStatsHeadings).map(locale => legalPageFile('privacy', locale));
 const replaced = new Set([...locales, ...privacyFiles].map(file => 'dist/' + file));
 const attr = (node, name) => node.attrs?.find(a => a.name === name)?.value;
 
@@ -110,7 +115,7 @@ export async function assertRootStatsAssets(dist, manifest, provenOrphans = []) 
 }
 
 export async function assertRootStatsPrivacy(dist) {
-  for (const [locale, heading] of Object.entries(detailedReportHeadings)) {
+  for (const [locale, heading] of Object.entries(resultStatsHeadings)) {
     const path = legalPageFile('privacy', locale);
     const bytes = await readFile(join(dist, path), 'utf8');
     const expected = renderLegalPage('privacy', locale, { npmLicensesMarkdown: '', rustCrates: [] });
@@ -120,10 +125,11 @@ export async function assertRootStatsPrivacy(dist) {
     const articles = article(bytes);
     assert.equal(articles.length, 1, path);
     assert.deepEqual(articles, article(expected.replaceAll('/preview/', '/')), path);
+    assert(!articles[0].includes(retiredDetailedReportHeadings[locale]), `retired detailed-report disclosure present: ${path}`);
     const rows = PRIVACY_POLICY[locale].sections.flatMap(section => section.blocks)
       .filter(block => block.type === 'table').flatMap(table => table.rows)
       .filter(row => row[0] === heading);
-    assert.equal(rows.length, 1, `missing unique detailed-report disclosure: ${locale}`);
+    assert.equal(rows.length, 1, `missing unique result-stats disclosure: ${locale}`);
     assert.equal(rows[0].length, 4, path);
     const nodes = [parse(articles[0])], displayed = [];
     for (const node of nodes) {
@@ -134,7 +140,7 @@ export async function assertRootStatsPrivacy(dist) {
         if (cells[0] === heading) displayed.push(cells);
       }
     }
-    assert.deepEqual(displayed, rows, `incomplete raw-stock/retention disclosure: ${path}`);
+    assert.deepEqual(displayed, rows, `incomplete result-stats retention disclosure: ${path}`);
   }
 }
 
