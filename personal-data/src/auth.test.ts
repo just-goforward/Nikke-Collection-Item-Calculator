@@ -761,7 +761,13 @@ describe("authorization, ownership, session activity and revocation HTTP contrac
     const fresh = await h.login();
     expect(fresh.result.status).toBe(200);
     h.advance(FLOW_TTL_MS);
-    await h.worker.scheduled({ scheduledTime: h.time() }, databases);
+    const scheduledTime = Math.ceil(h.time() / 3_600_000) * 3_600_000;
+    await databases.PERSONAL_DB.prepare("INSERT INTO login_rates VALUES ('current', ?, 1)")
+      .bind(Math.floor(scheduledTime / 60_000))
+      .run();
+    await h.worker.scheduled({ scheduledTime }, databases);
+    expect(await databases.PERSONAL_DB.prepare("SELECT rate_key FROM login_rates").all()
+      .then((result) => result.results)).toEqual([{ rate_key: "current" }]);
     expect(await count("identity_deletion_fences")).toBe(0);
     expect(await count("accounts")).toBe(1);
     expect(

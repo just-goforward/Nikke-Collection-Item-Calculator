@@ -287,24 +287,31 @@ async function readObservations(
   cutoff: number,
   guard: Awaited<ReturnType<typeof readUsageGuardEvidence>>,
 ) {
-  const predicate = "WHERE last_seen >= ?";
-  const bind = <T>(query: string) => {
-    return env.STATS_DB.prepare(query).bind(cutoff).all<T>();
+  const read = async <T>(table: string) => {
+    if (cutoff !== 0) {
+      const page = await env.STATS_DB.prepare(
+        `SELECT * FROM ${table} WHERE last_seen >= ? ORDER BY last_seen ASC LIMIT 501`,
+      ).bind(cutoff).all<T>();
+      return boundedRows(page.results);
+    }
+    const rows: T[] = [];
+    let after = 0;
+    for (;;) {
+      const page = await env.STATS_DB.prepare(
+        `SELECT rowid AS cursor_id, * FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT 501`,
+      ).bind(after).all<T & { cursor_id: number }>();
+      for (const { cursor_id, ...row } of page.results) {
+        after = cursor_id;
+        rows.push(row as T);
+      }
+      if (page.results.length < 501) return rows;
+    }
   };
-  const [failures, rejections, delivery] = await Promise.all([
-    bind<FailureAggregateRow>(
-      `SELECT * FROM solver_failure_aggregates_game_day ${predicate} ORDER BY last_seen ASC LIMIT 501`,
-    ),
-    bind<RejectionAggregateRow>(
-      `SELECT * FROM stats_submission_rejection_aggregates_game_day ${predicate} ORDER BY last_seen ASC LIMIT 501`,
-    ),
-    bind<DeliveryAggregateRow>(
-      `SELECT * FROM stats_delivery_health_aggregates_game_day ${predicate} ORDER BY last_seen ASC LIMIT 501`,
-    ),
+  const [failureRows, rejectionRows, deliveryRows] = await Promise.all([
+    read<FailureAggregateRow>("solver_failure_aggregates_game_day"),
+    read<RejectionAggregateRow>("stats_submission_rejection_aggregates_game_day"),
+    read<DeliveryAggregateRow>("stats_delivery_health_aggregates_game_day"),
   ]);
-  const failureRows = boundedRows(failures.results);
-  const rejectionRows = boundedRows(rejections.results);
-  const deliveryRows = boundedRows(delivery.results);
   const observations: SourceObservation[] = [
     ...failureRows.map(failureObservation),
     ...rejectionRows.map(rejectionObservation),

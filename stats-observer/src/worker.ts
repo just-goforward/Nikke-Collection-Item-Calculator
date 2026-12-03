@@ -1,4 +1,5 @@
 import { observerErrorCode, runObserver } from "./observer";
+import { pruneObserverHistory } from "./db";
 import type { StatsObserverEnv } from "./types";
 
 const worker = {
@@ -11,7 +12,9 @@ const worker = {
     ctx: { waitUntil(promise: Promise<unknown>): void },
   ) {
     ctx.waitUntil(
-      runObserver(env, controller.scheduledTime).catch((error) => {
+      runObserver(env, controller.scheduledTime).then(async (result) => {
+        if (!result.duplicate) await pruneObserverHistory(env, controller.scheduledTime);
+      }).catch((error) => {
         // Only the allowlisted application code is surfaced; D1/provider message text
         // collapses to one fixed category, so nothing arbitrary reaches the log.
         const code = observerErrorCode(error);

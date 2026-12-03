@@ -2,6 +2,22 @@ import type { PersistedErrorCode } from "../../shared/errorCodes";
 import { nextSeverity } from "./policy";
 import type { ObserverAlertRow, SourceObservation, StatsObserverEnv } from "./types";
 
+export async function pruneObserverHistory(env: StatsObserverEnv, time: number) {
+  const cutoff = new Date(time - 30 * 86400_000).toISOString();
+  await env.OBSERVER_DB.batch([
+    env.OBSERVER_DB.prepare(`DELETE FROM observer_source_cursors WHERE rowid IN (
+      SELECT rowid FROM observer_source_cursors WHERE updated_at < ? ORDER BY updated_at LIMIT 100
+    )`).bind(cutoff),
+    env.OBSERVER_DB.prepare(`DELETE FROM observer_alerts WHERE rowid IN (
+      SELECT rowid FROM observer_alerts WHERE send_status = 'sent' AND updated_at < ?
+      ORDER BY updated_at LIMIT 100
+    )`).bind(cutoff),
+    env.OBSERVER_DB.prepare(`DELETE FROM observer_runs WHERE rowid IN (
+      SELECT rowid FROM observer_runs WHERE finished_at < ? ORDER BY finished_at LIMIT 100
+    )`).bind(cutoff),
+  ]);
+}
+
 export async function beginRun(
   env: StatsObserverEnv,
   runId: string,

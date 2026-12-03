@@ -36,7 +36,6 @@ CREATE TABLE IF NOT EXISTS event_aggregates (
   )
 );
 
-CREATE INDEX IF NOT EXISTS idx_event_aggregates_date_grade_level_kit ON event_aggregates (date_key, grade, level, kit);
 
 CREATE TABLE IF NOT EXISTS referrer_aggregates (
   date_key TEXT NOT NULL,
@@ -125,10 +124,6 @@ CREATE TABLE IF NOT EXISTS solver_diagnostic_aggregates (
   )
 );
 
-CREATE INDEX IF NOT EXISTS idx_solver_diagnostic_aggregates_strategy
-  ON solver_diagnostic_aggregates (strategy);
-CREATE INDEX IF NOT EXISTS idx_solver_diagnostic_aggregates_grade_level
-  ON solver_diagnostic_aggregates (grade, level);
 
 CREATE TABLE IF NOT EXISTS solver_runtime_aggregates (
   date_key TEXT NOT NULL,
@@ -179,10 +174,6 @@ CREATE TABLE IF NOT EXISTS solver_runtime_aggregates (
   )
 );
 
-CREATE INDEX IF NOT EXISTS idx_solver_runtime_aggregates_backend
-  ON solver_runtime_aggregates (solver_backend);
-CREATE INDEX IF NOT EXISTS idx_solver_runtime_aggregates_fallback_context
-  ON solver_runtime_aggregates (fallback_reason, grade, level);
 
 CREATE TABLE IF NOT EXISTS solver_cache_aggregates (
   date_key TEXT NOT NULL,
@@ -215,8 +206,6 @@ CREATE TABLE IF NOT EXISTS solver_cache_aggregates (
   )
 );
 
-CREATE INDEX IF NOT EXISTS idx_solver_cache_aggregates_backend
-  ON solver_cache_aggregates (requested_backend, execution_kind);
 
 CREATE TABLE IF NOT EXISTS calculation_locale_aggregates (
   date_key TEXT NOT NULL,
@@ -239,8 +228,6 @@ CREATE TABLE IF NOT EXISTS calculation_locale_aggregates (
   )
 );
 
-CREATE INDEX IF NOT EXISTS idx_calculation_locale_aggregates_locale
-  ON calculation_locale_aggregates (locale, execution_kind);
 
 CREATE TABLE IF NOT EXISTS solver_recovery_rung_aggregates (
   date_key TEXT NOT NULL,
@@ -294,10 +281,6 @@ CREATE TABLE IF NOT EXISTS solver_recovery_terminal_aggregates (
   )
 );
 
-CREATE INDEX IF NOT EXISTS idx_solver_recovery_rung_backend
-  ON solver_recovery_rung_aggregates (rung_backend, rung_exit);
-CREATE INDEX IF NOT EXISTS idx_solver_recovery_terminal_outcome
-  ON solver_recovery_terminal_aggregates (terminal_backend, terminal_outcome);
 
 CREATE TABLE IF NOT EXISTS runtime_invariant_aggregates (
   date_key TEXT NOT NULL,
@@ -313,8 +296,6 @@ CREATE TABLE IF NOT EXISTS runtime_invariant_aggregates (
   )
 );
 
-CREATE INDEX IF NOT EXISTS idx_runtime_invariant_aggregates_code
-  ON runtime_invariant_aggregates (invariant_code, component, lane);
 
 CREATE TABLE IF NOT EXISTS forecast_profile_aggregates (
   date_key TEXT NOT NULL,
@@ -330,8 +311,6 @@ CREATE TABLE IF NOT EXISTS forecast_profile_aggregates (
   )
 );
 
-CREATE INDEX IF NOT EXISTS idx_forecast_profile_aggregates_profile
-  ON forecast_profile_aggregates (forecast_id, forecast_profile_id, event_kind);
 
 -- Operational solver failure and telemetry delivery indexes. These tables never
 -- store raw inventory, IP addresses, user-agent strings, error messages, or stacks.
@@ -449,8 +428,6 @@ CREATE TABLE IF NOT EXISTS event_aggregates_game_day (
   )
 );
 
-CREATE INDEX IF NOT EXISTS idx_event_aggregates_game_day_date_grade_level_kit
-  ON event_aggregates_game_day (date_key, grade, level, kit);
 
 CREATE TABLE IF NOT EXISTS referrer_aggregates_game_day (
   date_key TEXT NOT NULL,
@@ -529,10 +506,6 @@ CREATE TABLE IF NOT EXISTS solver_diagnostic_aggregates_game_day (
   )
 );
 
-CREATE INDEX IF NOT EXISTS idx_solver_diagnostic_aggregates_game_day_strategy
-  ON solver_diagnostic_aggregates_game_day (strategy);
-CREATE INDEX IF NOT EXISTS idx_solver_diagnostic_aggregates_game_day_grade_level
-  ON solver_diagnostic_aggregates_game_day (grade, level);
 
 CREATE TABLE IF NOT EXISTS solver_runtime_aggregates_game_day (
   date_key TEXT NOT NULL,
@@ -583,10 +556,6 @@ CREATE TABLE IF NOT EXISTS solver_runtime_aggregates_game_day (
   )
 );
 
-CREATE INDEX IF NOT EXISTS idx_solver_runtime_aggregates_game_day_backend
-  ON solver_runtime_aggregates_game_day (solver_backend);
-CREATE INDEX IF NOT EXISTS idx_solver_runtime_aggregates_game_day_fallback_context
-  ON solver_runtime_aggregates_game_day (fallback_reason, grade, level);
 
 CREATE TABLE IF NOT EXISTS solver_cache_aggregates_game_day (
   date_key TEXT NOT NULL,
@@ -619,8 +588,6 @@ CREATE TABLE IF NOT EXISTS solver_cache_aggregates_game_day (
   )
 );
 
-CREATE INDEX IF NOT EXISTS idx_solver_cache_aggregates_game_day_backend
-  ON solver_cache_aggregates_game_day (requested_backend, execution_kind);
 
 CREATE TABLE IF NOT EXISTS calculation_locale_aggregates_game_day (
   date_key TEXT NOT NULL,
@@ -643,8 +610,6 @@ CREATE TABLE IF NOT EXISTS calculation_locale_aggregates_game_day (
   )
 );
 
-CREATE INDEX IF NOT EXISTS idx_calculation_locale_aggregates_game_day_locale
-  ON calculation_locale_aggregates_game_day (locale, execution_kind);
 
 CREATE TABLE IF NOT EXISTS solver_recovery_rung_aggregates_game_day (
   date_key TEXT NOT NULL,
@@ -698,10 +663,6 @@ CREATE TABLE IF NOT EXISTS solver_recovery_terminal_aggregates_game_day (
   )
 );
 
-CREATE INDEX IF NOT EXISTS idx_solver_recovery_rung_game_day_backend
-  ON solver_recovery_rung_aggregates_game_day (rung_backend, rung_exit);
-CREATE INDEX IF NOT EXISTS idx_solver_recovery_terminal_game_day_outcome
-  ON solver_recovery_terminal_aggregates_game_day (terminal_backend, terminal_outcome);
 
 CREATE TABLE IF NOT EXISTS runtime_invariant_aggregates_game_day (
   date_key TEXT NOT NULL,
@@ -715,8 +676,6 @@ CREATE TABLE IF NOT EXISTS runtime_invariant_aggregates_game_day (
   PRIMARY KEY (date_key, invariant_version, invariant_code, component, lane, device_type)
 );
 
-CREATE INDEX IF NOT EXISTS idx_runtime_invariant_aggregates_game_day_code
-  ON runtime_invariant_aggregates_game_day (invariant_code, component, lane);
 
 CREATE TABLE IF NOT EXISTS forecast_profile_aggregates_game_day (
   date_key TEXT NOT NULL,
@@ -731,6 +690,3 @@ CREATE TABLE IF NOT EXISTS forecast_profile_aggregates_game_day (
     date_key, event_kind, event_version, forecast_id, forecast_profile_id, solver_backend
   )
 );
-
-CREATE INDEX IF NOT EXISTS idx_forecast_profile_aggregates_game_day_profile
-  ON forecast_profile_aggregates_game_day (forecast_id, forecast_profile_id, event_kind);

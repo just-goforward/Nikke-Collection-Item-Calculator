@@ -4,6 +4,7 @@ import { automationOperation, opsEnvironment, requireGuardDb } from "../../http-
 import type { FetchLike } from "../../naver";
 import type { CollectorEnv } from "../../types";
 import { fetchDetail, fetchMetadata, IngestFailure, type Metadata } from "./client";
+import { retainIngest } from "./retention";
 import type { RulesPort } from "./rules-port";
 import {
   EDIT_SCAN_INTERVAL_MS,
@@ -102,7 +103,10 @@ async function calendarUnit({ env, now, db, store, guard, rules }: Invocation) {
   if (!calendarLease) return { outcome: "held", reason: "lease" };
   try {
     await guard();
-    return { outcome: "calendar", ...(await rules.rebuildCalendar(db, now)) };
+    const result = await rules.rebuildCalendar(db, now);
+    await guard();
+    await retainIngest(db, now);
+    return { outcome: "calendar", ...result };
   } finally {
     await store.release(calendarLease);
   }

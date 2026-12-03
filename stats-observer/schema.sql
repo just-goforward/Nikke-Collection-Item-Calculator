@@ -23,8 +23,8 @@ CREATE TABLE IF NOT EXISTS observer_runs (
   deployment_sha TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_observer_runs_started
-  ON observer_runs (started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_observer_runs_retention
+  ON observer_runs (finished_at);
 
 CREATE TABLE IF NOT EXISTS observer_source_cursors (
   source_kind TEXT NOT NULL,
@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS observer_source_cursors (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (source_kind, row_hash)
 );
+
+CREATE INDEX IF NOT EXISTS idx_observer_cursors_retention ON observer_source_cursors(updated_at);
 
 CREATE TABLE IF NOT EXISTS observer_alerts (
   fingerprint TEXT PRIMARY KEY CHECK (length(fingerprint) = 64),
@@ -58,6 +60,8 @@ CREATE TABLE IF NOT EXISTS observer_alerts (
 
 CREATE INDEX IF NOT EXISTS idx_observer_alerts_due
   ON observer_alerts (state, next_send_at, severity);
+CREATE INDEX IF NOT EXISTS idx_observer_alerts_retention ON observer_alerts(updated_at)
+  WHERE send_status = 'sent';
 
 CREATE TABLE IF NOT EXISTS observer_canaries (
   canary_id TEXT PRIMARY KEY,

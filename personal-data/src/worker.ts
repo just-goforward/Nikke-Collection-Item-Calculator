@@ -567,9 +567,11 @@ export function createWorker(fetchImpl: typeof fetch = fetch, now: () => number 
           env.PERSONAL_DB.prepare(
             "DELETE FROM identity_deletion_fences WHERE expires_at <= ?",
           ).bind(time),
-          env.PERSONAL_DB.prepare("DELETE FROM oauth_transactions WHERE expires_at <= ?").bind(
-            time,
-          ),
+          lane === 0
+            ? env.PERSONAL_DB.prepare("DELETE FROM login_rates WHERE bucket < ?").bind(
+                Math.floor(time / 60_000),
+              )
+            : env.PERSONAL_DB.prepare("DELETE FROM oauth_transactions WHERE expires_at <= ?").bind(time),
           env.PERSONAL_DB.prepare(
             "DELETE FROM sessions WHERE idle_expires_at <= ? OR max_expires_at <= ?",
           ).bind(time, time),

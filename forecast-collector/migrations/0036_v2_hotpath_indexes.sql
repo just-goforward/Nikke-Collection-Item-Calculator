@@ -1,0 +1,9 @@
+CREATE INDEX forecast_v2_fetch_attempts_run_feed_kind ON forecast_v2_fetch_attempts(run_id,feed_id,kind);
+CREATE INDEX forecast_v2_fetch_attempts_run_kind ON forecast_v2_fetch_attempts(run_id,kind);
+CREATE INDEX forecast_v2_notification_outbox_decision_state ON forecast_v2_notification_outbox(decision_id,state);
+CREATE INDEX forecast_v2_notification_outbox_snapshot ON forecast_v2_notification_outbox(snapshot_id);
+CREATE INDEX forecast_v2_calendar_diffs_previous ON forecast_v2_calendar_diffs(previous_snapshot_id);
+CREATE INDEX forecast_v2_calendar_snapshots_created ON forecast_v2_calendar_snapshots(created_at);
+CREATE INDEX forecast_runtime_outbox_review_kind ON forecast_runtime_outbox(review_id,kind);
+CREATE INDEX forecast_v2_consumed_interactions_consumed ON forecast_v2_consumed_interactions(consumed_at);
+INSERT INTO schema_migrations(version,applied_at) VALUES(36,CURRENT_TIMESTAMP);

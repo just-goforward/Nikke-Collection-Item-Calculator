@@ -151,9 +151,10 @@ function dayNotes(day: ProjectedDay) {
  * back at a victim are removed, never calendar event/grant evidence.
  */
 async function retainCalendar(db: D1Database, now: string) {
+  const cutoff = new Date(Date.parse(now) - 30 * 86_400_000).toISOString();
   const victims = `WITH expired AS (
     SELECT s.snapshot_id FROM forecast_v2_calendar_snapshots s
-    WHERE julianday(s.created_at)<julianday(?,'-30 days')
+    WHERE s.created_at<?
     AND NOT EXISTS (SELECT 1 FROM forecast_v2_calendar_active a WHERE a.snapshot_id=s.snapshot_id)
     AND NOT EXISTS (SELECT 1 FROM forecast_v2_notification_outbox o
       WHERE o.snapshot_id=s.snapshot_id AND o.state<>'sent')
@@ -163,23 +164,23 @@ async function retainCalendar(db: D1Database, now: string) {
     db
       .prepare(`${victims} DELETE FROM forecast_v2_calendar_event_links
       WHERE snapshot_id IN (SELECT snapshot_id FROM expired)`)
-      .bind(now),
+      .bind(cutoff),
     db
       .prepare(`${victims} DELETE FROM forecast_v2_calendar_days
       WHERE snapshot_id IN (SELECT snapshot_id FROM expired)`)
-      .bind(now),
+      .bind(cutoff),
     db
       .prepare(`${victims} DELETE FROM forecast_v2_calendar_diffs
       WHERE snapshot_id IN (SELECT snapshot_id FROM expired)
       OR previous_snapshot_id IN (SELECT snapshot_id FROM expired)`)
-      .bind(now),
+      .bind(cutoff),
     db
       .prepare(`${victims} DELETE FROM forecast_v2_notification_outbox
       WHERE state='sent' AND snapshot_id IN (SELECT snapshot_id FROM expired)`)
-      .bind(now),
+      .bind(cutoff),
     db
       .prepare(`${victims} DELETE FROM forecast_v2_calendar_snapshots
       WHERE snapshot_id IN (SELECT snapshot_id FROM expired)`)
-      .bind(now),
+      .bind(cutoff),
   ]);
 }

@@ -34,7 +34,7 @@ console.log(JSON.stringify({
   runtime: { node: process.version, sqlite: process.versions.sqlite, execPath: process.execPath },
   checksums: Object.fromEntries([
     "scripts/apply-forecast-d1-migrations.ts", "forecast-collector/schema.sql",
-    "forecast-collector/preflight-0011.sql", "package-lock.json",
+    "forecast-collector/preflight-0011.sql", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
     ...migrations.map((m) => m.file),
   ].map((path) => [path, h(readFileSync(resolve(root, path)))])),
 }));
@@ -450,7 +450,7 @@ test("duplicate day/revision stops 0011 without deleting either retained candida
   } finally { db.close(); }
 });
 
-test("real 0005 then 0011–0034 preserves historical inputs; checks intended changes separately", () => {
+test("real 0005 then 0011–0036 preserves historical inputs; checks intended changes separately", () => {
   const db = fixture(10);
   try {
     const before5 = snapshot(db);
@@ -489,7 +489,7 @@ test("real 0005 then 0011–0034 preserves historical inputs; checks intended ch
       }
     });
     const result = runner.run();
-    assert.deepEqual(result.applied, Array.from({ length: 24 }, (_, i) => i + 11));
+    assert.deepEqual(result.applied, Array.from({ length: 26 }, (_, i) => i + 11));
     assert.ok(!result.versions.includes(4) && !result.versions.includes(6));
     const committed = snapshot(db);
     runner.files.length = 0;
@@ -579,5 +579,47 @@ test("final PK/FK/unique/index/immutable-trigger fences still reject invalid wri
     ), /UNIQUE/);
     assert.deepEqual(snapshot(db), before);
     integrity(db);
+  } finally { db.close(); }
+});
+
+test("0035 adds presentation state without rewriting sealed or delivered history", () => {
+  const db = fixture(34);
+  try {
+    const before = snapshot(db);
+    atomic(db, source(35));
+    preserve(db, before, 35);
+    const after = snapshot(db);
+    for (const entry of before.catalog) {
+      if (entry.type === "table" && entry.name === "forecast_runtime_admissions") continue;
+      assert.deepEqual(after.catalog.find((row) => row.name === entry.name), entry);
+    }
+    for (const table of ["forecast_runtime_panels", "forecast_runtime_message_lifecycle"]) {
+      assert.deepEqual(rows(db, `SELECT * FROM "${table}"`), []);
+    }
+    for (const sql of [
+      "UPDATE forecast_runtime_versions SET sealed_at=9",
+      "DELETE FROM forecast_runtime_reviews",
+      "UPDATE forecast_runtime_active SET sequence=99",
+      "DELETE FROM forecast_runtime_activation_history",
+      "UPDATE forecast_runtime_outbox SET message_id='rebound' WHERE state='sent'",
+    ]) assert.throws(() => db.exec(sql), /immutable|direct_write/);
+    assert.deepEqual(snapshot(db), after);
+  } finally { db.close(); }
+});
+
+test("0035 interruption before ledger completion rolls back and can restart once", () => {
+  const db = fixture(34);
+  try {
+    const before = snapshot(db);
+    assert.throws(
+      () => atomic(db, source(35), "INSERT INTO schema_migrations"),
+      /preservation_injected_failure/,
+    );
+    assert.deepEqual(snapshot(db), before);
+    const runner = transport(db, (version, original) => preserve(db, original, version));
+    assert.deepEqual(runner.run().applied, [35, 36]);
+    const completed = snapshot(db);
+    assert.deepEqual(runner.run().applied, []);
+    assert.deepEqual(snapshot(db), completed);
   } finally { db.close(); }
 });

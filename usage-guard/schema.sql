@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS usage_guard_snapshots (
 
 CREATE INDEX IF NOT EXISTS idx_usage_guard_snapshots_period_time
   ON usage_guard_snapshots(period_start, captured_at DESC);
+CREATE INDEX IF NOT EXISTS idx_usage_guard_snapshots_captured_at
+  ON usage_guard_snapshots(captured_at);
 
 CREATE TABLE IF NOT EXISTS usage_guard_runs (
   run_id TEXT PRIMARY KEY,

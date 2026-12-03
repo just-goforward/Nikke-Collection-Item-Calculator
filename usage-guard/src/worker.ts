@@ -173,6 +173,10 @@ export async function recordSuccessfulEvaluation(
     env.GUARD_DB.prepare(`DELETE FROM usage_guard_snapshots WHERE captured_at < ?`).bind(
       new Date(Date.now() - 8 * 60 * 60 * 1_000).toISOString(),
     ),
+    env.GUARD_DB.prepare(`DELETE FROM usage_guard_runs WHERE rowid IN (
+      SELECT rowid FROM usage_guard_runs WHERE started_at < ? AND run_id <> ?
+      ORDER BY started_at LIMIT 100
+    )`).bind(new Date(Date.parse(snapshot.capturedAt) - 30 * 86400_000).toISOString(), runId),
   ]);
 
   // The run decision and state transition share one transaction and the same current row.

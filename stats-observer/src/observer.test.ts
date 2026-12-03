@@ -11,6 +11,7 @@ import {
 } from "../../shared/d1QuotaEvidence";
 import observerSchema from "../schema.sql?raw";
 import { identityCollisionKeys, runObserver } from "./observer";
+import { pruneObserverHistory } from "./db";
 import type { SourceObservation, StatsObserverEnv } from "./types";
 
 const NOW = Date.parse("2026-09-02T12:00:00.000Z");
@@ -562,10 +563,45 @@ describe("stats observer D1 integration", () => {
     errorLog.mockRestore();
   });
 
+  it("baselines more than 500 failures without replaying historical events", async () => {
+    const seconds = Math.floor(NOW / 1000);
+    await env.STATS_DB.batch(Array.from({ length: 502 }, (_, i) =>
+      failureStatement(9, seconds - 7200, i.toString(16).padStart(40, "0"))));
+    const fetchImpl = vi.fn<typeof fetch>();
+    expect(await runObserver(observerEnv(), NOW, { fetchImpl, now: () => NOW }))
+      .toMatchObject({ baselineInitialized: true, rows: 504 });
+    await env.STATS_DB.prepare(`UPDATE solver_failure_aggregates_game_day SET events=10,
+      last_seen=? WHERE rowid=(SELECT max(rowid) FROM solver_failure_aggregates_game_day)`)
+      .bind(seconds + 60).run();
+    fetchImpl.mockResolvedValue(Response.json({ id: "987654321098765432" }));
+    expect(await runObserver(observerEnv(), NOW + 60000, { fetchImpl, now: () => NOW + 60000 }))
+      .toMatchObject({ deltas: 1, alerts: 1 });
+  });
+
+  it("drains stale history in batches without discarding pending deliveries", async () => {
+    const seed = "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<101)";
+    await env.OBSERVER_DB.batch([
+      env.OBSERVER_DB.prepare(`${seed} INSERT INTO observer_source_cursors
+        SELECT 'test',printf('%064x',i),1,0,'2000' FROM n`),
+      env.OBSERVER_DB.prepare(`${seed} INSERT INTO observer_runs
+        (run_id,scheduled_at,started_at,finished_at,status,deployment_sha)
+        SELECT i,'2000','2000','2000','completed','old' FROM n`),
+      env.OBSERVER_DB.prepare(`${seed} INSERT INTO observer_alerts
+        (fingerprint,source_kind,severity,error_code,context_json,first_seen,last_seen,
+         window_started_at,window_count,total_count,send_status,updated_at)
+        SELECT printf('%064x',i),'test','warning','test','{}','2000','2000','2000',
+         1,1,'sent','2000' FROM n`),
+      env.OBSERVER_DB.prepare(`UPDATE observer_alerts SET send_status='pending'
+        WHERE fingerprint=printf('%064x',1)`),
+    ]);
+    await pruneObserverHistory(observerEnv(), NOW);
+    for (const table of ["observer_source_cursors", "observer_runs", "observer_alerts"]) {
+      expect(await env.OBSERVER_DB.prepare(`SELECT count(*) AS n FROM ${table}`).first("n")).toBe(1);
+    }
+    expect(await env.OBSERVER_DB.prepare("SELECT send_status FROM observer_alerts").first("send_status")).toBe("pending");
+  });
+
   it.each([
-    [0, false],
-    [1, false],
-    [2, false],
     [0, true],
     [1, true],
     [2, true],

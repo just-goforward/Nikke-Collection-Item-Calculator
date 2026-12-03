@@ -34,6 +34,16 @@ afterEach(() => {
 });
 
 describe("atomic usage guard transitions", () => {
+  it("retains recent runs and drains expired history in bounded batches", async () => {
+    await testEnv.GUARD_DB.prepare(`WITH RECURSIVE n(i) AS (
+      VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<101
+    ) INSERT INTO usage_guard_runs(run_id, scheduled_at, started_at, status, deployment_sha)
+      SELECT 'old-'||i, '2000', '2000', 'completed', 'old' FROM n`).run();
+    await reserveTestRun("current");
+    await recordSample("current", observation("normal", NOW));
+    expect(await testEnv.GUARD_DB.prepare("SELECT count(*) FROM usage_guard_runs").first("count(*)")).toBe(2);
+    expect(await storedRun("current")).toMatchObject({ status: "completed" });
+  });
   it("matches transitionAction for initial, same-period, rollover and pending-release states", async () => {
     const oldPeriod = "2026-08-15T00:00:00.000Z";
     const newPeriod = "2026-09-15T00:00:00.000Z";

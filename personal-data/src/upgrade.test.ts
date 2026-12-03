@@ -173,10 +173,10 @@ it("upgrades populated M1 stores preserving user content and authority while res
   expect(columns.some((row) => row["name"] === "identity_hash")).toBe(false);
   expect(
     (await rows(dbs.PRIVACY_CONTROL_DB, ["SELECT count(*) AS n FROM d1_migrations"]))[0]?.[0],
-  ).toEqual({ n: 4 });
+  ).toEqual({ n: 5 });
   expect(
     (await rows(dbs.PERSONAL_DB, ["SELECT count(*) AS n FROM d1_migrations"]))[0]?.[0],
-  ).toEqual({ n: 9 });
+  ).toEqual({ n: 10 });
 });
 
 it("upgrades populated 0002 through 0003 and 0004 without losing records or pending deletion work", async () => {
