@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "budgetStart": { "value": "YYYY-MM-01T00:00:00Z" },
+    "alertEmail": { "value": "REPLACE_ME@example.invalid" },
+    "monthlyBudget": { "value": 20 },
+    "deployBuildVm": { "value": false },
+    "sshPublicKey": { "value": "" }
+  }
+}

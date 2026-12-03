@@ -1,0 +1,18 @@
+{
+  "name": "Nikke calculator (2-core)",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "runArgs": ["--platform=linux/amd64"],
+  "hostRequirements": { "cpus": 2, "memory": "4gb", "storage": "16gb" },
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "26.13.0",
+      "pnpmVersion": "12.21.0"
+    },
+    "ghcr.io/devcontainers/features/rust:1": {
+      "version": "1.99.1",
+      "targets": "wasm32-unknown-unknown"
+    }
+  },
+  "onCreateCommand": "npx --yes playwright@1.64.1 install-deps chromium",
+  "postCreateCommand": "bash .devcontainer/post-create.sh"
+}
