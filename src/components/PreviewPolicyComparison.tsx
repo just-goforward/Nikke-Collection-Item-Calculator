@@ -98,7 +98,10 @@ export type RunComparison = (
 
 let sharedClient: Promise<ReturnType<typeof createPreviewComparisonClient>> | undefined;
 
+declare const __PRODUCTION_ROOT_SITE__: boolean;
+
 export const runPreviewComparison: RunComparison = async (context, options, signal) => {
+  if (typeof __PRODUCTION_ROOT_SITE__ !== "undefined" && __PRODUCTION_ROOT_SITE__) throw new Error("unavailable");
   const client = await (sharedClient ??= import("../serviceH14/previewComparisonClient")
     .then(module => module.createPreviewComparisonClient(), failure => {
       sharedClient = undefined;

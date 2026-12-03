@@ -10,14 +10,14 @@ import { liveJsonWorkspace } from "../certifiedRecommendation/liveRuntime";
 import type { JointDatePlan, JointSourceCertificate, JointSourceDescriptor, JointSourcePlan, ServiceH14Input } from "./types";
 import { deriveSpectralBounds, SPECTRAL_RAW_WORK_LIMIT } from "./spectralBounds";
 import { balancedThresholdTicks } from "./balancedThreshold.ts";
-import native from "./generated/native.json" with { type: "json" };
+import { runtimeIdentity } from "./runtimeIdentity.ts";
 
 export const JOINT_SOURCE_ALGORITHM = "joint-spectral-mixture-v3" as const;
 const SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 const PREPARATION_WORKSPACE_BYTES = 131072;
 // The previous pinned producer mixes before unwrapping. Do not certify
 // cohort-specific origins against its unchanged v3 wire interface.
-const COHORT_WINDOWS = native.sources.some(s => s.path === "rust/service-h14/src/supply/cohort_window_v1.rs");
+const COHORT_WINDOWS = runtimeIdentity.cohortWindows;
 
 /** Maximum simultaneous reservation made by prepareJointSourcePlan, including
  * its retained plan at return. Each of the fifteen metadata-only dates (at

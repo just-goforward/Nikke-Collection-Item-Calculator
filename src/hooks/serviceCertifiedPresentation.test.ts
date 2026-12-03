@@ -55,7 +55,7 @@ describe("serviceCertifiedViews", () => {
     expect(detail.previewEvidence?.lastDay).toBeNull();
   });
 
-  it("admits batchLimit 15 on /preview/ and keeps 10 on non-preview root and isolated root candidate", async () => {
+  it("admits 15 on preview and production root, but only 10 on ordinary and isolated roots", async () => {
     const { serviceCertifiedInput } = await import("./serviceCertifiedInput");
     const snapshot = { events: [] } as never;
     const previewReq = serviceCertifiedInput(input, snapshot, "2026-12-02T00:00:00.000Z");
@@ -66,6 +66,15 @@ describe("serviceCertifiedViews", () => {
     const rootMod = await import("./serviceCertifiedInput");
     const rootReq = rootMod.serviceCertifiedInput(input, snapshot, "2026-12-02T00:00:00.000Z");
     expect(rootReq.batchLimit).toBe(10);
+
+    vi.resetModules();
+    vi.doMock("../lib/rootCandidate", () => import("../lib/productionRootOrigin"));
+    try {
+      const production = await import("./serviceCertifiedInput");
+      expect(production.serviceCertifiedInput(input, snapshot, "2026-12-02T00:00:00.000Z").batchLimit).toBe(15);
+    } finally {
+      vi.doUnmock("../lib/rootCandidate");
+    }
 
     vi.resetModules();
     vi.stubEnv("BASE_URL", "/preview/");

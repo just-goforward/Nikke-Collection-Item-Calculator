@@ -1,5 +1,5 @@
-import { adaptiveShell } from "../lib/rootCandidate";
-import { admittedBatchLimit } from "./serviceCertifiedInput";
+import { adaptiveShell, rootCandidate } from "../lib/rootCandidate";
+import { admittedBatchLimit } from "./serviceBatchLimit";
 import { REQUIRED_EXP } from "../../shared/game";
 import { conditionalCurrent } from "../../shared/conditionalCurrent";
 import type { ServiceH14Output } from "../serviceH14/types";
@@ -20,14 +20,16 @@ export function previewStopMessage(stop: string | undefined, followUp = false) {
 
 export function withoutRecommendedWait(view: DetailView): DetailView {
   if (view.type === "loading") return view;
+  if (!rootCandidate && view.previewComparisonContext) {
+    const { previewComparisonContext: _comparison, ...rest } = view;
+    view = rest;
+  }
   if (view.type === "empty") {
-    const { waitingLabel: _label, previewTimedSupply: _supply, previewEvidence: _evidence,
-      previewComparisonContext: _comparison, ...rest } = view;
+    const { waitingLabel: _label, previewTimedSupply: _supply, previewEvidence: _evidence, ...rest } = view;
     return rest;
   }
   const { recommendedWaitDays: _removed, recommendedWaitAt: _at, waitingLabel: _label,
-    focusRequestedSummary: _focus, previewTimedSupply: _supply, previewEvidence: _evidence,
-    previewComparisonContext: _comparison, ...rest } = view;
+    focusRequestedSummary: _focus, previewTimedSupply: _supply, previewEvidence: _evidence, ...rest } = view;
   return rest;
 }
 
@@ -204,7 +206,7 @@ export function serviceCertifiedViews(
     };
     if (!legacyD0) views.detail.previewTimedSupply = value.previewTimedSupply ?? null;
   }
-  if (preview && value.previewComparisonContext) views.detail.previewComparisonContext = value.previewComparisonContext;
+  if (preview && !rootCandidate && value.previewComparisonContext) views.detail.previewComparisonContext = value.previewComparisonContext;
   return views;
 }
 

@@ -1,15 +1,28 @@
 // The installed Stage U binding remains unchanged. It identifies the receiver, not an
 // operator-configurable allowlist; changing either enrollment requires a new module.
 export const deployedBuild = '670227ca951c6390ec4bfc94705f645378720de51edab254bafa3e5ec3a5f951';
+export const previousBuild = '8a6d56d8b69b0871ea991040ca5bc9b12dcc945d2d28d948b37d0a8b08b80168';
 export const candidateBuild = '4632bb9312f83b39b10cea7cbd3e1bf60ce9a8094c1f9377e5878d6a0509379a';
+export const productionB1Build = 'ff3561d87364b2420f00cea10b8694132f9e0a69599caf104e2c112b170580f9';
 
-export function acceptsPublicBuild(binding: string, build: unknown): build is typeof deployedBuild | typeof candidateBuild {
-  return binding === deployedBuild && (build === deployedBuild || build === candidateBuild);
+export type AcceptedPublicBuild =
+  | typeof deployedBuild
+  | typeof previousBuild
+  | typeof candidateBuild
+  | typeof productionB1Build;
+
+export function acceptsPublicBuild(binding: string, build: unknown): build is AcceptedPublicBuild {
+  return binding === deployedBuild && (
+    build === deployedBuild ||
+    build === previousBuild ||
+    build === candidateBuild ||
+    build === productionB1Build
+  );
 }
 
 export function acceptsDeliveryBuild(binding: string, row: {build: string; reason: string; stage: string}) {
   // The original notify still validates reason/stage and enforces the complete send protocol.
-  // Do not extend its canary/private exception to the second public build.
+  // Do not extend its canary/private exception to subsequent public builds.
   return acceptsPublicBuild(binding, row.build) &&
     (row.build === deployedBuild || (row.reason !== 'canary' && row.stage !== 'private'));
 }

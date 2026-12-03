@@ -1,9 +1,9 @@
 import { assertWasmAssetBytes, fetchVerifiedWasmAsset } from '../../shared/wasmAssetBytes.ts';
 import { reserveTargetPayload, type WorkBudget } from '../certified/budget.ts';
 import { assertFusedModule } from './fusedModule.ts';
-import native from './generated/native.json' with { type: 'json' };
-import { SERVICE_H14_BUILD } from './generated/build.ts';
+import { runtimeIdentity } from './runtimeIdentity.ts';
 
+const { native, build: SERVICE_H14_BUILD } = runtimeIdentity;
 export const SERVICE_H14_NATIVE_PIN = Object.freeze({ ...native.wasm });
 export const assertServiceH14Module = assertFusedModule;
 

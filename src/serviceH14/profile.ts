@@ -1,7 +1,8 @@
-import { SERVICE_H14_BUILD } from './generated/build.ts';
+import { runtimeIdentity } from './runtimeIdentity.ts';
 import type { ServiceH14Profile } from './types.ts';
 
 export { SERVICE_H14_BUILD } from './generated/build.ts';
+const { build: SERVICE_H14_BUILD } = runtimeIdentity;
 
 if (SERVICE_H14_BUILD.policy !== 'adaptive-next-batch-balanced-v1' || SERVICE_H14_BUILD.schemaVersion !== 1 || SERVICE_H14_BUILD.profileId !== 'service-fused-h14-v1' ||
     !/^[a-f0-9]{64}$/.test(SERVICE_H14_BUILD.codeHash) ||
