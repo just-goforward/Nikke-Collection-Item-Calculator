@@ -58,31 +58,39 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node --input-type=module -e 'import {readFileSync} from "node:fs"; import assert from "node:assert/strict"; assert.equal(process.versions.node,readFileSync(".nvmrc","utf8").trim());'
 
-      - name: Pin npm without lifecycle scripts
+      - name: Pin pnpm without lifecycle scripts
         timeout-minutes: 5
         run: |
-          npm install --global npm@12.2.1 --ignore-scripts --no-audit --no-fund
-          test "$(npm --version)" = "12.2.1"
+          npm install --global pnpm@12.21.0 --ignore-scripts --no-audit --no-fund
+          test "$(pnpm --version)" = "12.21.0"
+
+      - name: Cache the pinned pnpm store
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        timeout-minutes: 5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
 
       - name: Install the committed lock without lifecycle scripts
         timeout-minutes: 10
-        run: npm ci --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Check operational source types
         timeout-minutes: 10
-        run: npm run typecheck:operations
+        run: pnpm run typecheck:operations
 
       - name: Run the existing Site operations lane
         timeout-minutes: 10
-        run: npm run test:operations
+        run: pnpm run test:operations
 
       - name: Run online build, artifact and publication guard tests
         timeout-minutes: 10
-        run: node --test scripts/build-certified-wasm.test.mjs scripts/build-production-service.test.mjs scripts/site-deployment-artifact.test.mjs scripts/site-release.test.mjs scripts/deploy-rebuild.test.mjs
+        run: node --test scripts/build-certified-wasm.test.mjs scripts/build-production-service.test.mjs scripts/site-deployment-artifact.test.mjs scripts/site-release.test.mjs scripts/deploy-rebuild.test.mjs scripts/pnpm-lock.test.mjs scripts/ci/operational-pnpm.test.mjs
 
       - name: Build production-online with pinned WASM and engine freshness guards
         timeout-minutes: 45
-        run: npm run build:site-production
+        run: pnpm run build:site-production
 
       - name: Verify the event revision, approved online profile and packaged content
         timeout-minutes: 5

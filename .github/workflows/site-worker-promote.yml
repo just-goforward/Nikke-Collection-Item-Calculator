@@ -35,10 +35,19 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: node scripts/site-release.mjs context unused "$GITHUB_SHA"
-      - run: npm install --global npm@12.2.1 --ignore-scripts --no-audit --no-fund
-      - run: npm ci --ignore-scripts
-      - run: node --test scripts/site-release.test.mjs scripts/deploy-rebuild.test.mjs
-      - run: npm run build:site-production
+      - name: Pin pnpm without lifecycle scripts
+        run: |
+          npm install --global pnpm@12.21.0 --ignore-scripts --no-audit --no-fund
+          test "$(pnpm --version)" = "12.21.0"
+      - name: Cache the pinned pnpm store
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: node --test scripts/site-release.test.mjs scripts/deploy-rebuild.test.mjs scripts/pnpm-lock.test.mjs scripts/ci/operational-pnpm.test.mjs
+      - run: pnpm run build:site-production
       - name: Check approved online profile without credentials
         run: |
           node --input-type=module -e 'const {assertProductionSiteCandidateProfile}=await import("./scripts/site-deployment-artifact.mjs"); const {buildSiteProduction}=await import("./scripts/build-site-production.ts"); const c=await assertProductionSiteCandidateProfile("dist",process.env.GITHUB_SHA); await buildSiteProduction("dist",true,c);'
@@ -74,8 +83,17 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: node scripts/site-release.mjs context unused "$GITHUB_SHA"
-      - run: npm install --global npm@12.2.1 --ignore-scripts --no-audit --no-fund
-      - run: npm ci --ignore-scripts
+      - name: Pin pnpm without lifecycle scripts
+        run: |
+          npm install --global pnpm@12.21.0 --ignore-scripts --no-audit --no-fund
+          test "$(pnpm --version)" = "12.21.0"
+      - name: Cache the pinned pnpm store
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
