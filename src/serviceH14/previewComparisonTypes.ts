@@ -16,6 +16,15 @@ export type PreviewComparisonContext = {
 export type PreviewComparisonOptions = {
   stopPolicy: PreviewComparisonStopPolicy;
   recourseEpsilon: PreviewComparisonEpsilon;
+  heldBoxes?: { regular: number; boxII: number };
+  horizonGap?: {
+    enabled: true;
+    horizonDays?: 14 | 28 | 56;
+    mode?: 'auto' | 'rigorous' | 'statistical';
+    sampleBudget?: number;
+    seed?: number;
+    evaluateIfOpened?: boolean;
+  };
 };
 
 export type PreviewComparisonAction =
@@ -114,6 +123,35 @@ export type PreviewComparisonReactivePolicySummary =
       reason: string;
     };
 
+type HorizonInterval = [number, number];
+export type PreviewComparisonHorizonGapSummary =
+  | {
+      available: true;
+      certifiedFullTree: false;
+      clockContract: 'fixedFailureClockV1';
+      modeUsed: 'rigorous' | 'statistical';
+      status: 'certified' | 'statistical' | 'within_tolerance' | 'statistical_within_tolerance' | 'unresolved' | 'open_boxes_first';
+      bestAction: 'WAIT' | 'USE(0)' | 'USE(1)' | 'USE(2)' | 'OPEN_BOXES_FIRST' | 'DONE';
+      actions: Record<string, {
+        interval: HorizonInterval; lower: number; upper: number; reachCost: HorizonInterval;
+        evidence: 'rigorous' | 'statistical';
+      }>;
+      gap: HorizonInterval | null;
+      samples: number;
+      work: number;
+      memoRows: number;
+      omittedMass: number;
+      elapsedMs: number;
+      expectedOptimalReach?: number;
+      meanPlugInReach?: number;
+      endpointActionDistribution?: Record<string, number>;
+      actionDistribution?: Record<string, number>;
+      certifiedActionMass?: number;
+      evaluationStatus?: 'unresolved';
+      reason?: string;
+    }
+  | { available: false; reason: string };
+
 export type PreviewComparisonResult = {
   contextKey: string;
   forecastRevision: string;
@@ -137,6 +175,7 @@ export type PreviewComparisonResult = {
   };
   recourse: PreviewComparisonRecourseSummary;
   adaptiveWait?: PreviewComparisonAdaptiveWaitSummary;
+  horizonGap?: PreviewComparisonHorizonGapSummary;
   m2: PreviewComparisonM2Summary;
   saa: PreviewComparisonReactivePolicySummary;
   saaRb?: PreviewComparisonReactivePolicySummary;

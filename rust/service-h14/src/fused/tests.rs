@@ -423,6 +423,35 @@ fn records(bytes:&[u8])->Vec<Vec<u8>> {
     (0..count).map(|i|bytes[8+i*104..8+(i+1)*104].to_vec()).collect()
 }
 #[test]
+fn reconstructed_fractional_branches_preserve_ordinary_record_rounding() {
+    let (mut edges,_) = game_graph();
+    edges[548]=[[1000,551,551],[1000,551,551],[1000,550,550]];
+    edges[549][0]=[500,561,562];
+    edges[550]=[[5,570,571],[450,600,560],[1000,600,600]];
+    for s in 551..560 { edges[s]=[[1000,s+1,s+1];3]; }
+    edges[560][0]=[1000,561,561];
+    for s in 561..565 { edges[s][0]=[100,600,s+1]; }
+    let stock=[4,1,1];
+    let mut e=Engine::new(Init {edges,caps:vec![[6;3];601],weights:[1,100,1].map(|v|wire(&fraction(v,1))),
+        deadline_at:f64::MAX,max_memo_entries:250000,max_support_points:25000}).unwrap();
+    let mut solver=Solver::new(&e,548,stock).unwrap();
+    for s in [570,571] {solver.exact_selected(&mut e,s,[3,1,0]).unwrap();}
+    // Both first actions at 550 succeed with 1 - .9^3 * .55. Blue
+    // postpones the expensive purple; its ordinary center is one ulp
+    // away from rounding the exact rational once.
+    let p=0.59905_f64;
+    let ordinary=(5.*p+995.*p)/1000.;
+    assert_ne!(ordinary.to_bits(),p.to_bits());
+    let row=solver.batch(&mut e,&[stock],0).unwrap();
+    assert_eq!(u64::from_le_bytes(row[8..16].try_into().unwrap()),ordinary.to_bits());
+
+    // Reconstructing a four-roll parent also seeds its three-roll child.
+    // Both fork arms are fractional, so without that seed no residue is available.
+    solver.exact_selected(&mut e,560,[4,0,0]).unwrap();
+    solver.visit(&mut e,562,[3,0,0]).unwrap();
+    assert_eq!(solver.action_residue(&mut e,549,[4,0,0],0,4).unwrap(),Some(271_000_000_000));
+}
+#[test]
 fn fused_batch_partition_order_limits_and_failure_atomicity() {
     let mut e=engine([Q::one(),Q::one(),Q::one()]);let mut s=Solver::new(&e,570,[3;3]).unwrap();
     let units:Vec<Units>=(0..32).map(|i|[i%4,(i/4)%4,(i/16)%2]).collect();

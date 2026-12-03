@@ -119,7 +119,7 @@ pub(super) struct Solver {
     sid:usize, max:Units, offsets:Vec<usize>, strides:Vec<[usize;2]>, pages:HashMap<usize,Page,std::hash::BuildHasherDefault<PageHash>>, cell_bytes:usize,
     retained:Vec<std::ops::Range<usize>>, ordinary:std::collections::VecDeque<usize>,
     guide:Option<gate_sweep::Guide>, guide_attempted:bool,
-    errors:Errors, price_bounds:[[f64;2];3], number_prices:Option<[f64;3]>, relaxed_cells:Vec<Cell>,
+    errors:Errors, price_bounds:[[f64;2];3], dot_margin:f64, number_prices:Option<[f64;3]>, relaxed_cells:Vec<Cell>,
     relaxed_actions:Vec<[Cell;3]>,
     exact_clock_step:u8,
     zero_regret:Option<(usize,usize,Units,bool)>,
@@ -145,10 +145,18 @@ impl Solver {
         }
         let mut price_bounds=[[0.;2];3];
         for k in 0..3 {price_bounds[k]=ratio_bounds(&e.prices[k],&e.scale)?;}
+        // Each component is <= 10*600, including unrestricted actions (600
+        // acyclic edges), hence its rounded center is < 8192. At depth 600,
+        // Errors widens by < 2^-40 relative plus < MIN_POSITIVE absolute.
+        // With adjacent price endpoints and < 16 further directed roundings,
+        // 2^-36*8192*max_price bounds both dot errors combined (3 terms per
+        // side). The absolute term covers subnormal price and product ulps.
+        let max_price=price_bounds.iter().map(|p|p[1]).fold(0.,f64::max);
+        let dot_margin=up(max_price*(8192./68719476736.)+65536.*f64::MIN_POSITIVE);
         let dot:BigUint=(0..3).map(|k|&e.prices[k]*(10*max[k])).sum();
         let safe=BigUint::from(9007199254740991u64);
         let number_prices=if dot<=safe && e.prices.iter().all(|p|p<=&safe) {Some(std::array::from_fn(|k|e.prices[k].to_f64().unwrap()))} else {None};
-        Ok(Self {sid,max,offsets,strides,pages:HashMap::default(),cell_bytes:0,errors:Errors::new(e.depth[sid]),price_bounds,number_prices,relaxed_cells:Vec::new(),
+        Ok(Self {sid,max,offsets,strides,pages:HashMap::default(),cell_bytes:0,errors:Errors::new(e.depth[sid]),price_bounds,dot_margin,number_prices,relaxed_cells:Vec::new(),
             relaxed_actions:Vec::new(),exact_clock_step:0,zero_regret:None,retained,ordinary:Default::default(),guide:None,guide_attempted:false,
             visits:0,states:0,hits:0,transitions:0,refinements:0,thresholds:0,batches:0})
     }
@@ -323,6 +331,7 @@ impl Solver {
             return Ok(Value{p:BigUint::from(u8::from(c.tag&ONE!=0)),
                 c:std::array::from_fn(|k|BigUint::from(c.v[k+1] as u64)),exponent:0,mask:c.mask});
         }
+        // Residue proofs observe the memoized descendants, not just this value.
         let mut v=self.exact_action(e,s,u,c.mask.trailing_zeros() as usize)?;
         v.mask=c.mask;
         Self::remember_exact(e,s,u,&v)?;
@@ -395,9 +404,20 @@ impl Solver {
         if (a.tag&ONE)!=(b.tag&ONE) {return Some(if a.tag&ONE!=0{Ordering::Greater}else{Ordering::Less});}
         if (a.tag&ZERO)!=(b.tag&ZERO) {return Some(if a.tag&ZERO!=0{Ordering::Less}else{Ordering::Greater});}
         if a.tag&(ZERO|ONE)==0 {
+            // P centers lie in [0,1]. Even at depth 600 the sum of both
+            // directed envelope radii (including seed rounding) is < 2^-38.
+            let delta=a.v[0]-b.v[0];
+            if delta>1./274877906944. {return Some(Ordering::Greater);}
+            if delta< -1./274877906944. {return Some(Ordering::Less);}
             if self.errors.lo(a.v[0],false)>self.errors.hi(b.v[0],false){return Some(Ordering::Greater);}
             if self.errors.hi(a.v[0],false)<self.errors.lo(b.v[0],false){return Some(Ordering::Less);}
             return None;
+        }
+        let dot=|v:Cell|v.v[1]*self.price_bounds[0][1]+v.v[2]*self.price_bounds[1][1]+v.v[3]*self.price_bounds[2][1];
+        let delta=dot(b)-dot(a);
+        if delta.is_finite() {
+            if delta>self.dot_margin {return Some(Ordering::Greater);}
+            if delta< -self.dot_margin {return Some(Ordering::Less);}
         }
         if a.tag&INTS==INTS && b.tag&INTS==INTS {
             let order=if let Some(p)=self.number_prices {

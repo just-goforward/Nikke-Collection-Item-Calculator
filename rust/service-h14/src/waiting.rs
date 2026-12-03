@@ -123,14 +123,14 @@ impl Engine {
         let inventory_volume = (0..3).fold(1usize, |volume, k| {
             volume.saturating_mul(units[k].min(self.caps[sid][k]).saturating_add(1))
         });
-        if self.arena.as_ref().is_some_and(|a| !a.supports(sid, units)) {
+        if self.sweep.is_none() && self.arena.as_ref().is_some_and(|a| !a.supports(sid, units)) {
             self.arena = None;
         }
         if self.sweep.is_none() && (units.iter().sum::<usize>() > 36 || inventory_volume > 1024) {
             self.ensure_guidance(sid, units);
         }
         let solved = self.get(sid, units, true);
-        self.sweep=None;
+        if self.sweep.take().is_some() { self.arena=None; }
         let root=solved?;
         let kit = (0..3).find(|k| root.mask & (1 << k) != 0);
         let batch = kit.map(|kit| self.batch_for_kit(sid, stock, limit, kit, &root));

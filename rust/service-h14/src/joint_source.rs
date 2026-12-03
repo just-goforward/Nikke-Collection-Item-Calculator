@@ -753,6 +753,7 @@ impl Request {
                 let board_steps = power_builder.steps();
                 let mut board_powers = self.work.complex(board_steps.len(), deadline)?;
                 let board_only = factored && laws.is_empty() && shapes.is_empty() && group_count == 1;
+                let daily_board = board_delta == [1;14];
                 let board_day: [usize;14] = std::array::from_fn(|d| (0..=d).rev().find(|&p| board_delta[p]!=0).unwrap_or(0));
                 let board_cost: [u64;15] = std::array::from_fn(|n| {
                     (6*(board_steps.len()-1 + board_delta[..n].iter().filter(|&&v| v!=0).count())
@@ -925,9 +926,19 @@ impl Request {
                                 if cut==0 { continue; }
                                 let prior = board.prior;
                                 self.work.ledger.charge(Category::Powers,board_cost[cut])?;
-                                spectral::evaluate_prepaid(board_steps, phi, &mut board_powers);
                                 let mut conditional = if board_only { Complex { re: prior*board_filter.re, im: prior*board_filter.im } }
                                     else { Complex { re: prior, im: 0.0 } };
+                                // An all-ones schedule has one base node and no
+                                // missing dates. Preserve cohort and multiply order.
+                                if daily_board && (c==0 || self.work.ledger.charge(Category::Powers,2*cut as u64).is_ok()) {
+                                    for m in &mut mixed[..cut] {
+                                        conditional=conditional.times(phi);
+                                        if c==0 { *m=conditional; } else { m.re+=conditional.re; m.im+=conditional.im; }
+                                    }
+                                    continue;
+                                }
+                                // Near the work ceiling, debit the original successful prefix.
+                                spectral::evaluate_prepaid(board_steps, phi, &mut board_powers);
                                 for d in 0..cut {
                                     if board_day[d]!=d {continue;}
                                     if board_slots[d] != spectral::NO_POWER {

@@ -1,10 +1,11 @@
 import { fromWire, parse, toNumber, toWire, ZERO, type WireQ } from '../../shared/certifiedRational.ts';
 import { KIT_ORDER } from '../../shared/game.ts';
+import { GAME_DAY_MS } from '../../shared/gameDay.ts';
 import { encode, type KitIndex, type Units } from '../certified/game.ts';
 import { loadServiceH14Module } from './loader.ts';
-import { comparisonForecast, comparisonPrices, compileComparisonModel } from './previewComparisonModel.ts';
+import { comparisonForecast, comparisonPrices, compileComparisonModel, compileHorizonGapSupply, horizonGapSupplyKey } from './previewComparisonModel.ts';
 import type {
-  PreviewComparisonAction, PreviewComparisonBatchRow, PreviewComparisonContext, PreviewComparisonOptions,
+  PreviewComparisonAction, PreviewComparisonBatchRow, PreviewComparisonContext, PreviewComparisonHorizonGapSummary, PreviewComparisonOptions,
   PreviewComparisonRecourseSummary, PreviewComparisonResult, PreviewComparisonWorkerRequest, PreviewComparisonWorkerResponse,
 } from './previewComparisonTypes.ts';
 
@@ -64,7 +65,18 @@ type AdaptiveWaitReply =
       roundingAllowance: number; omittedMass: number; endpointCells: number; epochsUsed: number;
     };
 type ReactiveAction = 'WAIT' | { kit: KitIndex; batchLen: number };
+type HorizonSummary = Extract<PreviewComparisonHorizonGapSummary, { available: true }>;
+type HorizonProbability = WireQ | number;
+type HorizonReply = Pick<HorizonSummary, 'modeUsed' | 'status' | 'clockContract' | 'certifiedFullTree' |
+  'bestAction' | 'samples' | 'work' | 'memoRows' | 'omittedMass'> & Partial<Pick<HorizonSummary,
+  'actions' | 'gap' | 'evaluationStatus' | 'reason'>> & {
+    expectedOptimalReach?: HorizonProbability; meanPlugInReach?: HorizonProbability; certifiedActionMass?: HorizonProbability;
+    actionDistribution?: Record<string, HorizonProbability>; endpointActionDistribution?: Record<string, HorizonProbability>;
+  };
 const value = (w: WireQ) => toNumber(fromWire(w));
+const probability = (p: HorizonProbability) => typeof p === 'number' ? p : value(p);
+const distribution = (d: Record<string, HorizonProbability>) =>
+  Object.fromEntries(Object.entries(d).map(([action, p]) => [action, probability(p)]));
 const use = (kit: KitIndex, count: number): PreviewComparisonAction => ({ kind: 'use', kit: KIT_ORDER[kit], count });
 const reactive = (a: ReactiveAction): PreviewComparisonAction => a === 'WAIT' ? { kind: 'wait' } : use(a.kit, a.batchLen);
 const reason = (e: unknown) => e instanceof Error ? e.message : String(e);
@@ -76,6 +88,7 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
   let host: Awaited<ReturnType<typeof openHost>> | undefined;
   let model: ReturnType<typeof compileComparisonModel> | undefined;
   let recourseReady = false, v4Ready = false;
+  let horizonKey: string | undefined;
   let queue = Promise.resolve();
 
   async function compare(context: PreviewComparisonContext, options: PreviewComparisonOptions): Promise<PreviewComparisonResult> {
@@ -112,7 +125,7 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
       const unavailable = { available: false, reason: 'legacy_d0_only' } as const;
       return { ...common, raidClock: null, recourse: unavailable, adaptiveWait: unavailable,
         m2: unavailable, saa: unavailable, saaRb: unavailable, cem: unavailable, cemFixed: unavailable,
-        totalElapsedMs: performance.now() - began };
+        ...(options.horizonGap?.enabled && { horizonGap: unavailable }), totalElapsedMs: performance.now() - began };
     }
     const first = epochs[0];
     let firstWire: ReturnType<typeof wireEpoch> | undefined;
@@ -134,6 +147,30 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
         stateCount: r.stateCount, cacheHit: cache.recourseHit, elapsedMs: performance.now() - start } as const;
     });
     const v4 = <T>(request: unknown) => wasm.call<T>('researchV4', request);
+    const horizon = options.horizonGap;
+    const horizonGap = horizon?.enabled && isolate((): HorizonSummary => {
+      const start = performance.now();
+      const cutoff = asOf + (horizon.horizonDays ?? 14) * GAME_DAY_MS;
+      if (horizonKey !== horizonGapSupplyKey(context, cutoff)) {
+        if (horizonKey !== undefined) v4({ op: 'clearHorizonSupply' });
+        horizonKey = undefined;
+        const compiled = compileHorizonGapSupply(context, cutoff);
+        v4({ op: 'configureHorizonSupply', supply: compiled.supply });
+        horizonKey = compiled.key;
+      }
+      const r = v4<HorizonReply>({ op: 'horizonGapSolve', sid, stock, asOf, cutoff, useCachedSupply: true,
+        clockContract: 'fixedFailureClockV1', mode: horizon.mode ?? 'auto', sampleBudget: horizon.sampleBudget ?? 512,
+        heldBoxes: options.heldBoxes, seed: horizon.seed, evaluateIfOpened: horizon.evaluateIfOpened });
+      return { available: true, certifiedFullTree: r.certifiedFullTree, clockContract: r.clockContract,
+        modeUsed: r.modeUsed, status: r.status, bestAction: r.bestAction, actions: r.actions ?? {}, gap: r.gap ?? null,
+        samples: r.samples, work: r.work, memoRows: r.memoRows, omittedMass: r.omittedMass, elapsedMs: performance.now() - start,
+        ...(r.expectedOptimalReach !== undefined && { expectedOptimalReach: probability(r.expectedOptimalReach) }),
+        ...(r.meanPlugInReach !== undefined && { meanPlugInReach: probability(r.meanPlugInReach) }),
+        ...(r.certifiedActionMass !== undefined && { certifiedActionMass: probability(r.certifiedActionMass) }),
+        ...(r.actionDistribution && { actionDistribution: distribution(r.actionDistribution) }),
+        ...(r.endpointActionDistribution && { endpointActionDistribution: distribution(r.endpointActionDistribution) }),
+        ...(r.evaluationStatus && { evaluationStatus: r.evaluationStatus }), ...(r.reason && { reason: r.reason }) };
+    });
     const m2 = isolate(() => {
       const start = performance.now();
       const r = v4<M2Reply>({ op: 'm2Solve', sid, stock, gain: numericGain, stopPolicy, firstActionOnly: false });
@@ -202,13 +239,15 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
     return { ...common, raidClock: raid ? { round: raid.round, cutoffAt: new Date(raid.cutoff).toISOString(),
         cutoffStatus: raid.status, scopedConditional: context.mode === 'conditional-joint',
         preCutoffEpochs: epochs.length, gRaid: numericGain } : null,
-      recourse, adaptiveWait, m2, saa, saaRb, cem, cemFixed, totalElapsedMs: performance.now() - began };
+      recourse, adaptiveWait, m2, saa, saaRb, cem, cemFixed, ...(horizonGap && { horizonGap }), totalElapsedMs: performance.now() - began };
   }
 
   async function handle(request: PreviewComparisonWorkerRequest) {
     const { id } = request;
     try {
       if (request.type === 'previewComparisonClear') {
+        if (horizonKey !== undefined) host?.call('researchV4', { op: 'clearHorizonSupply' });
+        horizonKey = undefined;
         host?.release();
         host = model = undefined;
         recourseReady = v4Ready = false;

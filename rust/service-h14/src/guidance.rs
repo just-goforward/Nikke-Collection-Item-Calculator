@@ -244,6 +244,7 @@ pub struct Arena {
     yellow: Vec<usize>,
     failure: HashMap<usize, BoundPage>,
     cost: HashMap<usize, BoundPage>,
+    excess_edges: Vec<Option<[Interval; 3]>>,
 }
 impl Arena {
     pub fn new(sid: usize, root: Units, caps: &[Units]) -> Self {
@@ -265,6 +266,7 @@ impl Arena {
             yellow,
             failure: HashMap::new(),
             cost: HashMap::new(),
+            excess_edges: Vec::new(),
         }
     }
     pub fn supports(&self, sid: usize, u: Units) -> bool {
@@ -335,7 +337,9 @@ pub struct Primary {
 }
 impl Engine {
     pub(super) fn start_sweep(&mut self,s:usize,u:Units)->Result<()> {
-        self.sweep=Sweep::build(self,s,self.canonical(s,u))?;
+        let u=self.canonical(s,u);
+        self.sweep=Sweep::build(self,s,u)?;
+        if self.sweep.is_some() { self.ensure_arena(s,u); }
         Ok(())
     }
     pub(super) fn swept_mask(&mut self,s:usize,u:Units)->Result<Option<u8>> {
@@ -556,6 +560,57 @@ impl Engine {
     fn price_bound(&self, k: usize) -> Interval {
         self.price_bounds[k]
     }
+    fn relaxed_cost_bound(&mut self, s: usize) -> Interval {
+        if let Some(v) = self.relaxed_cost[s] { return v; }
+        let r = self.relaxed[s].as_ref().unwrap();
+        let cost = ratio(&self.burden(&r.value), &(&self.powers[r.value.exponent] * &self.guidance_scale));
+        self.relaxed_cost[s] = Some(cost);
+        cost
+    }
+    fn excess_edges(&mut self, s: usize) -> [Interval; 3] {
+        let arena = self.arena.as_ref().unwrap();
+        if let Some(Some(v)) = arena.excess_edges.get(s) { return *v; }
+        let r = self.relaxed[s].as_ref().unwrap();
+        let best = self.burden(&r.value);
+        let d = &self.powers[r.value.exponent] * &self.guidance_scale;
+        let edges = r.actions.each_ref().map(|a| ratio(&(self.burden(a) - &best), &d));
+        let cache = &mut self.arena.as_mut().unwrap().excess_edges;
+        if cache.is_empty() { cache.resize(TERMINAL, None); }
+        cache[s] = Some(edges);
+        edges
+    }
+    fn excess_bound(&mut self, s: usize, raw: Units) -> Result<Interval> {
+        self.check()?;
+        if s == TERMINAL { return Ok(ZERO); }
+        let u = self.canonical(s, raw);
+        let r = self.relaxed[s].as_ref().unwrap();
+        if (0..3).all(|k| u[k] >= r.bound[k]) { return Ok(ZERO); }
+        if let Some(v) = self.arena.as_ref().unwrap().get(true,s,u) { return Ok(v); }
+        let v = minimum(&self.excess_actions(s,u)?);
+        self.arena.as_mut().unwrap().put(true,s,u,v);
+        Ok(v)
+    }
+    fn excess_actions(&mut self, s: usize, u: Units) -> Result<[Option<Interval>; 3]> {
+        let edges = self.excess_edges(s);
+        let mask = self.certain_mask(s,u);
+        let order = self.relaxed[s].as_ref().unwrap().cost_order;
+        let mut actions = [None;3];
+        let mut upper = f64::INFINITY;
+        for k in order {
+            // At P=1 finite excess over unrestricted burden is nonnegative.
+            // The exact immediate excess alone can strictly exclude a branch.
+            if mask & (1<<k) == 0 || edges[k].lo > upper { continue; }
+            let mut rem = u; rem[k] -= 1;
+            let [p,g,n] = self.edges[s][k];
+            let gv = self.excess_bound(g,rem)?;
+            let nv = if p == 1000 || g == n { gv } else { self.excess_bound(n,rem)? };
+            let child = weighted(p,gv,nv);
+            let value = Interval { lo:down(edges[k].lo+child.lo), hi:up(edges[k].hi+child.hi) };
+            actions[k] = Some(value);
+            upper = upper.min(value.hi);
+        }
+        Ok(actions)
+    }
     fn cost_action(&mut self, s: usize, u: Units, k: usize) -> Result<Interval> {
         let [p, g, n] = self.edges[s][k];
         let mut rem = u;
@@ -586,21 +641,20 @@ impl Engine {
         if self.insufficient(s, u) {
             return Ok(ZERO);
         }
+        // A certain slot stores excess; a noncertain slot stores total burden.
+        if self.certain(s,u) {
+            self.ensure_relaxed(s)?;
+            let excess = self.excess_bound(s,u)?;
+            let base = self.relaxed_cost_bound(s);
+            return Ok(Interval { lo:down(base.lo+excess.lo), hi:up(base.hi+excess.hi) });
+        }
         if let Some(v) = self.arena.as_ref().unwrap().get(true, s, u) {
             return Ok(v);
         }
         self.ensure_relaxed(s)?;
         let relaxed = self.relaxed[s].as_ref().unwrap();
         if (0..3).all(|k| u[k] >= relaxed.bound[k]) {
-            if let Some(v) = self.relaxed_cost[s] {
-                return Ok(v);
-            }
-            let v = ratio(
-                &self.burden(&relaxed.value),
-                &(&self.powers[relaxed.value.exponent] * &self.guidance_scale),
-            );
-            self.relaxed_cost[s] = Some(v);
-            return Ok(v);
+            return Ok(self.relaxed_cost_bound(s));
         }
         let mask = self.primary_mask(s, u)?;
         if mask == 0 {
@@ -611,6 +665,7 @@ impl Engine {
         Ok(value)
     }
     pub fn guided_candidates(&mut self, s: usize, u: Units) -> Result<u8> {
+        if self.certain(s,u) { return Ok(possible(&self.excess_actions(s,u)?)); }
         let mask = self.primary_mask(s, u)?;
         // Cost cannot eliminate the only primary-optimal action.
         if mask.count_ones()<=1 {return Ok(mask);}

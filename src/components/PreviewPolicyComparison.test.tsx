@@ -3,7 +3,9 @@ import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n/locale";
 import type { PreviewComparisonContext, PreviewComparisonOptions, PreviewComparisonResult } from "../serviceH14/previewComparisonTypes";
-import PreviewPolicyComparison, { createComparisonSession, PreviewComparisonReport, type ComparisonState } from "./PreviewPolicyComparison";
+import PreviewPolicyComparison, {
+  createComparisonSession, PreviewComparisonReport, withHeldBoxes, withHorizon, type ComparisonState,
+} from "./PreviewPolicyComparison";
 
 const context = { asOf: "2026-12-01T00:00:00.000Z", mode: "timed" } as unknown as PreviewComparisonContext;
 const allowed: PreviewComparisonOptions = { stopPolicy: "allowed", recourseEpsilon: "0" };
@@ -132,6 +134,88 @@ describe("PreviewPolicyComparison", () => {
     expect(html).toContain("다중 에폭 외측 상·하한 · 정확점 미인증");
     expect(html).toContain("SAA (RB-endpoint)");
     expect(html).toContain("CEM (fixed-J1)");
+  });
+
+  it("renders H28 horizon gap and kit box controls inside the collapsed panel without running", () => {
+    const run = vi.fn();
+    const html = render(createElement(PreviewPolicyComparison, { context, runComparison: run }));
+    expect(html).not.toMatch(/<details[^>]*\sopen/);
+    const controls = section(html.replace(/<\/fieldset>/g, "</section>"), "preview-comparison-horizon-controls");
+    expect(controls).toContain("지평선 갭 (B-2 · H14/H28/H56 &amp; 키트 상자)");
+    const checked = [...controls.matchAll(/<input type="radio"[^>]*>/g)].filter(([input]) => input.includes("checked"));
+    expect(checked.map(([input]) => /value="([^"]+)"/.exec(input)?.[1])).toEqual(["28"]);
+    for (const key of ["regular", "boxII"]) {
+      const input = new RegExp(`<input[^>]*data-testid="preview-comparison-held-${key}"[^>]*>`).exec(controls)?.[0] ?? "";
+      expect(input).toContain('value="0"');
+      expect(input).not.toContain("disabled");
+    }
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("omits horizon gap and held boxes when off and clamps held box counts to 0..99", () => {
+    const h28: PreviewComparisonOptions = { ...allowed, horizonGap: { enabled: true, horizonDays: 28, mode: "auto", sampleBudget: 512 } };
+    const boxed = withHeldBoxes(h28, { regular: 150, boxII: -3 });
+    expect(boxed.heldBoxes).toEqual({ regular: 99, boxII: 0 });
+    expect(withHeldBoxes(h28, { regular: Number.NaN, boxII: 0 })).toEqual(h28);
+    expect(withHeldBoxes(boxed, { regular: 0, boxII: 0 })).toEqual(h28);
+    expect(withHorizon(boxed, "off")).toEqual(allowed);
+    expect(withHorizon(boxed, 14)).toEqual({ ...boxed, horizonGap: { ...h28.horizonGap, horizonDays: 14 } });
+    expect(withHorizon(allowed, 56).horizonGap).toEqual({ enabled: true, horizonDays: 56, mode: "auto", sampleBudget: 512 });
+  });
+
+  it("renders statistical multi-action horizon gap rows distinct from rigorous tolerance", () => {
+    const stat = (status: "statistical_within_tolerance" | "within_tolerance") => render(createElement(PreviewComparisonReport, { result: result({
+      horizonGap: {
+        available: true, certifiedFullTree: false, clockContract: "fixedFailureClockV1", modeUsed: "statistical",
+        status, bestAction: "USE(0)",
+        actions: {
+          WAIT: { interval: [0.4, 0.45], lower: 0.4, upper: 0.45, reachCost: [10, 12], evidence: "statistical" },
+          "USE(0)": { interval: [0.5, 0.55], lower: 0.5, upper: 0.55, reachCost: [8, 9], evidence: "statistical" },
+          "USE(2)": { interval: [0.3, 0.35], lower: 0.3, upper: 0.35, reachCost: [14, 15], evidence: "rigorous" },
+        },
+        gap: [-0.15, -0.05], samples: 512, work: 9000, memoRows: 40, omittedMass: 0.001, elapsedMs: 33,
+      },
+    }) }));
+    const html = section(stat("statistical_within_tolerance"), "preview-comparison-horizon-gap");
+    expect(scopes(html)).toEqual(["horizonGap", "horizonGap", "horizonGap", "horizonGap"]);
+    expect(html).toContain("다중 에폭 지평선 갭 · 고정 실패 시계 · 전체 경로 미인증");
+    expect(html).toContain('data-evidence="statistical"');
+    expect(html).toContain("허용 오차 이내 (통계)");
+    expect(html).toContain("[0.5000, 0.5500]");
+    expect(html).toContain("[8.0000, 9.0000]");
+    expect(html).toContain("[-0.1500, -0.0500]");
+    const rigorous = section(stat("within_tolerance"), "preview-comparison-horizon-gap");
+    expect(rigorous).toContain('data-evidence="rigorous"');
+    expect(rigorous).toContain("허용 오차 이내 (엄밀)");
+    expect(rigorous).not.toContain("허용 오차 이내 (통계)");
+  });
+
+  it("summarizes open-boxes-first with exact post-opening reach versus mean plug-in reach", () => {
+    const html = section(render(createElement(PreviewComparisonReport, { result: result({
+      horizonGap: {
+        available: true, certifiedFullTree: false, clockContract: "fixedFailureClockV1", modeUsed: "rigorous",
+        status: "open_boxes_first", bestAction: "OPEN_BOXES_FIRST", actions: {}, gap: null,
+        samples: 0, work: 120, memoRows: 3, omittedMass: 0, elapsedMs: 5,
+        expectedOptimalReach: 1, meanPlugInReach: 0, actionDistribution: { WAIT: 0.25, "USE(1)": 0.75 },
+      },
+    }) })), "preview-comparison-horizon-gap");
+    expect(html).toContain('data-status="open_boxes_first"');
+    expect(html).toContain("상자 먼저 열기");
+    expect(/data-testid="preview-comparison-horizon-optimal-reach">([^<]*)</.exec(html)?.[1]).toMatch(/^100/);
+    expect(/data-testid="preview-comparison-horizon-plug-in-reach">([^<]*)</.exec(html)?.[1]).toMatch(/^0/);
+    expect(html).toContain("개봉 후 조건부 행동 분포");
+    expect(html).toMatch(/75(\.00)?%/);
+    expect(html).not.toContain("preview-comparison-horizon-actions");
+    expect(html).not.toContain("preview-comparison-horizon-gap-interval");
+    expect(scopes(html)).toEqual(["horizonGap"]);
+  });
+
+  it("keeps an unavailable horizon gap row scoped", () => {
+    const html = section(render(createElement(PreviewComparisonReport, {
+      result: result({ horizonGap: { available: false, reason: "horizon_supply_unavailable" } }),
+    })), "preview-comparison-horizon-gap");
+    expect(scopes(html)).toEqual(["horizonGap"]);
+    expect(html).toContain("<code>horizon_supply_unavailable</code>");
   });
 
   it("reruns with changed toggles and publishes only the latest run", async () => {

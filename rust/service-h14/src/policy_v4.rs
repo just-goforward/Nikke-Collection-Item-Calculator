@@ -18,6 +18,12 @@ mod adaptive_wait;
 mod endpoint;
 mod rb_endpoint;
 mod fixed_cem;
+mod horizon_endpoint;
+mod horizon_boxes;
+mod horizon_supply;
+mod horizon_gap;
+#[cfg(test)]
+mod horizon_oracle_tests;
 use endpoint::Endpoint;
 
 type Triple = [f64; 3];
@@ -1142,6 +1148,9 @@ fn benchmark(input: Benchmark, budget: SharedBudget) -> Result<Json> {
 #[derive(Deserialize)]
 #[serde(tag="op", rename_all="camelCase", rename_all_fields="camelCase")]
 enum Command {
+    HorizonGapSolve(horizon_gap::Request),
+    ConfigureHorizonSupply { supply: horizon_supply::Input },
+    ClearHorizonSupply,
     ConfigureSupply { epochs: Vec<EpochInput>, prior: Vec<WireQ> },
     AdaptiveWaitBound { problem: Problem },
     M2Solve { sid: usize, stock: Units, gain: Triple, #[serde(default)] stop_policy: StopPolicy, #[serde(default)] first_action_only: bool },
@@ -1162,6 +1171,9 @@ pub(crate) fn handle_v4_command(req: V4CommandRequest) -> Result<Json> {
     let budget = req.limits.budget()?;
     admit(0)?;
     match req.command {
+        Command::HorizonGapSolve(input) => horizon_gap::solve(input,budget),
+        Command::ConfigureHorizonSupply { supply } => horizon_supply::configure(supply,&budget),
+        Command::ClearHorizonSupply => Ok(horizon_supply::clear()),
         Command::AdaptiveWaitBound { problem } => adaptive_wait::bound(&ReactiveModel::new(problem,budget)?),
         Command::ConfigureSupply { epochs,prior } => {
             let supply = Supply::compile(epochs.into_iter(),prior,&budget)?;

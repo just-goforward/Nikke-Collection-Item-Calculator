@@ -507,9 +507,12 @@ impl Engine {
         if let Some(v)=self.suffix_value(s,u)? {return self.cache_value(s,u,v);}
         let mut best = Value::zero();
         let mut chosen = 3;
+        let mut incumbent_burden = None;
         let certain = self.certain(s, u);
         let candidates = if let Some(mask) = self.swept_mask(s,u)? {
-            mask
+            // A certain subtree needs no P-only memo. Preserve the sweep's
+            // primary traversal everywhere else: those entries survive Current.
+            if certain && mask.count_ones()>1 { self.guided_candidates(s,u)? } else { mask }
         } else if self.arena.as_ref().is_some_and(|a| a.supports(s, u)) {
             self.guided_candidates(s, u)?
         } else {
@@ -529,13 +532,14 @@ impl Engine {
             }
             // Unlimited action is an exact lower cost bound when P=1.
             if best.p == self.powers[exponent] {
-                let bound = &self.relaxed[s].as_ref().unwrap().actions[k];
-                let left = self.burden(bound) * &self.powers[exponent];
-                let right = self.burden(&best) * &self.powers[bound.exponent];
-                if left > right
-                    || (left == right
-                        && Self::total(bound) * &self.powers[exponent]
-                            > Self::total(&best) * &self.powers[bound.exponent])
+                let relaxed = self.relaxed[s].as_ref().unwrap();
+                let bound = &relaxed.actions[k];
+                let factor = &self.powers[bound.exponent - exponent];
+                let left = self.burden(bound);
+                let right = &*incumbent_burden.get_or_insert_with(|| self.burden(&best) * factor);
+                if &left > right
+                    || (&left == right
+                        && Self::total(bound) > Self::total(&best) * factor)
                 {
                     continue;
                 }
@@ -553,6 +557,7 @@ impl Engine {
             match self.compare(&v, &best) {
                 Ordering::Greater => {
                     best = v;
+                    incumbent_burden = None;
                     chosen = k;
                 }
                 Ordering::Equal => {

@@ -901,11 +901,12 @@ impl Supply {
         map: &mut HashMap<Vec<usize>, usize>,
         counts: Vec<usize>,
         mass: Q,
+        fixed: bool,
         ledger: &mut Option<super::spectral::Ledger>,
     ) -> Result<()> {
         source_charge(ledger, 1)?;
         if let Some(&i) = map.get(&counts) {
-            rows[i].1 = source_add(&rows[i].1, &mass, ledger)?;
+            rows[i].1 = dispatch_grid::add(&rows[i].1, &mass, fixed, ledger)?;
         } else {
             if ledger.is_some() {
                 if rows.len() >= 1_000_000 { return Err("joint_source_memory_limit"); }
@@ -929,14 +930,16 @@ impl Supply {
                 tickets.push(4);
             }
         }
-        let mut kept = vec![(vec![0; classes.len()], Q::one())];
+        let grid = dispatch_grid::denominator(&classes, &tickets, cohort, &mut self.source_ledger, self.deadline)?;
+        let fixed = grid.is_some();
+        let mut kept = vec![(vec![0; classes.len()], grid.as_ref().map_or_else(Q::one, |d|Q::from_integer(d.clone())))];
         for reroll in 0..=cohort {
             let mut buckets: Vec<Vec<(Vec<usize>, Q)>> = vec![Vec::new(); 5];
             let mut maps = vec![HashMap::new(); 5];
             for (counts, mass) in kept {
                 self.source_charge(counts.len() as u64)?;
                 let size: usize = counts.iter().sum();
-                Self::merge_board(&mut buckets[size], &mut maps[size], counts, mass, &mut self.source_ledger)?;
+                Self::merge_board(&mut buckets[size], &mut maps[size], counts, mass, fixed, &mut self.source_ledger)?;
             }
             for size in 0..4 {
                 for (counts, mass) in std::mem::take(&mut buckets[size]) {
@@ -952,14 +955,14 @@ impl Supply {
                             continue;
                         }
                         self.source_charge(5)?;
-                        let probability = source_ratio(((tickets[i] - counts[i]) * c.weight as usize).into(), total.into(), &mut self.source_ledger)?;
+                        let mass = dispatch_grid::draw(&mass, (tickets[i] - counts[i]) * c.weight as usize, total, fixed, &mut self.source_ledger)?;
                         let mut next = counts.clone();
                         next[i] += 1;
                         Self::merge_board(
                             &mut buckets[size + 1],
                             &mut maps[size + 1],
                             next,
-                            source_multiply(&mass, &probability, &mut self.source_ledger)?,
+                            mass, fixed,
                             &mut self.source_ledger,
                         )?;
                     }
@@ -975,7 +978,7 @@ impl Supply {
                         .enumerate()
                         .map(|(i, &v)| if classes[i].keep { v } else { 0 })
                         .collect();
-                    Self::merge_board(&mut kept, &mut map, counts, mass, &mut self.source_ledger)?;
+                    Self::merge_board(&mut kept, &mut map, counts, mass, fixed, &mut self.source_ledger)?;
                 }
             } else {
                 for (counts, mass) in std::mem::take(&mut buckets[4]) {
@@ -989,7 +992,7 @@ impl Supply {
                                 .sum()
                         })
                         .collect();
-                    Self::merge_board(&mut kept, &mut map, raw, mass, &mut self.source_ledger)?;
+                    Self::merge_board(&mut kept, &mut map, raw, mass, fixed, &mut self.source_ledger)?;
                 }
                 let mut rows: Vec<Outcome> = Vec::new();
                 let mut indices = HashMap::<Pieces, usize>::new();
@@ -1002,9 +1005,9 @@ impl Supply {
                         for k in 0..3 {
                             pieces[k] = checked_pieces_sum(raw[k] as u64, b.pieces[k])?;
                         }
-                        let probability = source_multiply(&mass, &b.mass, &mut self.source_ledger)?;
+                        let probability = dispatch_grid::boxes(&mass, &b.mass, fixed, &mut self.source_ledger)?;
                         if let Some(&i) = indices.get(&pieces) {
-                            rows[i].mass = source_add(&rows[i].mass, &probability, &mut self.source_ledger)?;
+                            rows[i].mass = dispatch_grid::add(&rows[i].mass, &probability, fixed, &mut self.source_ledger)?;
                         } else {
                             if rows.len() >= 25000 {
                                 return Err("certified_supply_support_limit");
@@ -1022,8 +1025,11 @@ impl Supply {
                     }
                 }
                 let mut total = Q::zero();
-                for row in &rows { total = source_add(&total, &row.mass, &mut self.source_ledger)?; }
-                if total != Q::one() {
+                for row in &mut rows {
+                    total = dispatch_grid::add(&total, &row.mass, fixed, &mut self.source_ledger)?;
+                    if let Some(d) = &grid { row.mass = source_ratio(row.mass.numer().clone(),d.clone(),&mut self.source_ledger)?; }
+                }
+                if grid.as_ref().map_or_else(|| total != Q::one(), |d| total.numer() != d) {
                     return Err("certified_dispatch_mass_not_one");
                 }
                 return Ok(Rc::new(rows));
@@ -1191,6 +1197,8 @@ fn law_limit(reason: &'static str) -> &'static str {
         reason
     }
 }
+
+mod dispatch_grid;
 
 fn source_charge(ledger: &mut Option<super::spectral::Ledger>, amount: u64) -> Result<()> {
     if let Some(ledger) = ledger {
@@ -1589,6 +1597,30 @@ mod tests {
         for (actual, &(pieces, n, d)) in rows.iter().zip(expected) {
             assert_eq!(actual.pieces, pieces);
             assert_eq!(actual.mass, Q::new(n.into(), d.into()));
+        }
+    }
+
+    #[test]
+    fn physical_dispatch_preserves_every_fraction_after_rerolls_and_box_payouts() {
+        let make = || {
+            let mut supply = source(json!([]));
+            supply.model.classes = vec![
+                Class { weight:7, keep:true, raw:[0,1,0,1,0] },
+                Class { weight:2, keep:false, raw:[1,0,0,0,1] },
+                Class { weight:5, keep:false, raw:[0,0,1,0,0] },
+            ];
+            supply
+        };
+        let mut plain=make();
+        let mut physical=make();
+        physical.source_start(Default::default());
+        for cohort in 0..4 {
+            let expected=plain.dispatch(cohort).unwrap();
+            let actual=physical.dispatch(cohort).unwrap();
+            assert_eq!(actual.len(),expected.len());
+            for (a,b) in actual.iter().zip(expected.iter()) {
+                assert_eq!((a.pieces,a.mass.numer(),a.mass.denom()),(b.pieces,b.mass.numer(),b.mass.denom()));
+            }
         }
     }
 

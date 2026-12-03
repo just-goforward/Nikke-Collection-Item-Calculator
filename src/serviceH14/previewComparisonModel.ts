@@ -1,10 +1,11 @@
-import { add, div, ONE, q, toWire, ZERO, type Q } from '../../shared/certifiedRational.ts';
+import { add, div, ONE, q, toWire, ZERO, type Q, type WireQ } from '../../shared/certifiedRational.ts';
 import {
   certifiedCohortWeights, certifiedRecurringRate, expectedCertifiedRefs, isCertifiedEventModeled,
   type CertifiedSupplyEvent,
 } from '../../shared/certifiedSupply.ts';
 import {
-  convolveCertifiedDistributions, getCertifiedLawDistribution, type DispatchCohort, type ExactSupplyOutcome,
+  convolveCertifiedDistributions, dispatchLaw, getCertifiedLawDistribution, type CertifiedSupplyLaw,
+  type DispatchCohort, type DispatchRaw, type ExactSupplyOutcome, type Triple,
 } from '../../shared/certifiedSupplyLaws.ts';
 import { GAME_DAY_MS } from '../../shared/gameDay.ts';
 import { KIT_INDICES, type Units } from '../certified/game.ts';
@@ -30,19 +31,16 @@ export function comparisonForecast(context: PreviewComparisonContext) {
   return { key, asOf, raid };
 }
 
-export function compileComparisonModel(context: PreviewComparisonContext, forecast = comparisonForecast(context)) {
+function receiptEpochs(context: PreviewComparisonContext, asOf: number, cutoff: number | undefined) {
   const base = context.baseSnapshot;
   const joint = context.mode === 'conditional-joint' ? context.jointSnapshot : undefined;
-  const { asOf, raid } = forecast;
-  const prior = certifiedCohortWeights(undefined, base.version);
-  const laws = { laws: base.laws };
   const groups = new Map<number, CertifiedSupplyEvent[]>();
-  if (raid) {
+  if (cutoff !== undefined) {
     const from = joint ? Date.parse(joint.coverage.from) : Infinity;
     const until = joint ? Date.parse(joint.coverage.until) : Infinity;
     const include = (event: CertifiedSupplyEvent, conditional: boolean) => {
       const at = Date.parse(event.at);
-      if (at <= asOf || at >= raid.cutoff || (conditional ? at < from || at >= until : joint && at < until) ||
+      if (at <= asOf || at >= cutoff || (conditional ? at < from || at >= until : joint && at < until) ||
           !event.refs.some(ref => ref.count > 0) || !isCertifiedEventModeled(conditional ? joint! : base, event)) return;
       const existing = groups.get(at);
       if (existing) existing.push(event);
@@ -51,8 +49,18 @@ export function compileComparisonModel(context: PreviewComparisonContext, foreca
     for (const event of joint?.events ?? []) include(event, true);
     for (const event of base.events) include(event, false);
   }
-  const epochs = [...groups].sort(([a], [b]) => a - b).map(([at, events]) => ({
-    at, elapsed: toWire(q(at - asOf, GAME_DAY_MS)), refs: events.flatMap(e => e.refs),
+  return [...groups].sort(([a], [b]) => a - b).map(([at, events]) => ({
+    at, refs: events.flatMap(e => e.refs),
+  }));
+}
+
+export function compileComparisonModel(context: PreviewComparisonContext, forecast = comparisonForecast(context)) {
+  const base = context.baseSnapshot;
+  const { asOf, raid } = forecast;
+  const prior = certifiedCohortWeights(undefined, base.version);
+  const laws = { laws: base.laws };
+  const epochs = receiptEpochs(context, asOf, raid?.cutoff).map(({ at, refs }) => ({
+    at, elapsed: toWire(q(at - asOf, GAME_DAY_MS)), refs,
   }));
   const gain = raid ? expectedCertifiedRefs(epochs.flatMap(e => e.refs), prior, laws) : certifiedRecurringRate(base);
   return { ...forecast, gain, epochs, prior: prior.map(toWire),
@@ -68,6 +76,44 @@ export function compileComparisonModel(context: PreviewComparisonContext, foreca
       return { at: epoch.at, byCohort };
     },
   };
+}
+
+export function horizonGapSupplyKey(context: PreviewComparisonContext, cutoffMs: number) {
+  const base = context.baseSnapshot, joint = context.mode === 'conditional-joint' && context.jointSnapshot;
+  return JSON.stringify(['net-receipt-by-timestamp:no-observations-v1', context.mode, Date.parse(context.asOf),
+    cutoffMs, base.version, base.revision, base.sourceHash, base.futureLawSemantics, base.laws,
+    joint && [joint.revision, joint.sourceHash, joint.coverage.from, joint.coverage.until, joint.futureLawSemantics]]);
+}
+
+type HorizonLaw =
+  | { kind: 'builtin' }
+  | { kind: 'rawDispatch'; outcomesByCohort: { raw: DispatchRaw['raw']; mass: WireQ }[][] }
+  | { kind: 'finite'; outcomes?: CertifiedSupplyLaw['outcomes']; outcomesByCohort?: CertifiedSupplyLaw['outcomesByCohort'] }
+  | { kind: 'deterministic'; pieces: Triple };
+
+export function compileHorizonGapSupply(context: PreviewComparisonContext, cutoffMs: number) {
+  const base = context.baseSnapshot, asOf = Date.parse(context.asOf);
+  if (!Number.isSafeInteger(asOf) || !Number.isSafeInteger(cutoffMs) || cutoffMs <= asOf)
+    throw new Error('invalid_horizon_window');
+  if (asOf < Date.parse(base.coverage.from) || cutoffMs > Date.parse(base.coverage.until))
+    throw new Error('horizon_outside_forecast_coverage');
+  const epochs = receiptEpochs(context, asOf, cutoffMs);
+  const prior = certifiedCohortWeights(undefined, base.version).map(toWire);
+  const ids = new Set(['regular-box-v1', 'box-ii-v1', ...epochs.flatMap(e => e.refs.map(r => r.lawId))]);
+  const laws: Record<string, HorizonLaw> = Object.create(null);
+  for (const id of ids) {
+    const finite = base.laws.find(l => l.id === id && l.kind === 'finite');
+    if (finite) laws[id] = finite.outcomesByCohort ? { kind: 'finite', outcomesByCohort: finite.outcomesByCohort }
+      : { kind: 'finite', outcomes: finite.outcomes };
+    else if (id === 'dispatch-board-v1') laws[id] = { kind: 'rawDispatch', outcomesByCohort: prior.map((_, c) =>
+      dispatchLaw(c as DispatchCohort).map(({ raw, mass }) => ({ raw, mass: toWire(mass) }))) };
+    else if (id === 'regular-box-v1' || id === 'box-ii-v1') laws[id] = { kind: 'builtin' };
+    else {
+      const [row] = getCertifiedLawDistribution({ lawId: id, count: 1 }, 0);
+      laws[id] = { kind: 'deterministic', pieces: row!.pieces };
+    }
+  }
+  return { key: horizonGapSupplyKey(context, cutoffMs), supply: { prior, laws, epochs } };
 }
 
 export function comparisonPrices(stock: Units, gain: readonly [Q, Q, Q]) {

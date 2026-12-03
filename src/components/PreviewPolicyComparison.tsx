@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { KIT_ORDER } from "../../shared/game";
 import { forecastTimeFormatter } from "../i18n/forecastTime";
 import { useI18n } from "../i18n/locale";
 import type {
@@ -14,7 +15,7 @@ import type {
 import type { createPreviewComparisonClient } from "../serviceH14/previewComparisonClient";
 import { KIT_LABEL_KEYS } from "./kitPresentation";
 
-type Scope = "currentExact" | "firstEpoch" | "multiEpochBound" | "singleStage" | "sampled";
+type Scope = "currentExact" | "firstEpoch" | "multiEpochBound" | "singleStage" | "sampled" | "horizonGap";
 
 const copy = {
   ko: {
@@ -24,7 +25,14 @@ const copy = {
     stopPolicy: "중단 정책", stop: { allowed: "중단 허용", "only-when-no-action": "가능한 행동이 없을 때만 중단" },
     epsilon: "Recourse ε", rerun: "다시 계산", running: "비교 계산 중…", error: "비교를 계산하지 못했습니다.",
     unavailable: "사용 불가", scope: "인증 범위",
-    scopes: { currentExact: "현재 재고 정확", firstEpoch: "1-에폭 정확 · 전체 경로 미인증", multiEpochBound: "다중 에폭 외측 상·하한 · 정확점 미인증", singleStage: "단일 단계 근사", sampled: "표본/파라미터 근사" },
+    scopes: { currentExact: "현재 재고 정확", firstEpoch: "1-에폭 정확 · 전체 경로 미인증", multiEpochBound: "다중 에폭 외측 상·하한 · 정확점 미인증", singleStage: "단일 단계 근사", sampled: "표본/파라미터 근사", horizonGap: "다중 에폭 지평선 갭 · 고정 실패 시계 · 전체 경로 미인증" },
+    horizon: "지평선 갭 (B-2 · H14/H28/H56 & 키트 상자)", off: "끔", regularBox: "일반 키트 상자", boxII: "키트 상자 II",
+    horizonTitle: "다중 에폭 지평선 갭 (B-2)", recommended: "권장 행동", status: "상태", samples: "표본 수", omittedMass: "누락 질량",
+    work: "작업량", evidence: "근거", reachCost: "마감 도달 비용", gap: "WAIT − USE 갭",
+    horizonActions: { OPEN_BOXES_FIRST: "상자 먼저 열기", DONE: "완료" },
+    horizonStatuses: { certified: "인증됨 (엄밀)", within_tolerance: "허용 오차 이내 (엄밀)", statistical: "통계적 추정", statistical_within_tolerance: "허용 오차 이내 (통계)", unresolved: "불확정", open_boxes_first: "상자 먼저 열기" },
+    evidences: { rigorous: "엄밀", statistical: "통계" },
+    optimalReach: "개봉 후 정확한 최적 기대 도달", plugInReach: "평균 대입 도달", distribution: "개봉 후 조건부 행동 분포", evaluation: "평가",
     axis1: "축 1 · Recourse (지금 vs 대기)", now: "지금", wait: "대기", economicWait: "P=1 경제적 대기", equalEconomicWait: "동일 확률 경제적 대기",
     adaptiveWait: "다중 에폭 대기 구간 (B-2)", deltaRange: "Δ 구간", practical: "실용",
     nextReceipt: "다음 수급 (KST)", verdict: "판정", mathematical: "수학적", actionable: "실행",
@@ -48,7 +56,14 @@ const copy = {
     stopPolicy: "Stop policy", stop: { allowed: "Stopping allowed", "only-when-no-action": "Stop only when no action is available" },
     epsilon: "Recourse ε", rerun: "Recalculate", running: "Calculating comparison…", error: "The comparison could not be calculated.",
     unavailable: "Unavailable", scope: "Certification scope",
-    scopes: { currentExact: "Exact for current stock", firstEpoch: "1-epoch exact · full path not certified", multiEpochBound: "Multi-epoch outer bound · point not certified", singleStage: "Single-stage approximation", sampled: "Sampled/parameterized approximation" },
+    scopes: { currentExact: "Exact for current stock", firstEpoch: "1-epoch exact · full path not certified", multiEpochBound: "Multi-epoch outer bound · point not certified", singleStage: "Single-stage approximation", sampled: "Sampled/parameterized approximation", horizonGap: "Multi-epoch horizon gap · fixed failure clock · full path not certified" },
+    horizon: "Horizon Gap (B-2 · H14/H28/H56 & Kit Boxes)", off: "Off", regularBox: "Regular Kit Box", boxII: "Kit Box II",
+    horizonTitle: "Multi-epoch horizon gap (B-2)", recommended: "Recommended action", status: "Status", samples: "Samples", omittedMass: "Omitted mass",
+    work: "Work", evidence: "Evidence", reachCost: "Deadline reach cost", gap: "WAIT − USE gap",
+    horizonActions: { OPEN_BOXES_FIRST: "Open boxes first", DONE: "Done" },
+    horizonStatuses: { certified: "Certified (rigorous)", within_tolerance: "Within tolerance (rigorous)", statistical: "Statistical estimate", statistical_within_tolerance: "Within tolerance (statistical)", unresolved: "Unresolved", open_boxes_first: "Open boxes first" },
+    evidences: { rigorous: "Rigorous", statistical: "Statistical" },
+    optimalReach: "Exact post-opening expected optimal reach", plugInReach: "Mean plug-in reach", distribution: "Conditional post-opening action distribution", evaluation: "Evaluation",
     axis1: "Axis 1 · Recourse (now vs wait)", now: "Now", wait: "Wait", economicWait: "P=1 economic WAIT", equalEconomicWait: "Equal-P economic WAIT",
     adaptiveWait: "Multi-epoch wait bound (B-2)", deltaRange: "Δ interval", practical: "Practical",
     nextReceipt: "Next receipt (KST)", verdict: "Verdict", mathematical: "Mathematical", actionable: "Actionable",
@@ -72,7 +87,14 @@ const copy = {
     stopPolicy: "停止ポリシー", stop: { allowed: "停止を許可", "only-when-no-action": "行動がないときのみ停止" },
     epsilon: "Recourse ε", rerun: "再計算", running: "比較を計算中…", error: "比較を計算できませんでした。",
     unavailable: "利用不可", scope: "認証範囲",
-    scopes: { currentExact: "現在の在庫で厳密", firstEpoch: "1エポック厳密 · 全経路は未認証", multiEpochBound: "多エポック外側上下界 · 厳密点未認証", singleStage: "単一段階の近似", sampled: "標本/パラメータ近似" },
+    scopes: { currentExact: "現在の在庫で厳密", firstEpoch: "1エポック厳密 · 全経路は未認証", multiEpochBound: "多エポック外側上下界 · 厳密点未認証", singleStage: "単一段階の近似", sampled: "標本/パラメータ近似", horizonGap: "多エポック地平ギャップ · 固定失敗時計 · 全経路未認証" },
+    horizon: "地平ギャップ (B-2 · H14/H28/H56 & キットボックス)", off: "オフ", regularBox: "通常キットボックス", boxII: "キットボックスII",
+    horizonTitle: "多エポック地平ギャップ (B-2)", recommended: "推奨行動", status: "状態", samples: "標本数", omittedMass: "欠落質量",
+    work: "作業量", evidence: "根拠", reachCost: "締切到達コスト", gap: "WAIT − USE ギャップ",
+    horizonActions: { OPEN_BOXES_FIRST: "先にボックスを開ける", DONE: "完了" },
+    horizonStatuses: { certified: "認証済み（厳密）", within_tolerance: "許容誤差内（厳密）", statistical: "統計的推定", statistical_within_tolerance: "許容誤差内（統計）", unresolved: "未確定", open_boxes_first: "先にボックスを開ける" },
+    evidences: { rigorous: "厳密", statistical: "統計" },
+    optimalReach: "開封後の厳密な最適期待到達", plugInReach: "平均プラグイン到達", distribution: "開封後の条件付き行動分布", evaluation: "評価",
     axis1: "軸1 · Recourse（今すぐ vs 待機）", now: "今すぐ", wait: "待機", economicWait: "P=1 経済的待機", equalEconomicWait: "同確率の経済的待機",
     adaptiveWait: "多エポック待機区間 (B-2)", deltaRange: "Δ 区間", practical: "実用",
     nextReceipt: "次の受取 (KST)", verdict: "判定", mathematical: "数学的", actionable: "実行",
@@ -144,9 +166,39 @@ export function createComparisonSession(run: RunComparison, publish: (state: Com
   };
 }
 
-const DEFAULT_OPTIONS: PreviewComparisonOptions = { stopPolicy: "allowed", recourseEpsilon: "0" };
+type HorizonDays = 14 | 28 | 56;
+type HeldBoxes = NonNullable<PreviewComparisonOptions["heldBoxes"]>;
+const HORIZONS: readonly ("off" | HorizonDays)[] = ["off", 14, 28, 56];
+const HELD_BOXES: readonly (keyof HeldBoxes)[] = ["regular", "boxII"];
+const DEFAULT_OPTIONS: PreviewComparisonOptions = {
+  stopPolicy: "allowed", recourseEpsilon: "0",
+  horizonGap: { enabled: true, horizonDays: 28, mode: "auto", sampleBudget: 512 },
+};
+const HORIZON_EVIDENCE = {
+  certified: "rigorous", within_tolerance: "rigorous",
+  statistical: "statistical", statistical_within_tolerance: "statistical",
+  unresolved: "unresolved", open_boxes_first: "open_boxes_first",
+} as const;
 const STOP_POLICIES: readonly PreviewComparisonStopPolicy[] = ["allowed", "only-when-no-action"];
 const EPSILONS: readonly PreviewComparisonEpsilon[] = ["0", "1/400"];
+
+export function clampBoxCount(raw: string | number) {
+  const value = Math.trunc(Number(raw));
+  return Number.isFinite(value) ? Math.min(99, Math.max(0, value)) : 0;
+}
+
+export function withHorizon(options: PreviewComparisonOptions, horizon: "off" | HorizonDays): PreviewComparisonOptions {
+  const { horizonGap, heldBoxes, ...rest } = options;
+  if (horizon === "off") return rest;
+  return { ...rest, ...(heldBoxes && { heldBoxes }),
+    horizonGap: { ...(horizonGap ?? DEFAULT_OPTIONS.horizonGap!), horizonDays: horizon } };
+}
+
+export function withHeldBoxes(options: PreviewComparisonOptions, boxes: HeldBoxes): PreviewComparisonOptions {
+  const { heldBoxes: _, ...rest } = options;
+  const regular = clampBoxCount(boxes.regular), boxII = clampBoxCount(boxes.boxII);
+  return rest.horizonGap && (regular > 0 || boxII > 0) ? { ...rest, heldBoxes: { regular, boxII } } : rest;
+}
 const box = "min-w-0 rounded-card border border-border p-3 text-sm [overflow-wrap:anywhere]";
 const table = "w-full text-left text-xs tabular-nums";
 
@@ -170,7 +222,14 @@ export function PreviewComparisonReport({ result }: { result: PreviewComparisonR
   const action = (value: PreviewComparisonAction) => value.kind === "use"
     ? `${t(KIT_LABEL_KEYS[value.kit])} × ${formatCount(value.count, "use")}` : c.actions[value.kind];
   const ms = (value: number) => `${formatNumber(value, 0)} ms`;
-  const { recourse, adaptiveWait, m2, raidClock } = result;
+  const { recourse, adaptiveWait, horizonGap, m2, raidClock } = result;
+  const horizonAction = (key: string) => {
+    if (key === "OPEN_BOXES_FIRST" || key === "DONE") return c.horizonActions[key];
+    if (key === "WAIT") return c.actions.wait;
+    const kit = KIT_ORDER[Number(/^USE\(([0-2])\)$/.exec(key)?.[1] ?? NaN)];
+    return kit ? action({ kind: "use", kit, count: 1 }) : key;
+  };
+  const interval = ([lo, hi]: readonly [number, number]) => `[${formatNumber(lo, 4)}, ${formatNumber(hi, 4)}]`;
   const batchRow = (row: PreviewComparisonBatchRow) => <tr key={String(row.cap)} className="border-t border-border">
     <th scope="row">{row.cap === 10 ? "cap=10" : "n_max"}</th>
     <td>{action(row.action)}</td>
@@ -223,6 +282,55 @@ export function PreviewComparisonReport({ result }: { result: PreviewComparisonR
         <ScopeCell scope="multiEpochBound" c={c} />
       </tr></tbody></table>}
     </AxisSection>
+    {horizonGap && <AxisSection title={c.horizonTitle} testId="preview-comparison-horizon-gap">
+      {horizonGap.available ? <>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 text-xs tabular-nums">
+          <dt>{c.recommended}</dt><dd data-testid="preview-comparison-horizon-best">{horizonAction(horizonGap.bestAction)}</dd>
+          <dt>{c.status}</dt><dd><span data-testid="preview-comparison-horizon-status" data-status={horizonGap.status}
+            data-evidence={HORIZON_EVIDENCE[horizonGap.status]}
+            className={`rounded-card border border-border px-1${HORIZON_EVIDENCE[horizonGap.status] === "statistical" ? " border-dashed" : ""}`}>
+            {c.horizonStatuses[horizonGap.status]}</span></dd>
+          <dt>{c.mode}</dt><dd>{c.evidences[horizonGap.modeUsed]}</dd>
+          <dt>{c.samples}</dt><dd>{formatNumber(horizonGap.samples, 0)}</dd>
+          <dt>{c.omittedMass}</dt><dd>{formatNumber(horizonGap.omittedMass, 6)}</dd>
+          <dt>{c.work}</dt><dd>{formatNumber(horizonGap.work, 0)}</dd>
+          <dt>{c.elapsed}</dt><dd>{ms(horizonGap.elapsedMs)}</dd>
+          <dt>{c.scope}</dt><dd data-scope="horizonGap">{c.scopes.horizonGap}</dd>
+        </dl>
+        {horizonGap.status === "open_boxes_first" && <div className="mt-2" data-testid="preview-comparison-horizon-open-boxes">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 text-xs tabular-nums">
+            {horizonGap.expectedOptimalReach !== undefined && <>
+              <dt>{c.optimalReach}</dt><dd data-testid="preview-comparison-horizon-optimal-reach">{probability(horizonGap.expectedOptimalReach)}</dd></>}
+            {horizonGap.meanPlugInReach !== undefined && <>
+              <dt>{c.plugInReach}</dt><dd data-testid="preview-comparison-horizon-plug-in-reach">{probability(horizonGap.meanPlugInReach)}</dd></>}
+          </dl>
+          {horizonGap.actionDistribution && <table className={`${table} mt-1`} aria-label={c.distribution}>
+            <caption className="text-left text-muted">{c.distribution}</caption>
+            <thead><tr><th scope="col">{c.action}</th><th scope="col">P</th></tr></thead>
+            <tbody>{Object.entries(horizonGap.actionDistribution).map(([key, p]) => <tr key={key} className="border-t border-border">
+              <th scope="row">{horizonAction(key)}</th><td>{probability(p)}</td>
+            </tr>)}</tbody>
+          </table>}
+          {(horizonGap.evaluationStatus || horizonGap.reason) && <p data-testid="preview-comparison-horizon-evaluation">
+            {c.evaluation}: {horizonGap.evaluationStatus && c.verdicts[horizonGap.evaluationStatus]}
+            {horizonGap.reason && <> <code>{horizonGap.reason}</code></>}</p>}
+        </div>}
+        {Object.keys(horizonGap.actions).length > 0 && <table className={`${table} mt-2`} data-testid="preview-comparison-horizon-actions">
+          <thead><tr>{[c.action, "J", c.reachCost, c.evidence, c.scope].map(h => <th scope="col" key={h}>{h}</th>)}</tr></thead>
+          <tbody>{Object.entries(horizonGap.actions).map(([key, row]) => <tr key={key} className="border-t border-border">
+            <th scope="row">{horizonAction(key)}</th>
+            <td>{interval([row.lower, row.upper])}</td>
+            <td>{interval(row.reachCost)}</td>
+            <td>{c.evidences[row.evidence]}</td>
+            <ScopeCell scope="horizonGap" c={c} />
+          </tr>)}</tbody>
+        </table>}
+        {horizonGap.gap && <p className="tabular-nums" data-testid="preview-comparison-horizon-gap-interval">{c.gap}: {interval(horizonGap.gap)}</p>}
+      </> : <table className={table}><tbody><tr>
+        <th scope="row">{c.horizonTitle}</th><td>{c.unavailable}: <code>{horizonGap.reason}</code></td>
+        <ScopeCell scope="horizonGap" c={c} />
+      </tr></tbody></table>}
+    </AxisSection>}
     <AxisSection title={c.axis2} testId="preview-comparison-batch">
       <table className={table}>
         <thead><tr>{[c.policy, c.action, "P15", c.confirmations, c.wastedExp, c.scope].map(h => <th scope="col" key={h}>{h}</th>)}</tr></thead>
@@ -313,6 +421,25 @@ export default function PreviewPolicyComparison({ context, runComparison = runPr
           <input type="radio" name={`${id}-epsilon`} value={epsilon} checked={options.recourseEpsilon === epsilon}
             onChange={() => choose({ ...options, recourseEpsilon: epsilon })} /> ε = {epsilon}
         </label>)}
+      </fieldset>
+      <fieldset className="mt-2" data-testid="preview-comparison-horizon-controls">
+        <legend>{c.horizon}</legend>
+        {HORIZONS.map(horizon => <label key={horizon} className="mr-3">
+          <input type="radio" name={`${id}-horizon`} value={horizon}
+            checked={horizon === "off" ? !options.horizonGap : options.horizonGap?.horizonDays === horizon}
+            onChange={() => choose(withHorizon(options, horizon))} /> {horizon === "off" ? c.off : `H${horizon}`}
+        </label>)}
+        <div className="mt-1 flex flex-wrap gap-3">
+          {HELD_BOXES.map(key => <label key={key}>
+            {key === "regular" ? c.regularBox : c.boxII}{" "}
+            <input type="number" inputMode="numeric" min={0} max={99} step={1}
+              className="w-14 rounded-card border border-border px-1 tabular-nums"
+              aria-label={key === "regular" ? c.regularBox : c.boxII} data-testid={`preview-comparison-held-${key}`}
+              disabled={!options.horizonGap} value={options.heldBoxes?.[key] ?? 0}
+              onChange={event => choose(withHeldBoxes(options,
+                { regular: options.heldBoxes?.regular ?? 0, boxII: options.heldBoxes?.boxII ?? 0, [key]: clampBoxCount(event.currentTarget.value) }))} />
+          </label>)}
+        </div>
       </fieldset>
       <button type="button" className="mt-2 rounded-card border border-border px-2 py-1" disabled={state.status === "running"}
         onClick={() => session.run(context, options)}>{c.rerun}</button>

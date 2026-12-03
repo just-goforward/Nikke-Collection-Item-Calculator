@@ -7,7 +7,7 @@
     "joint": 2,
     "currentBatch": 2
   },
-  "sourceHash": "7964f8b061d586b1606f36bd773f2c40e9ef3eb0405dfcc33672d7438599d1a8",
+  "sourceHash": "8cc38bf853f4f3a3234e4cb521dd62b6fcd9192a91c823db33d3b7ff71d2d3cc",
   "sources": [
     {
       "path": "package.json",
@@ -47,7 +47,7 @@
     },
     {
       "path": "rust/service-h14/src/fused.rs",
-      "sha256": "21734e48277558672a246b38306b2d92e0090a9608aa4badcfaa4101235b3af3"
+      "sha256": "fa1e422106b139d5ba13f812710ab45ec54346732ea59937040faed5b3b7d401"
     },
     {
       "path": "rust/service-h14/src/fused/current_batch.rs",
@@ -67,15 +67,15 @@
     },
     {
       "path": "rust/service-h14/src/fused/tests.rs",
-      "sha256": "b378705db2e492c01d686eb0c484463ef6a480d4e45f7d564eef6dabd87649ca"
+      "sha256": "839ff97150aed47f5537dfc562bb5f4daf93a1256e1ae6442cf970916f5969b9"
     },
     {
       "path": "rust/service-h14/src/guidance.rs",
-      "sha256": "c28960abe802dd8e206fcd008c58bed06be341ed91a11f9a7c34dcc2c4b9d8a7"
+      "sha256": "5220ff13db0313d898acdf018d1f18fc540debee9a923cea756974da3c896817"
     },
     {
       "path": "rust/service-h14/src/joint_source.rs",
-      "sha256": "5016aaf3049f0f2c63d4c0920637f9d434335056df6ae66f4f15b938803fc8c6"
+      "sha256": "e46d308467983038bef18c8da89fc4d4efec999ec597c8d15354e64df9c280e7"
     },
     {
       "path": "rust/service-h14/src/joint_source_tests.rs",
@@ -83,7 +83,7 @@
     },
     {
       "path": "rust/service-h14/src/lib.rs",
-      "sha256": "041292a30c4ac00b50509fbe173b70c63503476a8208c58d4321032574d2b2e5"
+      "sha256": "e11b2cf98dd0dce797c04af61f78eafe3a47ee44dd3fcdfb36e938338fbe6504"
     },
     {
       "path": "rust/service-h14/src/minimum_wait.rs",
@@ -103,7 +103,7 @@
     },
     {
       "path": "rust/service-h14/src/policy_v4.rs",
-      "sha256": "09ab3b2b1de95b05964b3503fa3ad9f84b97e8afb079f0fa70de8332a027cbc5"
+      "sha256": "9fa473ac3e459cb9666bf988b045f913efb3d6d5804e58885a993f324a5546fa"
     },
     {
       "path": "rust/service-h14/src/policy_v4/adaptive_wait.rs",
@@ -116,6 +116,42 @@
     {
       "path": "rust/service-h14/src/policy_v4/fixed_cem.rs",
       "sha256": "5f3a4649132763ea47f79944e366e57ccc0feb80c0da4668e1e8666c096c9c03"
+    },
+    {
+      "path": "rust/service-h14/src/policy_v4/horizon_boundary.bin",
+      "sha256": "c4878c08a74dfd22ae4a35c495e5fde82ebf021605a1b944a1e2c205d442b3bc"
+    },
+    {
+      "path": "rust/service-h14/src/policy_v4/horizon_boundary.rs",
+      "sha256": "e824dd89cb3bc0f55b219838d265e6741eced364abd6f9a85e2dfd9e50cf32c6"
+    },
+    {
+      "path": "rust/service-h14/src/policy_v4/horizon_boundary_build.rs",
+      "sha256": "86fc63732a085e0d0fc952632c0ac840a5910f36a5ed9ffb33f4d81f6c304956"
+    },
+    {
+      "path": "rust/service-h14/src/policy_v4/horizon_boxes.rs",
+      "sha256": "c0becde26af356cce7f1a1e2537c6b72ea9dffe9c24c37eef28999d04df6fb36"
+    },
+    {
+      "path": "rust/service-h14/src/policy_v4/horizon_closed_form.rs",
+      "sha256": "c45995967f7c365b3fb4251ad8b908cdefce3f132597890d9f82c7e097032a27"
+    },
+    {
+      "path": "rust/service-h14/src/policy_v4/horizon_endpoint.rs",
+      "sha256": "28ec0a72f2dde380630d5fdbd57f6fb7dc1274f59754bd10de1f399aa8fe150f"
+    },
+    {
+      "path": "rust/service-h14/src/policy_v4/horizon_gap.rs",
+      "sha256": "3160a3b0dc6eb1803b3a2556b91ec0bb295594bee76ce8fb8b7b9ccf7191c177"
+    },
+    {
+      "path": "rust/service-h14/src/policy_v4/horizon_oracle_tests.rs",
+      "sha256": "b394b9c8797782569aeccb88a1136050e8cee4b34b691693afb8a1f899c7faa0"
+    },
+    {
+      "path": "rust/service-h14/src/policy_v4/horizon_supply.rs",
+      "sha256": "70c06fa550a4e0385eafa23dfff77039652bef77dbaebd13c5c857953f9e4d9d"
     },
     {
       "path": "rust/service-h14/src/policy_v4/rb_endpoint.rs",
@@ -139,7 +175,7 @@
     },
     {
       "path": "rust/service-h14/src/supply.rs",
-      "sha256": "b4a49d7f86ea59946c7d088cadb28f9d256971e818647ad92558b13943876547"
+      "sha256": "73797583b6c09a4741e191fdd96743a6721abd25bf163c4b07b0ed5fea06b8f3"
     },
     {
       "path": "rust/service-h14/src/supply/cohort_window_v1.rs",
@@ -158,6 +194,10 @@
       "sha256": "c506a4f48b83e7b62aaf9f6c7d605c1051e8c9d3c24a351d1dba6e1423830dde"
     },
     {
+      "path": "rust/service-h14/src/supply/dispatch_grid.rs",
+      "sha256": "302a618f9d932d55a0f9a110383191a72d54f6adc37fb8e60c83dfbc1959db5f"
+    },
+    {
       "path": "rust/service-h14/src/supply/rates.rs",
       "sha256": "29ab5d1d1ecaeed80a1d2af3ed591b7767d5e1f32d39b2800773b8416e207575"
     },
@@ -171,7 +211,7 @@
     },
     {
       "path": "rust/service-h14/src/waiting.rs",
-      "sha256": "1668028d62caa9c658ae8595162cd83be9ececf33de3927ab66020b9fc416a07"
+      "sha256": "48e07d3f41e3d179ff8b9a6b81bc93220cfb2b70d0033974cbb5f37dc9ccfa36"
     },
     {
       "path": "rust/service-h14/src/waiting_bound_tests.rs",
@@ -215,9 +255,9 @@
     }
   ],
   "wasm": {
-    "sha256": "d1a1fee60eb45aba1a7b34871667850abe5d2f39e424adc025d3c0a7d2ef3e61",
-    "byteLength": 1858475,
-    "assetPath": "/wasm/service-fused-h14-d1a1fee60eb45aba1a7b34871667850abe5d2f39e424adc025d3c0a7d2ef3e61.wasm"
+    "sha256": "03a70bfa829fbda52cc11bc91486af1918d461938ffb018bdad4aae8e0b80810",
+    "byteLength": 3305468,
+    "assetPath": "/wasm/service-fused-h14-03a70bfa829fbda52cc11bc91486af1918d461938ffb018bdad4aae8e0b80810.wasm"
   },
   "toolchain": {
     "rust": "1.100.1",

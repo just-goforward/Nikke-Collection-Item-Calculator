@@ -6,12 +6,18 @@ import { defineConfig, type Plugin } from "vite";
 import base from "../vite.config.ts";
 import trust from "../preview-gateway/trust.json" with { type: "json" };
 import legacy from "../site-worker/production-forecast.proposed.json" with { type: "json" };
+import native from "../src/serviceH14/generated/native.json" with { type: "json" };
 import { SITE_ORIGIN, STAGING_PREVIEW_ORIGIN as origin, SITE_LEGAL_PAGES } from "../shared/siteLocales.ts";
 import { portablePath, portablePins } from "../src/serviceH14/portablePins.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const out = join(root, "dist-staging");
-const wasm = "wasm/service-fused-h14-d1a1fee60eb45aba1a7b34871667850abe5d2f39e424adc025d3c0a7d2ef3e61.wasm";
+const wasm = native.wasm.assetPath.replace(/^\//, "");
+
+export async function copyStagingPublicAssets(destination: string) {
+  for (const path of ["fonts", "og", "favicon-32.png", "icon-192.png", wasm, ...portablePins.map(portablePath)])
+    await cp(join(root, "public", path), join(destination, path), { recursive: true });
+}
 
 // Access cookies belong on the staging browser-to-edge hop only. Keep the
 // sealed source and other build targets' fetch policies unchanged.
@@ -58,8 +64,7 @@ export default defineConfig({
     },
     transformIndexHtml: { order: "pre", handler: html => html.replaceAll("/preview/", "/") },
     async closeBundle() {
-      for (const path of ["fonts", "og", "favicon-32.png", "icon-192.png", wasm, ...portablePins.map(portablePath)])
-        await cp(join(root, "public", path), join(out, path), { recursive: true });
+      await copyStagingPublicAssets(out);
       const hashes = new Set<string>();
       for (const dir of ["", "en", "ja"]) {
         for (const page of ["index", ...SITE_LEGAL_PAGES]) {
