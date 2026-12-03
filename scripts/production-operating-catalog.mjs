@@ -180,7 +180,7 @@ workers.push(
       d1_databases: [db("GUARD_DB", "guard")],
       vars: { ENVIRONMENT: "production", DEPLOY_SHA: "local",
         CLOUDFLARE_ACCOUNT_ID: "15be33fd20ea78eb3d60b719be831148",
-        DISCORD_ALERT_CHANNEL_ID: "1544139171667513354" },
+        DISCORD_ALERT_CHANNEL_ID: "1561376052209778769" },
       secrets: { required: ["CLOUDFLARE_D1_ANALYTICS_TOKEN", "CLOUDFLARE_BILLING_READ_TOKEN", "DISCORD_BOT_TOKEN", "ADMIN_TOKEN"] },
     },
   },
@@ -197,7 +197,7 @@ workers.push(
       services: [
         { binding: "STATS_DIAGNOSTICS", service: "collection-kit-stats", entrypoint: "Diagnostics" },
       ],
-      vars: { ENVIRONMENT: "production", DEPLOY_SHA: "local", DISCORD_ALERT_CHANNEL_ID: "" },
+      vars: { ENVIRONMENT: "production", DEPLOY_SHA: "local", DISCORD_ALERT_CHANNEL_ID: "1561376052209778769" },
     },
   },
 );

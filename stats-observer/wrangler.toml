@@ -33,7 +33,7 @@ database_id = "49b7f966-f4e8-4c2d-8453-279415737054"
 [vars]
 ENVIRONMENT = "production"
 DEPLOY_SHA = "local"
-DISCORD_ALERT_CHANNEL_ID = ""
+DISCORD_ALERT_CHANNEL_ID = "1561376052209778769"
 
 [env.staging]
 name = "collection-kit-stats-observer-staging"
@@ -68,5 +68,5 @@ database_id = "49b7f966-f4e8-4c2d-8453-279415737054"
 [env.staging.vars]
 ENVIRONMENT = "staging"
 DEPLOY_SHA = "local"
-DISCORD_ALERT_CHANNEL_ID = ""
+DISCORD_ALERT_CHANNEL_ID = "1561376052209778769"
 
