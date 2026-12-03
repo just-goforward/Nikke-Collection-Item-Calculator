@@ -14,10 +14,7 @@ export const enMessages = {
   "error.reloadInputsUnavailable":
     "The page could not reload. Use your browser's reload button. Current inputs will not be restored.",
   "common.calculate": "Calculate",
-  "stats.detailConsent": "Allow detailed records of outcomes I confirm in this tab (optional)",
-  "stats.detailDisclosure": "We keep the exact blue, purple and yellow kit counts before use, the recommendation and your chosen action, the signed public supply data used in the calculation, and the outcome and any reported attempt together indefinitely. No persistent identifier links users or devices. The calculator and anonymous aggregate statistics work without opting in.",
   "result.confirmUnknownAttempt": "Confirm Super Success · attempt unknown",
-  "stats.confirmCorrectedAttempt": "On Calculate, report that I confirm Super Success occurred on attempt {attempt}.",
   "common.calculateLong": "Calculate",
   "common.recalculate": "Recalculate",
   "common.calculating": "Calculating...",

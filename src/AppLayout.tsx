@@ -593,8 +593,6 @@ export function AppShell({
 
 export function AppLayout({
   accountControl,
-  detailConsent,
-  correctionReport,
   calculator,
   handlers,
   mobileTab,
@@ -607,8 +605,6 @@ export function AppLayout({
   viewTab,
 }: {
   accountControl?: ReactNode;
-  detailConsent?: { checked: boolean; setConsent: (value: boolean) => void };
-  correctionReport?: { attempt: number; revision: number; checked: boolean; select: (checked: boolean) => void };
   calculator: CalculatorApp;
   handlers: AppHandlers;
   mobileTab: MobileTab;
@@ -630,22 +626,6 @@ export function AppLayout({
       banner={<StagingBanners statsMode={statsMode} />}
       hasResult={calculator.resultView.type !== "empty"}
       inputPanels={{
-        extra: detailConsent && <div className="rounded-card border border-border bg-surface p-3 text-sm">
-          <label className="flex items-start gap-2 font-semibold">
-            <input type="checkbox" data-testid="b-relational-consent" checked={detailConsent.checked}
-              aria-describedby="b-detail-disclosure" onChange={event => {
-                if (!event.currentTarget.checked) correctionReport?.select(false);
-                detailConsent.setConsent(event.currentTarget.checked);
-              }} />
-            {t("stats.detailConsent")}
-          </label>
-          <p className="mt-2 text-muted" id="b-detail-disclosure">{t("stats.detailDisclosure")}</p>
-          {correctionReport && <label key={correctionReport.revision} className="mt-2 flex items-start gap-2 font-semibold">
-            <input type="checkbox" defaultChecked={correctionReport.checked} data-testid="b-confirm-corrected-attempt"
-              onChange={event => correctionReport.select(event.currentTarget.checked)} />
-            {t("stats.confirmCorrectedAttempt", { attempt: correctionReport.attempt })}
-          </label>}
-        </div>,
         state: {
           disabled: calculator.inputLocked || calculator.stockPanel.needsStockEdit,
           state: calculator.statePanel,

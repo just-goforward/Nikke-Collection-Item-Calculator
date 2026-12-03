@@ -3,7 +3,7 @@ export const SERVICE_H14_BUILD = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "ff3561d87364b2420f00cea10b8694132f9e0a69599caf104e2c112b170580f9",
+  "codeHash": "c2c4bc9925048af58980e732fc5364758c6c2a30cef5dcac4a3aa945f2bee93a",
   "nativeSourceHash": "651588d202e08846b9abe98aa4c3a36a1bbf81d7e5a714f08584b4ab938a008d",
   "exactWasmHash": "4a0383039233c18fd09426e4f783b7fa09e87737e9e859faf4111e1b8979b4c0",
   "sourceManifest": [
@@ -805,11 +805,11 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/App.tsx",
-      "sha256": "88d1b8e037446b8931fddebb970a0ec9deb58e8000a18305a0dae07cd17d0cb8"
+      "sha256": "112001fa530160ca3b9e6f1a0f08cf03848c10ea0c216a784ebcd2de1c9e5842"
     },
     {
       "path": "src/AppLayout.tsx",
-      "sha256": "df51145e191fd9da730e1ef62380f653c4df4b8de14c8782d6ede3b9e1840fa5"
+      "sha256": "7e21635a97e7f86c07826932ec1e208b816271452f737b2c7ac7b670e2011054"
     },
     {
       "path": "src/RootCandidateApp.tsx",
@@ -846,10 +846,6 @@ export const SERVICE_H14_BUILD = {
     {
       "path": "src/analytics/outcomeBridge.ts",
       "sha256": "d63ed0d25ad49b26e63296a7e5ca97b8abd0957248a47f26c1b97eaa570eb956"
-    },
-    {
-      "path": "src/analytics/useBOutcomePort.ts",
-      "sha256": "27856e224ddae023c2e0efa6c2fb50de8e14b3bf9d70d7cb7bf3226ef66f6d65"
     },
     {
       "path": "src/analytics/useDecisionPort.ts",
@@ -1301,15 +1297,15 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/i18n/messages.en.ts",
-      "sha256": "e673f77c4d76f8c6de45b0197ad8a09f7227bb630705e7c25e26e60d2a341c3e"
+      "sha256": "488262d1b5aa3399b53ce822b9ef23a05ebf2bf402f1c235d19809e0f39df332"
     },
     {
       "path": "src/i18n/messages.ja.ts",
-      "sha256": "a07147e5518db22a3c1c9212f2ade40d0cad012ab179950012dc3507bbcd6cd7"
+      "sha256": "f06400a8742e1a9d391438abf2d2cc92aa74392df16cfddc4fb07fc14154086c"
     },
     {
       "path": "src/i18n/messages.ko.ts",
-      "sha256": "1299560603449c83fae5017613d97229f6cea5f3a42428d786f9847d459dba5b"
+      "sha256": "8057eef1fd25daddf15b151215347ef4388f4d5103efb9249a73f528758f828b"
     },
     {
       "path": "src/incidentTransport.ts",
