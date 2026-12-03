@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { build } from "esbuild";
+import { parseFragment } from "parse5";
 
 // Bundle in memory: no Vite build hooks, forecast preparation or solver execution.
 const bundle = await build({
@@ -118,11 +119,31 @@ test("waiting card persists with authoritative states and clears stale dates on 
   assert.equal(waitingText(render(view())), "강화 완료");
 });
 
+function findElement(node, predicate) {
+  if (!node || node.nodeName === "template") return null;
+  if (node.tagName && predicate(node)) return node;
+  for (const child of node.childNodes ?? []) {
+    const found = findElement(child, predicate);
+    if (found) return found;
+  }
+  return null;
+}
+
+function collectText(node) {
+  if (!node || node.nodeName === "template") return "";
+  if (node.nodeName === "#text") return node.value;
+  return (node.childNodes ?? []).map(collectText).join("");
+}
+
 function waitingText(html) {
-  const visible = html.replace(/<template[\s\S]*?<\/template>/g, "");
-  const card = visible.split('data-testid="waiting-metric"')[1];
+  const fragment = parseFragment(html);
+  const card = findElement(fragment, (el) =>
+    el.attrs?.some((attr) => attr.name === "data-testid" && attr.value === "waiting-metric"),
+  );
   assert.ok(card, "application detail boundary must expose the waiting card");
-  return card.match(/<strong[^>]*>([\s\S]*?)<\/strong>/)[1].replace(/<!--.*?-->/g, "");
+  const strong = findElement(card, (el) => el.tagName === "strong");
+  assert.ok(strong, "waiting card must expose a strong value");
+  return collectText(strong);
 }
 
 test("authoritative failure, completion and cancellation reach the app boundary", () => {
