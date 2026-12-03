@@ -2,10 +2,13 @@ import type { StatsLocale } from "./statsContract.ts";
 
 declare const __ISOLATED_ROOT_CANDIDATE__: boolean;
 declare const __PRODUCTION_ROOT_SITE__: boolean;
-const siteBase = (typeof __ISOLATED_ROOT_CANDIDATE__ !== 'undefined' && __ISOLATED_ROOT_CANDIDATE__) ||
+declare const __STAGING_PREVIEW_SITE__: boolean;
+export const stagingPreview = typeof __STAGING_PREVIEW_SITE__ !== "undefined" && __STAGING_PREVIEW_SITE__;
+export const STAGING_PREVIEW_ORIGIN = "https://staging.nikkecollection.com";
+const siteBase = stagingPreview || (typeof __ISOLATED_ROOT_CANDIDATE__ !== 'undefined' && __ISOLATED_ROOT_CANDIDATE__) ||
   (typeof __PRODUCTION_ROOT_SITE__ !== 'undefined' && __PRODUCTION_ROOT_SITE__) ? '/' : '/preview/';
 
-export const SITE_ORIGIN = "https://nikkecollection.com";
+export const SITE_ORIGIN = stagingPreview ? STAGING_PREVIEW_ORIGIN : "https://nikkecollection.com";
 
 export const SITE_LOCALE_ORDER = ["ko", "en", "ja"] as const satisfies readonly StatsLocale[];
 

@@ -1,5 +1,6 @@
 import { previewLegacyForecast } from "../lib/runtimeForecast";
 import { rootCandidate } from "../lib/rootCandidate";
+import { stagingPreview } from "../../shared/siteLocales";
 import { createCertifiedForecastIdentity, sameCertifiedForecastIdentity } from "../../shared/certifiedForecastIdentity";
 import { isCertifiedEventClaimable, isCertifiedEventModeled, type CertifiedSupplySnapshot } from "../../shared/certifiedSupply";
 import type { PointerStatement, PublicationBytes } from "../../shared/forecastPublicationBytes";
@@ -196,10 +197,10 @@ export async function prepareServiceForecast(asOf: string, signal?: AbortSignal)
   }
   if (runtimeForecastEnvironment(import.meta.env.VITE_FORECAST_RUNTIME) !== null) {
     const { runtimeForecast, acquirePreviewLegacyD0 } = await import("../lib/runtimeForecast");
-    const active = await runtimeForecast.acquire(asOf, import.meta.env.BASE_URL === "/preview/");
+    const active = await runtimeForecast.acquire(asOf, stagingPreview || import.meta.env.BASE_URL === "/preview/");
     signal?.throwIfAborted();
     if (active) return active;
-    if (import.meta.env.BASE_URL === "/preview/") {
+    if (stagingPreview || import.meta.env.BASE_URL === "/preview/") {
       if (!runtimeForecast.peekOff()) throw runtimeForecast.lastFailure?.() ?? new PreviewSourceError('timed','expired');
       const pair = await acquirePreviewLegacyD0(asOf, true);
       signal?.throwIfAborted();
@@ -208,7 +209,7 @@ export async function prepareServiceForecast(asOf: string, signal?: AbortSignal)
     }
     throw new Error("forecast_unavailable");
   }
-  if (import.meta.env.BASE_URL === "/preview/") throw new Error("forecast_unavailable");
+  if (stagingPreview || import.meta.env.BASE_URL === "/preview/") throw new Error("forecast_unavailable");
   const local = localCertifiedForecastEnabled();
   const snapshot = await (local ? prepareLocalCertifiedForecast : prepareCertifiedForecast)(asOf);
   return { snapshot, ...(local ? { forecastSource: "local" as const } : {}) };

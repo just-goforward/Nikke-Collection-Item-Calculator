@@ -1,5 +1,6 @@
 import { legacyRecoveryKey } from "./legacyRecoveryKey";
 import { rootCandidate } from "./rootCandidate";
+import { stagingPreview } from "../../shared/siteLocales";
 type DeferredModule = "SuccessAttemptModal" | "RecommendationContent";
 type RecoveryInput = import("./legacyInputRecovery").LegacyRecoveryInput;
 let readInput: (() => RecoveryInput | null) | null = null;
@@ -91,7 +92,7 @@ export function lazyModuleRetryUrl(
     const url = new URL(error.message.match(/https?:\/\/[^\s"'<>)]*/)?.[0] ?? "");
     if (url.origin !== origin || url.username || url.password || url.hash) return null;
     if (
-      !new RegExp(`^${rootCandidate ? '/' : '/preview/'}assets/${name}-[A-Za-z0-9_-]+\\.js$`).test(url.pathname) &&
+      !new RegExp(`^${rootCandidate || stagingPreview ? '/' : '/preview/'}assets/${name}-[A-Za-z0-9_-]+\\.js$`).test(url.pathname) &&
       !(import.meta.env.DEV && url.pathname === `/src/components/${name}.tsx`)
     )
       return null;

@@ -1,4 +1,5 @@
 import { rootCandidate } from "../lib/rootCandidate";
+import { stagingPreview } from "../../shared/siteLocales";
 import { nextReceiptPhase } from '../../shared/receiptClock.ts';
 import { matchesPortableLaw } from './portableLaw.ts';
 import { openPortableToll, R0_SPARSE_WORKSPACE, type PortableQuery } from './portableToll.ts';
@@ -71,7 +72,7 @@ export function scanServiceJson(value: unknown, check: () => void, ceiling = INP
 function inputShape(input: ServiceH14DecisionInput): void {
   for (const key of Object.keys(input)) if (!Object.hasOwn(INPUT_KEYS,key)) throw new Error('service_h14_input_key');
   if (rootCandidate && !input.previewJoint) throw Error('production_conditional_required');
-  if (import.meta.env?.BASE_URL === '/preview/' && (!input.forecastPublication || input.forecastSource !== undefined))
+  if ((stagingPreview || import.meta.env?.BASE_URL === '/preview/') && (!input.forecastPublication || input.forecastSource !== undefined))
     throw new Error('certified_forecast_not_approved');
   if (input.autoRecommendation === true || input.stableRecommendation !== undefined || input.target !== undefined) throw new Error('service_h14_legacy_policy');
   if (input.computeWaiting !== undefined && typeof input.computeWaiting !== 'boolean') throw new Error('service_h14_wait_option');
@@ -232,7 +233,7 @@ async function admitOnce(input: ServiceH14Input, account: (bytes: number) => voi
       check();
     },input.forecastPublication,input.forecastSource);
     const lease = joint ?? legacy;
-    const timed = !lease && import.meta.env?.BASE_URL === '/preview/' ? input.forecastPublication : undefined;
+    const timed = !lease && (stagingPreview || import.meta.env?.BASE_URL === '/preview/') ? input.forecastPublication : undefined;
     const timedLease = timed ? await previewHeadLease(PREVIEW_TIMED_FEED,timed.pointer) : undefined;
     const until = timedLease?.until ?? lease?.leaseUntil;
     check();

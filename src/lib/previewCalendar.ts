@@ -1,6 +1,7 @@
 import { GAME_DAY_MS, gameDayKey, gameDayStartMs } from '../../shared/gameDay.ts';
 import { decodePublicationBase64, verifyPublicationSignature } from '../../shared/forecastPublicationBytes.ts';
 import trust from '../../preview-gateway/trust.json' with { type: 'json' };
+import { stagingPreview } from '../../shared/siteLocales';
 
 const limit = 32 * 1024;
 export type CollectedEvent = { kind: 'cooperation' | 'solo'; startsAt: string; endsAt: string; sourceUrl: string; sourceHash: string };
@@ -103,7 +104,7 @@ function createReader<T extends ReaderValue>(path: string, factory: (key: Crypto
   };
 }
 
-export const createCollectedCalendarReader = () => createReader('/preview/api/collected-calendar', createCalendarVerifier);
+export const createCollectedCalendarReader = () => createReader(stagingPreview ? '/api/collected-calendar' : '/preview/api/collected-calendar', createCalendarVerifier);
 
 // V1 compatibility verifier for the legacy publication/route tests only.
 type Pieces = [number, number, number];

@@ -1,4 +1,4 @@
-import { SITE_ORIGIN } from "../../shared/siteLocales";
+import { SITE_LOCALE_ORDER, SITE_LOCALES, SITE_ORIGIN, stagingPreview } from "../../shared/siteLocales";
 import type { StatsConfig, StatsEndpointConfig } from "../types";
 import { ignoreExpectedError } from "./errorHandling";
 import { rootCandidate } from "./rootCandidate";
@@ -96,12 +96,12 @@ function isLocalHost(hostname?: string): boolean {
 
 export function statsRuntimeMode(): StatsRuntimeMode {
   if (previewBStats) {
-    if (rootCandidate || import.meta.env?.BASE_URL !== "/preview/" || window.location.origin !== SITE_ORIGIN ||
-        !/^\/preview\/(?:en\/|ja\/)?$/.test(window.location.pathname)) return "disabled";
+    if (rootCandidate || import.meta.env?.BASE_URL !== (stagingPreview ? "/" : "/preview/") || window.location.origin !== SITE_ORIGIN ||
+        !SITE_LOCALE_ORDER.some(locale => SITE_LOCALES[locale].path === window.location.pathname)) return "disabled";
     const params = new URLSearchParams(window.location.search);
     return params.has("demoStats") || params.has("statsEnv") ? "disabled" : "staging";
   }
-  if (import.meta.env?.BASE_URL === "/preview/") return "disabled";
+  if (stagingPreview || import.meta.env?.BASE_URL === "/preview/") return "disabled";
   if (productionBStats && (window.location.origin !== SITE_ORIGIN ||
       !/^\/(?:en\/|ja\/)?$/.test(window.location.pathname))) return "disabled";
   const params = new URLSearchParams(window.location.search);
@@ -119,7 +119,7 @@ function usesStatsEndpoint(mode: StatsRuntimeMode): mode is "production" | "stag
 export function statsApiBase(): string {
   const mode = statsRuntimeMode();
   if (!usesStatsEndpoint(mode)) return "";
-  if (previewBStats) return `${SITE_ORIGIN}/preview`;
+  if (previewBStats) return stagingPreview ? SITE_ORIGIN : `${SITE_ORIGIN}/preview`;
 
   const parsed = parsedStatsConfig();
   if (!parsed.success) return "";
@@ -133,7 +133,7 @@ export function statsSubmissionConfig(): StatsSubmissionConfig | null {
   const mode = statsRuntimeMode();
   if (!usesStatsEndpoint(mode)) return null;
   // This is the public staging widget, not the production widget or an HTML override.
-  if (previewBStats) return { endpoint: `${SITE_ORIGIN}/preview`, turnstileSiteKey: "0x4AAAAAADW5XM4osvVaOofe" };
+  if (previewBStats) return { endpoint: statsApiBase(), turnstileSiteKey: "0x4AAAAAADW5XM4osvVaOofe" };
 
   const parsed = parsedStatsConfig();
   if (!parsed.success) return null;

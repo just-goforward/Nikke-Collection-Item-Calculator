@@ -22,6 +22,7 @@ export default defineConfig({
     : {}),
   base: "/preview/",
   define: {
+    __STAGING_PREVIEW_SITE__: "false",
     __ISOLATED_ROOT_CANDIDATE__: "false",
     __PRODUCTION_ROOT_SITE__: "false",
     __PREVIEW_B_STATS_ENABLED__: "false",
@@ -39,10 +40,11 @@ export default defineConfig({
           throw new Error("collected_preview_stats_build_required");
         return { define: { __PREVIEW_B_STATS_ENABLED__: "true" } };
       },
-      configResolved({ base, env, mode }) {
-        if (mode !== "preview-staging-stats" && env["VITE_FORECAST_RUNTIME"] !== previewTrust.environment &&
+      configResolved({ base, define, env, mode }) {
+        const stagingPreview = define?.__STAGING_PREVIEW_SITE__ === "true";
+        if (!stagingPreview && mode !== "preview-staging-stats" && env["VITE_FORECAST_RUNTIME"] !== previewTrust.environment &&
             env["VITE_PREVIEW_LEGACY_D0"] === undefined) return;
-        if (base !== "/preview/" || env["VITE_SERVICE_CERTIFIED_SOLVER"] !== "true" ||
+        if (base !== (stagingPreview ? "/" : "/preview/") || env["VITE_SERVICE_CERTIFIED_SOLVER"] !== "true" ||
             env["VITE_FORECAST_RUNTIME"] !== previewTrust.environment ||
             env["VITE_PREVIEW_LEGACY_D0"] !== "true" || env["VITE_FORECAST_PUBLIC_KEY_ID"] !== legacy.keyId ||
             env["VITE_FORECAST_PUBLIC_KEY_BASE64"] !== legacy.publicKeyBase64 ||

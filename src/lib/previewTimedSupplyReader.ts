@@ -7,6 +7,7 @@ import { readPreviewJoint } from './previewJoint';
 import { PreviewSourceError } from './previewSourceError';
 import { peekPreviewLegacyD0, previewLegacyForecast, runtimeForecast } from './runtimeForecast';
 import { rootCandidate } from './rootCandidate';
+import { stagingPreview } from '../../shared/siteLocales';
 
 type PreparedForecast = Awaited<ReturnType<typeof prepareServiceForecast>>;
 
@@ -17,7 +18,7 @@ export function leasedServiceForecast(asOf: string): PreparedForecast | null {
     const basis = previewLegacyForecast.peek(asOf, false);
     return basis && { ...basis, rootConditional: true };
   }
-  if (import.meta.env.BASE_URL !== '/preview/') return null;
+  if (!stagingPreview && import.meta.env.BASE_URL !== '/preview/') return null;
   return runtimeForecast.peek(asOf, false) ?? peekPreviewLegacyD0(asOf);
 }
 

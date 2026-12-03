@@ -15,6 +15,7 @@ export type ServiceH14Build = {
 };
 const tools = ['scripts/build-root-candidate.mjs','scripts/root-candidate.vite.config.ts','scripts/root-conditional-target.json','scripts/build-preview-only.mjs','scripts/service-h14-build.ts', 'scripts/service-h14-native-build.ts', 'scripts/service-h14-native-integrity.ts',
   'scripts/root-release.vite.config.ts', 'scripts/root-stats.vite.config.ts', 'scripts/root-stats-product.mjs', 'src/lib/productionRootOrigin.ts',
+  'scripts/staging-preview.vite.config.ts',
   'preview-gateway/trust.json', 'site-worker/production-forecast.proposed.json',
   'scripts/service-h14-integrity.ts', 'scripts/service-h14-paths.ts', 'scripts/build-service-h14.mjs', 'scripts/service-h14-preview.mjs',
   'scripts/service-h14.vite.config.ts', 'scripts/service-h14.vitest.config.ts', 'scripts/service-h14.playwright.config.ts',

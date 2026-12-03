@@ -49,7 +49,7 @@ const retryPolicyFunction = `export function lazyModuleRetryUrl(
   try {
     const url = new URL(error.message.match(/https?:\\/\\/[^\\s"'<>)]*/)?.[0] ?? "");
     if (url.origin !== origin || url.username || url.password || url.hash) return null;
-    if (!new RegExp(\`^\${rootCandidate ? '/' : '/preview/'}assets/\${name}-[A-Za-z0-9_-]+\\\\.js$\`).test(url.pathname) &&
+    if (!new RegExp(\`^\${rootCandidate || stagingPreview ? '/' : '/preview/'}assets/\${name}-[A-Za-z0-9_-]+\\\\.js$\`).test(url.pathname) &&
         !(import.meta.env.DEV && url.pathname === \`/src/components/\${name}.tsx\`)) return null;
     url.searchParams.set("retry", String(generation));
     return url.href;

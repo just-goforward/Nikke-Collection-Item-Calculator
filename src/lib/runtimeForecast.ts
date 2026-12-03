@@ -1,4 +1,5 @@
 import { rootCandidate } from "./rootCandidate";
+import { stagingPreview } from "../../shared/siteLocales";
 import { viewCertifiedSupplySnapshot } from "../../shared/certifiedSupply";
 import {
   createPublicationSequenceGuard,
@@ -34,7 +35,7 @@ async function readPublication(
 ) {
   // New preview tabs never ask for the retained fixture API; old tabs keep their original URL and key.
   const prefix = import.meta.env?.BASE_URL ?? "/";
-  const feed = prefix === "/preview/" ? "collected-forecast" : "forecast";
+  const feed = stagingPreview || prefix === "/preview/" ? "collected-forecast" : "forecast";
   const legacyD0 = trust === previewLegacyD0Trust;
   const source = legacyD0 ? 'legacy' : 'timed';
   const base = legacyD0 ? PREVIEW_LEGACY_FEED : `${prefix}api/${feed}${trust.channel === "timed-v1" ? "/timed-v1" : ""}`;
@@ -125,7 +126,7 @@ export function createRuntimeForecastClient(options: {
   let nextPollAt = 0;
   // Leases authorize acquisitions/actions, not historical display. Use both clocks:
   // some browsers pause performance.now() across system sleep.
-  const collectedPreview = rootCandidate || import.meta.env?.BASE_URL === "/preview/";
+  const collectedPreview = rootCandidate || stagingPreview || import.meta.env?.BASE_URL === "/preview/";
   let leaseUntil = 0;
   let wallLeaseStart = 0;
   let wallLeaseUntil = 0;

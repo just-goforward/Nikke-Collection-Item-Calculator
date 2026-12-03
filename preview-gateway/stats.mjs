@@ -64,7 +64,7 @@ async function readKitResult(request) {
   finally { reader.releaseLock(); }
 }
 
-async function proxy(request, binding, route) {
+export async function proxyPreviewStats(request, binding, route, origin) {
   const method = request.method;
   if (method !== route.method && method !== 'OPTIONS') return error(405, 'method_not_allowed', route.method + ', OPTIONS');
   const caller = request.headers.get('Origin');
@@ -108,7 +108,7 @@ export function previewStatsGateway(prior) {
     const route = routes.get(url.pathname);
     if (route) {
       if (url.href !== origin + url.pathname) return error(404, 'not_found');
-      return proxy(request, env.STATS_STAGING, route);
+      return proxyPreviewStats(request, env.STATS_STAGING, route, origin);
     }
     const response = await prior.fetch(request, { ASSETS: env.ASSETS, PREVIEW_PUBLICATION: env.PREVIEW_PUBLICATION });
     if (url.origin !== origin || !shell.test(url.pathname) || response.status !== 200 ||

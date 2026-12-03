@@ -3,7 +3,7 @@ export const SERVICE_H14_BUILD = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "c3cea32203bf92645dae3be16ef748819413cae809802951efbbdc9b60bd4704",
+  "codeHash": "3b8a4f05d3631378b1431655cc40fd2772e6c9825b30dd23550f6b71780c753d",
   "nativeSourceHash": "7964f8b061d586b1606f36bd773f2c40e9ef3eb0405dfcc33672d7438599d1a8",
   "exactWasmHash": "d1a1fee60eb45aba1a7b34871667850abe5d2f39e424adc025d3c0a7d2ef3e61",
   "sourceManifest": [
@@ -601,11 +601,11 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "scripts/service-h14-integrity.ts",
-      "sha256": "5f17284d2abc42758294d57113340ae5bbd86ac5cfe4f5cb8458b0873d2c5f3f"
+      "sha256": "d48fd2caaf1240f72516a965f78d7ff664eb79777350e41a675c825d3eaa3c07"
     },
     {
       "path": "scripts/service-h14-lazy-imports.ts",
-      "sha256": "373cb981e2d4077571c32049bca816b8e39fbbf70cc2acef2b60d221a5181b9a"
+      "sha256": "5723e4b90907772d84364ce65dc9dc6a302561afcc37d5cd0075b74811f2558e"
     },
     {
       "path": "scripts/service-h14-native-build.ts",
@@ -642,6 +642,10 @@ export const SERVICE_H14_BUILD = {
     {
       "path": "scripts/site-deployment-artifact.mjs",
       "sha256": "28bd3f174201c259a9b02bf633ab8fb872ba12ce7728ec0a2c78103ac5dfbeec"
+    },
+    {
+      "path": "scripts/staging-preview.vite.config.ts",
+      "sha256": "f53cc8653d8a9956a3c80fb165cb8391b5db951ff7d57ce73a01b2362d4d6154"
     },
     {
       "path": "shared/boundedHttp.ts",
@@ -789,7 +793,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "shared/siteLocales.ts",
-      "sha256": "1523c168c02de5dfd4f4abb6c5f513450e47fdcbea28623b0a2a5a6b336f095a"
+      "sha256": "c0eb3e4d79d874079dc4ddb7a99691f390ce3513fd161ec463025aff181fd4bf"
     },
     {
       "path": "shared/soloRaidCadence.ts",
@@ -1217,7 +1221,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/hooks/serviceCertifiedForecast.ts",
-      "sha256": "3176b43f14ebeaaa3cac36293bfd86781ac57351a314d1ce9467fd7603513170"
+      "sha256": "a6e4b40459febd882a70e72fe892ad50396f3620ecc974ad5602908464d83427"
     },
     {
       "path": "src/hooks/serviceCertifiedInput.ts",
@@ -1365,7 +1369,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/lib/lazyModuleRetry.ts",
-      "sha256": "2ff609237ca9d0ee6aa58c55e211de0d04eb0f0aaa72a1d03c723502a5d3c125"
+      "sha256": "8672d5067e7c3a6bdfbf86a16b32276784f5e3d887a1b6981f0e4c03a13042e3"
     },
     {
       "path": "src/lib/lazyWithRetry.ts",
@@ -1377,7 +1381,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/lib/previewCalendar.ts",
-      "sha256": "be4ae7e3f089bad4cac1ab22940cf7d6b762ce9ed030b4a4b7bea3418ad0ad3d"
+      "sha256": "3530ea25818f13b26e298b8ba65519307a564724754f8fe863ff4c639b050c95"
     },
     {
       "path": "src/lib/previewJoint.ts",
@@ -1389,7 +1393,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/lib/previewTimedSupplyReader.ts",
-      "sha256": "5ade182dc530d91843648e564f774a86260c67141a9a203f3f5fedbbcff3d873"
+      "sha256": "b76a535e42afe8cd6b1819491102a31b8ba86a39ca47bf88571eb0dcc2942ca0"
     },
     {
       "path": "src/lib/productionRootOrigin.ts",
@@ -1401,7 +1405,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/lib/runtimeForecast.ts",
-      "sha256": "5dc6d36447443a00a799e5d48650c1b62ba9f6cc0dc194c2e3e835818b695d4a"
+      "sha256": "6f478e7d79a57b2d71e17a9337b7899c7aff8c99f65688f6443578e2dcdce56b"
     },
     {
       "path": "src/lib/runtimeForecastConfig.ts",
@@ -1429,7 +1433,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/lib/statsRuntime.ts",
-      "sha256": "3d88425b125e32b6b069d4522cc14c912888fa937f2da789762258edbfc1d0a1"
+      "sha256": "83388b6aa248c37f7e1f27c5e6bd2d91dda3d57130282be6ca6cab99e0f45010"
     },
     {
       "path": "src/lib/statsSubmissionOutbox.ts",
@@ -1489,7 +1493,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/serviceH14/admission.ts",
-      "sha256": "e3f411d0893ebb83e099dc3f1e114ce475c0c4ae962b071aae4f4e66bb826c69"
+      "sha256": "e56ebbbda431162ba79711aafa7df185d3e2729cd79f5f64da5e075b7d9726bb"
     },
     {
       "path": "src/serviceH14/aggregate.ts",
@@ -1693,7 +1697,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "vite.config.ts",
-      "sha256": "2e6b383bfc02566396bae1167751a65fc75ebb208986ebba675657372d2756b5"
+      "sha256": "31b5466ecf5ed606d2cf9c18b9e3bf4aceec1a7d4d876284d08255ae8912f53b"
     }
   ]
 } as const;
