@@ -7,6 +7,22 @@ import { PreviewSourceError } from './previewSourceError';
 
 export const PREVIEW_TIMED_FEED = rootCandidate ? '/api/forecast/timed-v1' : '/preview/api/collected-forecast/timed-v1';
 export const PREVIEW_LEGACY_FEED = rootCandidate ? '/api/forecast' : '/preview/api/current-forecast/legacy';
+type PreviewFeed = typeof PREVIEW_TIMED_FEED | typeof PREVIEW_LEGACY_FEED;
+type HeadLease = { until: number; wallUntil: number };
+type VerifiedHead = HeadLease & { pointer: PublicationBytes['pointer']; wallStart: number };
+const previewHeads = new Map<PreviewFeed, { request: typeof fetch; verified?: VerifiedHead }>();
+const verificationKeys = new Map<string, Promise<CryptoKey>>();
+
+export function publicationVerificationKey(publicKeyBase64: string) {
+  let key = verificationKeys.get(publicKeyBase64);
+  if (!key) {
+    key = crypto.subtle.importKey('raw', decodePublicationBase64(publicKeyBase64), 'Ed25519', false, ['verify']);
+    verificationKeys.set(publicKeyBase64, key);
+    void key.catch(() => verificationKeys.delete(publicKeyBase64));
+  }
+  return key;
+}
+
 /** 404 is a definitive absence; 502/503/504 are transient and renewable. */
 export function feedFailureReason(status: number): 'network' | 'missing' {
   return status === 502 || status === 503 || status === 504 ? 'network' : 'missing';
@@ -52,17 +68,38 @@ export async function readForecast(path: string, signal: AbortSignal, request: t
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
 }
 
-/** Compare a verified pointer to the fixed primary reader. Never accept lease metadata from a solver request. */
-export async function previewHeadLease(base: typeof PREVIEW_TIMED_FEED | typeof PREVIEW_LEGACY_FEED, pointer: PublicationBytes['pointer']) {
+export function readPreviewVersion(base: PreviewFeed, signal: AbortSignal, request: typeof fetch) {
+  const observation: { request: typeof fetch; verified?: VerifiedHead } = { request };
+  previewHeads.set(base, observation);
+  return {
+    head: readForecast(`${base}/version`, signal, request, 'version'),
+    retain(verified: VerifiedHead) {
+      if (previewHeads.get(base) === observation) observation.verified = verified;
+    },
+  };
+}
+
+/** Reuse only this realm's acquisition. A later primary read supersedes the handoff. */
+export async function previewHeadLease(base: PreviewFeed, pointer: PublicationBytes['pointer']): Promise<HeadLease> {
   const start = performance.now(), wallStart = Date.now();
   const source = base === PREVIEW_TIMED_FEED ? 'timed' : 'legacy';
   try {
-    const head = await readForecast(`${base}/version`, AbortSignal.timeout(5000), fetch, 'version');
+    const request = fetch;
+    const observation = previewHeads.get(base);
+    const verified = observation?.verified;
+    if (observation) delete observation.verified;
+    if (verified && observation?.request === request && samePointer(verified.pointer, pointer) &&
+        start < verified.until && wallStart >= verified.wallStart && wallStart < verified.wallUntil &&
+        JSON.parse(pointer.statement).issuedAt <= wallStart)
+      return { until: verified.until, wallUntil: verified.wallUntil };
+
+    const { head: pending } = readPreviewVersion(base, AbortSignal.timeout(5000), request);
+    const head = await pending;
     if (!Number.isSafeInteger(head.remainingMs) || head.remainingMs < 0 || head.remainingMs > 60_000)
       throw new PreviewSourceError(source, 'invalid');
     if (!samePointer(head.pointer, pointer)) {
       const trust = base === PREVIEW_TIMED_FEED ? runtimeForecastConfig.trust : previewLegacyD0Trust;
-      const key = await crypto.subtle.importKey('raw', decodePublicationBase64(trust.publicKeyBase64), 'Ed25519', false, ['verify']);
+      const key = await publicationVerificationKey(trust.publicKeyBase64);
       await verifyPublicationSignature(head.pointer, key);
       const next = JSON.parse(head.pointer.statement), prior = JSON.parse(pointer.statement);
       if (next.environment === prior.environment && next.keyId === prior.keyId && next.domain === prior.domain &&

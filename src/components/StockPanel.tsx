@@ -8,7 +8,7 @@ import type { LegacyRecoveryNotice } from "../lib/legacyInputRecovery";
 import type { Kit, Stock } from "../types";
 import type { StockCorrectionView } from "../ui-types";
 import { AlignedText } from "./AlignedText";
-import { commitFocusedInput } from "./focusedInput";
+import { commitFocusedInputThen, warmResultGlyphs } from "./focusedInput";
 import { SERVICE_CERTIFIED_SOLVER } from "../lib/serviceCertified";
 import { KIT_PANEL_LABEL_KEYS, kitDotClass } from "./kitPresentation";
 
@@ -466,8 +466,10 @@ export default function StockPanel({
           disabled={calculateDisabled || loading || disabled}
           aria-describedby="strategyDescription"
           aria-live="polite"
-          onPointerDown={commitFocusedInput}
-          onClick={onCalculate}
+          onClick={() => {
+            warmResultGlyphs();
+            commitFocusedInputThen(onCalculate);
+          }}
         >
           <AlignedText alignmentRole="action" className="gap-2">
             <StockCalculateLabel

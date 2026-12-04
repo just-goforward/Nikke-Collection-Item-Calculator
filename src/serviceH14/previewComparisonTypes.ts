@@ -194,6 +194,7 @@ export type PreviewComparisonWorkerRequest =
       id: number;
       context: PreviewComparisonContext;
       options: PreviewComparisonOptions;
+      wasmModule?: WebAssembly.Module;
     }
   | {
       type: 'previewComparisonClear';

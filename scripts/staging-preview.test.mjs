@@ -1,19 +1,32 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createServer } from "vite";
 import native from "../src/serviceH14/generated/native.json" with { type: "json" };
 
-test("staging ships the exact WASM requested by its loader", async t => {
-  const { copyStagingPublicAssets } = await import("./staging-preview.vite.config.ts");
+test("staging ships the exact WASM requested by its loader and caches only immutable assets", async t => {
+  const { copyStagingPublicAssets, writeStagingHeaders } = await import("./staging-preview.vite.config.ts");
   const destination = await mkdtemp(join(tmpdir(), "staging-assets-"));
   t.after(() => rm(destination, { recursive: true }));
   await copyStagingPublicAssets(destination);
   const bytes = await readFile(join(destination, native.wasm.assetPath));
   assert.equal(createHash("sha256").update(bytes).digest("hex"), native.wasm.sha256);
+  await writeStagingHeaders(destination, "default-src 'none'", ["index-Ab12cd34.js", "styles-56Ef78gh.css", "not-fingerprinted.js"]);
+  const rules = new Map((await readFile(join(destination, "_headers"), "utf8")).trim().split("\n\n")
+    .map(rule => { const [path, ...headers] = rule.split("\n"); return [path, headers.map(header => header.trim())]; }));
+  const cache = "Cache-Control: public, max-age=31536000, immutable";
+  const proofs = await readdir(join(destination, "proofs"));
+  assert.ok(proofs.length > 0);
+  for (const path of ["/assets/index-Ab12cd34.js", "/assets/styles-56Ef78gh.css", native.wasm.assetPath, "/fonts/*",
+    ...proofs.map(file => `/proofs/${file}`)])
+    assert.deepEqual(rules.get(path), [cache], path);
+  assert.equal(rules.has("/assets/not-fingerprinted.js"), false);
+  assert.equal(rules.has("/assets/*"), false);
+  assert.equal(rules.get("/*").some(header => header.startsWith("Cache-Control:")), false);
+  assert.ok(rules.get("/*").includes("Content-Security-Policy: default-src 'none'"));
 });
 
 test("staging root admits preview batches and reads only the enrolled stats and forecast feeds", async t => {

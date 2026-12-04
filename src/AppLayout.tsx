@@ -5,6 +5,7 @@ import {
   lazy,
   type ReactNode,
   Suspense,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -27,7 +28,6 @@ import TopBar, { type TopViewTab } from "./components/TopBar";
 import WaitingMetric from "./components/WaitingMetric";
 import { PreviewDetailPanel } from "./components/DetailPanel";
 import PreviewSupply, { PreviewRunEvidence } from "./components/PreviewSupply";
-import PreviewPolicyComparison from "./components/PreviewPolicyComparison";
 import CollectedCalendar from "./components/CollectedCalendar";
 import type { CalculatorAppModel } from "./hooks/calculatorAppModel";
 import { useMobileLayout } from "./hooks/useMobileLayout";
@@ -67,6 +67,8 @@ function createDetailPanel() {
   return lazy(loadDetailPanel);
 }
 
+const PreviewPolicyComparison = lazy(() => import("./components/PreviewPolicyComparison"));
+
 const classes = {
   shell:
     "app-shell mx-auto flex min-h-dvh w-[min(1240px,calc(100%_-_32px))] flex-col py-7 pb-[42px] max-mobile:w-[min(100%_-_20px,1240px)] max-mobile:py-2.5 max-mobile:pb-3.5",
@@ -101,7 +103,7 @@ const classes = {
     "stats-column-layout min-w-0 min-[661px]:col-span-full max-mobile:grid max-mobile:gap-2.5",
   gridCellHidden: "max-mobile:hidden",
   mobileBottom:
-    "mobile-bottom-bar hidden max-mobile:fixed max-mobile:inset-x-0 max-mobile:bottom-0 max-mobile:z-30 max-mobile:block max-mobile:border-t max-mobile:border-border max-mobile:bg-surface max-mobile:shadow-[0_-6px_20px_rgba(15,30,45,0.08)] max-mobile:[padding-bottom:env(safe-area-inset-bottom,0px)]",
+    "mobile-bottom-bar hidden max-mobile:fixed max-mobile:isolate max-mobile:transform-gpu max-mobile:inset-x-0 max-mobile:bottom-0 max-mobile:z-30 max-mobile:block max-mobile:border-t max-mobile:border-border max-mobile:bg-surface max-mobile:shadow-[0_-6px_20px_rgba(15,30,45,0.08)] max-mobile:[padding-bottom:env(safe-area-inset-bottom,0px)]",
   resetToast:
     "fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-pill bg-action px-4 py-2.5 text-[13px] font-semibold text-ice shadow-[0_14px_32px_rgba(10,18,30,0.35)] max-mobile:bottom-[calc(64px+env(safe-area-inset-bottom,0px))] max-mobile:max-w-[calc(100%-24px)] max-mobile:text-[12.5px]",
   resetToastButton:
@@ -367,7 +369,13 @@ export function DetailPanelRegion({
       <PreviewDetailPanel view={visible} showSolverBackend={showSolverBackend} showWaiting />
       <PreviewRunEvidence evidence={visible.previewEvidence} />
       {!rootCandidate && visible.previewTimedSupply !== undefined && <PreviewSupply supply={!rootCandidate && visible.previewTimedSupply} />}
-      {preview && !rootCandidate && visible.previewComparisonContext && <PreviewPolicyComparison context={visible.previewComparisonContext} />}
+      {preview && !rootCandidate && visible.previewComparisonContext && (
+        <LazySectionErrorBoundary name="PreviewPolicyComparison" onRetry={() => {}} fallback={() => null}>
+          <Suspense fallback={null}>
+            <PreviewPolicyComparison context={visible.previewComparisonContext} />
+          </Suspense>
+        </LazySectionErrorBoundary>
+      )}
     </>;
   }
   const waiting = <WaitingMetric view={detailView} loading={loading} fallback />;
@@ -475,14 +483,15 @@ function MobileBottomBar({
   useLayoutEffect(() => {
     const bottomBar = bottomBarRef.current;
     if (!bottomBar) return undefined;
-    const updateHeight = () => {
+    // The observer's initial notification measures after layout, so mount forces no synchronous layout.
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
       const hasActionBar = Boolean(bottomBar.querySelector(".mobile-action-bar"));
       if (hasActionBar !== (mobileTab !== "stats")) return;
-      onHeightChange(Math.ceil(bottomBar.getBoundingClientRect().height));
-    };
-    updateHeight();
-    const observer = new ResizeObserver(updateHeight);
-    observer.observe(bottomBar);
+      const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height;
+      onHeightChange(Math.ceil(height));
+    });
+    observer.observe(bottomBar, { box: "border-box" });
     return () => observer.disconnect();
   }, [mobileTab, onHeightChange]);
 
@@ -525,6 +534,8 @@ type AppShellProps = {
   viewTab: TopViewTab;
 };
 
+const INITIAL_SHELL_STYLE = { "--mobile-bottom-height": "116px" } as CSSProperties;
+
 /** Engine-neutral calculator frame: top bar, panels, navigation, footer, reset undo and modal. */
 export function AppShell({
   accountControl,
@@ -547,14 +558,18 @@ export function AppShell({
   themeMode,
   viewTab,
 }: AppShellProps) {
-  const [mobileBottomHeight, setMobileBottomHeight] = useState(116);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const setMobileBottomHeight = useCallback((height: number) => {
+    shellRef.current?.style.setProperty("--mobile-bottom-height", `${height}px`);
+  }, []);
 
   return (
     <>
       <div
         className={classes.shell}
         data-mobile-tab={mobileTab}
-        style={{ "--mobile-bottom-height": `${mobileBottomHeight}px` } as CSSProperties}
+        ref={shellRef}
+        style={INITIAL_SHELL_STYLE}
       >
         <main className={classes.content} data-engine-profile={engineProfile}>
           {banner}

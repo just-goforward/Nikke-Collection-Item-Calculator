@@ -239,6 +239,28 @@ describe("PreviewPolicyComparison", () => {
     expect(states.filter(state => state.status === "done")).toHaveLength(1);
   });
 
+  it("starts one comparison for held-box digits typed in quick succession", () => {
+    vi.useFakeTimers();
+    try {
+      const run = vi.fn((_context: PreviewComparisonContext, _options: PreviewComparisonOptions) => deferred().promise);
+      const session = createComparisonSession(run, () => {});
+      const boxed = (regular: number): PreviewComparisonOptions => ({ ...allowed, heldBoxes: { regular, boxII: 0 } });
+      session.schedule(context, boxed(1), 250);
+      vi.advanceTimersByTime(200);
+      session.schedule(context, boxed(12), 250);
+      vi.advanceTimersByTime(249);
+      expect(run).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(run.mock.calls.map(([, options]) => options)).toEqual([boxed(12)]);
+      session.schedule(context, boxed(5), 250);
+      session.clear();
+      vi.runAllTimers();
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("aborts and clears a pending run when the context resets", async () => {
     let signal: AbortSignal | undefined;
     const job = deferred();

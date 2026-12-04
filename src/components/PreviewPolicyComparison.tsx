@@ -141,23 +141,32 @@ export type ComparisonState =
 /** Only the latest run may publish; superseded and cleared runs are aborted. */
 export function createComparisonSession(run: RunComparison, publish: (state: ComparisonState) => void) {
   let active: AbortController | undefined;
+  let scheduled: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
+    clearTimeout(scheduled);
+    scheduled = undefined;
     active?.abort("preview_comparison_superseded");
     active = undefined;
   };
+  const start = (context: PreviewComparisonContext, options: PreviewComparisonOptions) => {
+    stop();
+    const controller = new AbortController();
+    active = controller;
+    publish({ status: "running", options });
+    run(context, options, controller.signal).then(
+      result => { if (active === controller) publish({ status: "done", options, result }); },
+      failure => {
+        if (active === controller)
+          publish({ status: "error", options, message: failure instanceof Error ? failure.message : String(failure) });
+      },
+    );
+  };
   return {
-    run(context: PreviewComparisonContext, options: PreviewComparisonOptions) {
-      stop();
-      const controller = new AbortController();
-      active = controller;
-      publish({ status: "running", options });
-      run(context, options, controller.signal).then(
-        result => { if (active === controller) publish({ status: "done", options, result }); },
-        failure => {
-          if (active === controller)
-            publish({ status: "error", options, message: failure instanceof Error ? failure.message : String(failure) });
-        },
-      );
+    run: start,
+    /** Coalesces rapid edits; a pending run is replaced by the next schedule, run or clear. */
+    schedule(context: PreviewComparisonContext, options: PreviewComparisonOptions, delayMs: number) {
+      clearTimeout(scheduled);
+      scheduled = setTimeout(() => start(context, options), delayMs);
     },
     clear() {
       stop();
@@ -181,6 +190,7 @@ const HORIZON_EVIDENCE = {
 } as const;
 const STOP_POLICIES: readonly PreviewComparisonStopPolicy[] = ["allowed", "only-when-no-action"];
 const EPSILONS: readonly PreviewComparisonEpsilon[] = ["0", "1/400"];
+const HELD_BOX_INPUT_DEBOUNCE_MS = 250;
 
 export function clampBoxCount(raw: string | number) {
   const value = Math.trunc(Number(raw));
@@ -436,8 +446,12 @@ export default function PreviewPolicyComparison({ context, runComparison = runPr
               className="w-14 rounded-card border border-border px-1 tabular-nums"
               aria-label={key === "regular" ? c.regularBox : c.boxII} data-testid={`preview-comparison-held-${key}`}
               disabled={!options.horizonGap} value={options.heldBoxes?.[key] ?? 0}
-              onChange={event => choose(withHeldBoxes(options,
-                { regular: options.heldBoxes?.regular ?? 0, boxII: options.heldBoxes?.boxII ?? 0, [key]: clampBoxCount(event.currentTarget.value) }))} />
+              onChange={event => {
+                const next = withHeldBoxes(options,
+                  { regular: options.heldBoxes?.regular ?? 0, boxII: options.heldBoxes?.boxII ?? 0, [key]: clampBoxCount(event.currentTarget.value) });
+                setOptions(next);
+                session.schedule(context, next, HELD_BOX_INPUT_DEBOUNCE_MS);
+              }} />
           </label>)}
         </div>
       </fieldset>

@@ -17,7 +17,7 @@ import type { ApproxDate, ApproxRunContext, EndpointSolver, JointSource, Service
 // Only verified machine code is reusable; every Engine/source/endpoint belongs to one request.
 let modulePromise:Promise<WebAssembly.Module>|undefined;
 
-export async function runServiceH14Request(request:ServiceH14Request,admission:ServiceH14Admission,budget:ServiceH14WorkBudget,onCurrent?:(output:ServiceH14Output)=>void,readWasmBytes?:()=>Promise<Uint8Array>,cache?:ServiceH14SessionCache):Promise<ServiceH14Output>{
+export async function runServiceH14Request(request:ServiceH14Request,admission:ServiceH14Admission,budget:ServiceH14WorkBudget,onCurrent?:(output:ServiceH14Output)=>void,readWasmBytes?:()=>Promise<Uint8Array>,cache?:ServiceH14SessionCache,sharedModule?:WebAssembly.Module):Promise<ServiceH14Output>{
   const started=performance.now();
   const output:ServiceH14Output={schemaVersion:1,numericalContract:'bounded-error-h14-v1',profile:SERVICE_H14_PROFILE,
     inputSha256:admission.inputSha256,forecastIdentity:admission.forecastIdentity,request:{id:request.id,generation:request.generation,sessionId:request.sessionId},
@@ -38,8 +38,8 @@ export async function runServiceH14Request(request:ServiceH14Request,admission:S
     // Retained input/plan plus copied response capacity coexist with the shared native heap.
     reserveTargetPayload(budget,payloadBytes(request)+admission.retainedBytes+6*1024*1024);
     budget.checkNumerical();
-    if(!modulePromise)modulePromise=loadServiceH14Module(readWasmBytes,budget).catch(error=>{modulePromise=undefined;throw error;});
-    const module=await modulePromise;budget.checkNumerical();
+    const module=sharedModule??await(modulePromise??=loadServiceH14Module(readWasmBytes,budget).catch(error=>{modulePromise=undefined;throw error;}));
+    budget.checkNumerical();
     kernel=new WasmKernel(module,budget);
     const sid=encode(request.input.grade,request.input.level,request.input.exp);
     const pricing=kernel.prepare(request.input,sid,admission.priors);

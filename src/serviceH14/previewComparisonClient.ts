@@ -1,16 +1,22 @@
+import { loadSharedServiceH14Module } from './loader.ts';
 import type { PreviewComparisonContext, PreviewComparisonOptions, PreviewComparisonResult,
   PreviewComparisonWorkerRequest, PreviewComparisonWorkerResponse } from './previewComparisonTypes.ts';
 
 export function createPreviewComparisonClient() {
   let worker: Worker | undefined, nextId = 0, disposed = false;
-  let pending: { id: number; resolve(result: PreviewComparisonResult): void; reject(reason: unknown): void; cleanup(): void } | undefined;
+  let pending: { id: number; running: boolean; resolve(result: PreviewComparisonResult): void; reject(reason: unknown): void; cleanup(): void } | undefined;
 
-  function cancel(error: unknown = new DOMException('Comparison cancelled', 'AbortError')) {
+  function retire() {
     worker?.terminate();
     worker = undefined;
-    pending?.cleanup();
-    pending?.reject(error);
+  }
+
+  function cancel(error: unknown = new DOMException('Comparison cancelled', 'AbortError')) {
+    const task = pending;
     pending = undefined;
+    if (task?.running) retire();
+    task?.cleanup();
+    task?.reject(error);
   }
 
   function spawn() {
@@ -32,17 +38,21 @@ export function createPreviewComparisonClient() {
       if (disposed) throw new Error('Comparison client disposed');
       signal?.throwIfAborted();
       if (pending) cancel(new DOMException('Comparison superseded', 'AbortError'));
-      const port = worker ??= spawn();
       const id = ++nextId;
       return new Promise<PreviewComparisonResult>((resolve, reject) => {
         const abort = () => cancel(signal!.reason);
-        pending = { id, resolve, reject, cleanup: () => signal?.removeEventListener('abort', abort) };
+        const task: NonNullable<typeof pending> = { id, running: false, resolve, reject, cleanup: () => signal?.removeEventListener('abort', abort) };
+        pending = task;
         signal?.addEventListener('abort', abort, { once: true });
-        try { port.postMessage({ type: 'previewComparison', id, context, options } satisfies PreviewComparisonWorkerRequest); }
-        catch (error) { cancel(error); }
+        void loadSharedServiceH14Module().then(wasmModule => {
+          if (pending !== task) return;
+          const port = worker ??= spawn();
+          port.postMessage({ type: 'previewComparison', id, context, options, wasmModule } satisfies PreviewComparisonWorkerRequest);
+          task.running = true;
+        }).catch(error => { if (pending === task) cancel(error); });
       });
     },
     cancel: () => cancel(),
-    dispose() { disposed = true; cancel(); },
+    dispose() { disposed = true; cancel(); retire(); },
   };
 }

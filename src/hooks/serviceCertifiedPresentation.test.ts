@@ -49,6 +49,14 @@ describe("serviceCertifiedViews", () => {
     expect(detail.type === "metrics" && detail.solverLabel).toBe("Rust/WASM · D0–D1");
   });
 
+  it("keeps a detail view without wait evidence identical so setDetailView(withoutRecommendedWait) bails out", async () => {
+    const { withoutRecommendedWait } = await import("./serviceCertifiedPresentation");
+    const empty = { type: "empty", message: { key: "result.complete" } } as const;
+    expect(withoutRecommendedWait(empty)).toBe(empty);
+    const labelled = { ...empty, waitingLabel: { key: "detail.wait.running" } } as const;
+    expect(withoutRecommendedWait(labelled)).toEqual(empty);
+  });
+
   it("shows no progress for interrupted records without an acknowledgement", async () => {
     const { detail } = await views({ output: output(3), final: false, action: null, interruption: "deadline" });
     expect(detail.previewEvidence?.prefixMetrics).toEqual([]);

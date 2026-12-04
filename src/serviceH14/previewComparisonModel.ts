@@ -63,8 +63,12 @@ export function compileComparisonModel(context: PreviewComparisonContext, foreca
     at, elapsed: toWire(q(at - asOf, GAME_DAY_MS)), refs,
   }));
   const gain = raid ? expectedCertifiedRefs(epochs.flatMap(e => e.refs), prior, laws) : certifiedRecurringRate(base);
+  const byRefs = new Map<string, { pieces: Triple; mass: WireQ }[][]>();
   return { ...forecast, gain, epochs, prior: prior.map(toWire),
     wireEpoch(epoch: typeof epochs[number]) {
+      const key = JSON.stringify(epoch.refs.map(({ lawId, count }) => [lawId, count]));
+      const cached = byRefs.get(key);
+      if (cached) return { at: epoch.at, byCohort: cached };
       const byCohort = prior.map((_, cohort) => {
         let rows: readonly ExactSupplyOutcome[] = [{ pieces: [0, 0, 0], mass: ONE }];
         for (const ref of epoch.refs) {
@@ -73,6 +77,7 @@ export function compileComparisonModel(context: PreviewComparisonContext, foreca
         }
         return rows.map(({ pieces, mass }) => ({ pieces, mass: toWire(mass) }));
       });
+      byRefs.set(key, byCohort);
       return { at: epoch.at, byCohort };
     },
   };

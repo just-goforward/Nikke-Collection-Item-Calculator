@@ -8,6 +8,7 @@ import { EARLY_DECISION_REASON, isCertifiedPrefixStop } from './source.ts';
 import { adaptivePrefixDecision } from './adaptiveDecision.ts';
 import { CurrentBatchContractError } from './fusedEndpoint.ts';
 import { runServiceH14Request } from './controller.ts';
+import { assertSharedServiceH14Module } from './loader.ts';
 import { ServiceH14DeadlineError, serviceH14DeadlineMs } from './deadline.ts';
 import { SERVICE_H14_PROFILE, assertServiceH14Profile } from './profile.ts';
 import { ServiceH14WorkBudget } from './workBudget.ts';
@@ -32,9 +33,10 @@ class BindingCapacityError extends Error {}
 export function createServiceH14WorkerHandler(post:(message:ServiceH14RuntimeMessage)=>void,readWasmBytes?:()=>Promise<Uint8Array>){
   let priceKey:string|undefined;
   let priceParent:PriceParent|undefined;
+  let wasmModule:WebAssembly.Module|undefined;
   let generation:number|undefined,busy=false,closed=false,lastId=0;
   const cache=new ServiceH14SessionCache();
-  async function calculate(request:ServiceH14RuntimeRequest):Promise<ServiceH14WorkerMessage|undefined>{
+  async function calculate(request:ServiceH14RuntimeRequest,shared?:{wasmModule:WebAssembly.Module}):Promise<ServiceH14WorkerMessage|undefined>{
     if(closed)return;
     let owns=false,code:'protocol'|'deadline'|'memory'|'solver'='protocol';
     let ownedAdmission: ServiceH14Admission | undefined;
@@ -45,11 +47,16 @@ export function createServiceH14WorkerHandler(post:(message:ServiceH14RuntimeMes
       const keys=request.type==='init'?['type','generation','profile',...(request.priceKey ? ['priceKey'] : []),...(request.priceParent ? ['priceParent'] : [])]:['type','id','generation','sessionId','input','inputSha256','forecastIdentity','profile','deadlineAt'];
       if(request.type==='calculate'&&request.portableTollReady===true)keys.push('portableTollReady');
       if(Object.keys(request).length!==keys.length||keys.some(key=>!Object.hasOwn(request,key)))throw new Error('service_h14_request_keys');
+      if(shared&&request.type!=='init')throw new Error('service_h14_request_protocol');
       assertServiceH14Profile(request.profile);
       if(!Number.isSafeInteger(request.generation)||request.generation<1)throw new Error('service_h14_generation');
       if(request.type==='init'){
         if(generation!==undefined||busy)throw new Error('service_h14_already_initialized');
         if(request.priceKey!==undefined && (typeof request.priceKey!=='string'||!/^[-a-f0-9]{36}$/.test(request.priceKey)))throw Error('service_h14_price_key');
+        if(shared){
+          assertSharedServiceH14Module(shared.wasmModule);
+          wasmModule=shared.wasmModule;
+        }
         priceKey=request.priceKey;priceParent=request.priceParent;generation=request.generation;post({type:'initComplete',generation,profile:SERVICE_H14_PROFILE});return;
       }
       if(request.type!=='calculate'||request.generation!==generation||busy||!Number.isSafeInteger(request.id)||request.id<=lastId||typeof request.sessionId!=='string'||request.sessionId.length<1||request.sessionId.length>256||!/^[a-f0-9]{64}$/.test(request.inputSha256))throw new Error('service_h14_request_protocol');
@@ -101,7 +108,7 @@ export function createServiceH14WorkerHandler(post:(message:ServiceH14RuntimeMes
           if(currentSent)throw new Error('service_h14_duplicate_current');
           audit(value,'current');post(receipt(value,'current'));
         }catch(error){publishingFailure=error;throw error;}
-      },readWasmBytes,cache);
+      },readWasmBytes,cache,wasmModule);
       if(publishingFailure)throw publishingFailure;
       audit(output,'final');
       const prefix=output.status==='incomplete'&&isCertifiedPrefixStop(output.reason);
@@ -152,8 +159,8 @@ export function createServiceH14WorkerHandler(post:(message:ServiceH14RuntimeMes
       }
     }finally{try{ownedAdmission?.release();}finally{if(owns)busy=false;}}
   }
-  return {async handle(request:ServiceH14RuntimeRequest){
-    const final=await calculate(request);
+  return {async handle(request:ServiceH14RuntimeRequest,shared?:{wasmModule:WebAssembly.Module}){
+    const final=await calculate(request,shared);
     if(final&&!closed&&request.type==='calculate'){
       try{post(final);}
       catch(error){

@@ -19,6 +19,14 @@ export async function copyStagingPublicAssets(destination: string) {
     await cp(join(root, "public", path), join(destination, path), { recursive: true });
 }
 
+export async function writeStagingHeaders(destination: string, csp: string, assets: readonly string[]) {
+  const immutable = [
+    ...assets.filter(file => /^[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css)$/.test(file)).sort().map(file => `/assets/${file}`),
+    `/${wasm}`, ...portablePins.map(pin => `/${portablePath(pin)}`), "/fonts/*",
+  ].map(path => `${path}\n  Cache-Control: public, max-age=31536000, immutable\n`).join("\n");
+  await writeFile(join(destination, "_headers"), `/*\n  X-Robots-Tag: noindex, nofollow, noarchive\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  X-Frame-Options: DENY\n  Content-Security-Policy: ${csp}\n\n${immutable}`);
+}
+
 // Access cookies belong on the staging browser-to-edge hop only. Keep the
 // sealed source and other build targets' fetch policies unchanged.
 function stagingPreviewRequests(): Plugin {
@@ -76,11 +84,12 @@ export default defineConfig({
             if (!/\bsrc\s*=/.test(attrs!)) hashes.add(`'sha256-${createHash("sha256").update(script!).digest("base64")}'`);
         }
       }
-      for (const file of await readdir(join(out, "assets")))
+      const assets = await readdir(join(out, "assets"));
+      for (const file of assets)
         if (file.endsWith(".js")) assert(!(await readFile(join(out, "assets", file), "utf8")).includes("/preview/"), file);
       const challenge = "https://challenges.cloudflare.com";
       const csp = `default-src 'none'; base-uri 'self'; script-src ${origin} ${challenge} 'wasm-unsafe-eval' ${[...hashes].join(" ")}; worker-src 'self'; frame-src ${challenge}; connect-src ${origin} ${challenge}; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'none'`;
-      await writeFile(join(out, "_headers"), `/*\n  X-Robots-Tag: noindex, nofollow, noarchive\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  X-Frame-Options: DENY\n  Content-Security-Policy: ${csp}\n`);
+      await writeStagingHeaders(out, csp, assets);
       await writeFile(join(out, ".assetsignore"), ".vite/\nsitemap.xml\n");
     },
   }],

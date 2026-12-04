@@ -2,7 +2,7 @@ import { fromWire, parse, toNumber, toWire, ZERO, type WireQ } from '../../share
 import { KIT_ORDER } from '../../shared/game.ts';
 import { GAME_DAY_MS } from '../../shared/gameDay.ts';
 import { encode, type KitIndex, type Units } from '../certified/game.ts';
-import { loadServiceH14Module } from './loader.ts';
+import { assertSharedServiceH14Module, loadServiceH14Module } from './loader.ts';
 import { comparisonForecast, comparisonPrices, compileComparisonModel, compileHorizonGapSupply, horizonGapSupplyKey } from './previewComparisonModel.ts';
 import type {
   PreviewComparisonAction, PreviewComparisonBatchRow, PreviewComparisonContext, PreviewComparisonHorizonGapSummary, PreviewComparisonOptions,
@@ -19,8 +19,7 @@ type Exports = WebAssembly.Exports & {
   certified_release(): void;
 };
 
-async function openHost() {
-  const module = await loadServiceH14Module();
+function openHost(module: WebAssembly.Module) {
   const instance = new WebAssembly.Instance(module, { certified: { now_ms: () => performance.now() } });
   const ex = instance.exports as Exports;
   ex.certified_heap_limit(192 * 1024 * 1024);
@@ -84,16 +83,34 @@ function isolate<T>(run: () => T) {
   try { return run(); } catch (error) { return { available: false, reason: reason(error) } as const; }
 }
 
+type PolicyResults = Pick<Required<PreviewComparisonResult>,
+  'batch' | 'recourse' | 'horizonGap' | 'm2' | 'adaptiveWait' | 'saa' | 'saaRb' | 'cem' | 'cemFixed'>;
+type PolicyCache = { [P in keyof PolicyResults]?: { options: string; result: PolicyResults[P] } };
+
 export function createPreviewComparisonWorkerHandler(post: (message: PreviewComparisonWorkerResponse) => void) {
-  let host: Awaited<ReturnType<typeof openHost>> | undefined;
+  let host: ReturnType<typeof openHost> | undefined;
   let model: ReturnType<typeof compileComparisonModel> | undefined;
   let recourseReady = false, v4Ready = false;
   let horizonKey: string | undefined;
   let queue = Promise.resolve();
+  let stateKey: string | undefined;
+  let policies: PolicyCache = {};
 
-  async function compare(context: PreviewComparisonContext, options: PreviewComparisonOptions): Promise<PreviewComparisonResult> {
+  function cached<P extends keyof PolicyResults>(policy: P, options: string, compute: () => PolicyResults[P]): PolicyResults[P] {
+    const entry = policies[policy];
+    if (entry?.options === options) return entry.result;
+    const result = compute();
+    policies[policy] = { options, result } as PolicyCache[P];
+    return result;
+  }
+
+  async function compare(context: PreviewComparisonContext, options: PreviewComparisonOptions, wasmModule?: WebAssembly.Module): Promise<PreviewComparisonResult> {
     const began = performance.now();
-    const wasm = host ??= await openHost();
+    if (!host) {
+      if (wasmModule !== undefined) assertSharedServiceH14Module(wasmModule);
+      host = openHost(wasmModule ?? await loadServiceH14Module());
+    }
+    const wasm = host;
     const forecast = comparisonForecast(context);
     if (model?.key !== forecast.key) {
       if (model) wasm.call('researchRecourseClear');
@@ -105,9 +122,13 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
     const { grade, level, exp } = context.start;
     const sid = encode(grade, level, exp);
     const stock: Units = [context.stock.blue, context.stock.purple, context.stock.yellow];
+    const nextState = JSON.stringify([key, sid, stock]);
+    if (nextState !== stateKey) {
+      stateKey = nextState;
+      policies = {};
+    }
     const prices = comparisonPrices(stock, gain);
     const { stopPolicy, recourseEpsilon } = options;
-    const batchStart = performance.now();
     const batchRow = (cap: PreviewComparisonBatchRow['cap']): PreviewComparisonBatchRow => {
       const { action, outcome } = wasm.call<BatchReply>('researchBatch', {
         sid, stock, prices, objective: { kind: 'sr15' }, stopPolicy, cap,
@@ -116,8 +137,13 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
         p15: value(outcome.p15), expectedPieces: value(outcome.c),
         confirmations: value(outcome.confirmations), wastedExp: value(outcome.wastedExp) };
     };
-    const batch = { scope: 'current-stock-exact' as const, cap10: batchRow(10), nMax: batchRow('n_max'),
-      elapsedMs: performance.now() - batchStart };
+    const batch = cached('batch', stopPolicy, () => {
+      const start = performance.now();
+      const cap10 = batchRow(10);
+      const nMax = stock.every(pieces => Math.floor(pieces / 10) <= 10) ?
+        { ...cap10, cap: 'n_max' as const } : batchRow('n_max');
+      return { scope: 'current-stock-exact', cap10, nMax, elapsedMs: performance.now() - start };
+    });
     const cache = { recourseHit: recourseReady, v4SupplyHit: v4Ready };
     const common = { contextKey: key, forecastRevision: (context.jointSnapshot ?? context.baseSnapshot).revision,
       mode: context.mode, asOf: context.asOf, stopPolicy, recourseEpsilon, batch, cache };
@@ -128,13 +154,11 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
         ...(options.horizonGap?.enabled && { horizonGap: unavailable }), totalElapsedMs: performance.now() - began };
     }
     const first = epochs[0];
-    let firstWire: ReturnType<typeof wireEpoch> | undefined;
-    const recourse = isolate(() => {
+    const recourseResult = cached('recourse', recourseEpsilon, () => isolate(() => {
       const start = performance.now();
       if (!first) throw new Error(raid ? 'no_pre_cutoff_receipt' : 'no_covered_raid_cutoff');
       if (!recourseReady) {
-        firstWire = wireEpoch(first);
-        wasm.call('researchRecourseConfigure', { prior, epochs: [{ elapsed: first.elapsed, byCohort: firstWire.byCohort }] });
+        wasm.call('researchRecourseConfigure', { prior, epochs: [{ elapsed: first.elapsed, byCohort: wireEpoch(first).byCohort }] });
         recourseReady = true;
       }
       const r = wasm.call<RecourseReply>('researchRecourse', { sid, stock, useCachedEpochs: true,
@@ -145,49 +169,56 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
         nowB: value(r.now.b), waitB: r.wait && value(r.wait.b), nowC: value(r.now.c), waitC: r.wait && value(r.wait.c),
         economicOnlyWait: r.mathematical === 'wait' && fromWire(r.delta).n === 0n,
         stateCount: r.stateCount, cacheHit: cache.recourseHit, elapsedMs: performance.now() - start } as const;
-    });
+    }));
+    const recourse = recourseResult.available ? { ...recourseResult, cacheHit: cache.recourseHit } : recourseResult;
     const v4 = <T>(request: unknown) => wasm.call<T>('researchV4', request);
     const horizon = options.horizonGap;
-    const horizonGap = horizon?.enabled && isolate((): HorizonSummary => {
-      const start = performance.now();
+    let horizonGap: PreviewComparisonResult['horizonGap'];
+    if (horizon?.enabled) {
       const cutoff = asOf + (horizon.horizonDays ?? 14) * GAME_DAY_MS;
-      if (horizonKey !== horizonGapSupplyKey(context, cutoff)) {
-        if (horizonKey !== undefined) v4({ op: 'clearHorizonSupply' });
-        horizonKey = undefined;
-        const compiled = compileHorizonGapSupply(context, cutoff);
-        v4({ op: 'configureHorizonSupply', supply: compiled.supply });
-        horizonKey = compiled.key;
-      }
-      const r = v4<HorizonReply>({ op: 'horizonGapSolve', sid, stock, asOf, cutoff, useCachedSupply: true,
-        clockContract: 'fixedFailureClockV1', mode: horizon.mode ?? 'auto', sampleBudget: horizon.sampleBudget ?? 512,
-        heldBoxes: options.heldBoxes, seed: horizon.seed, evaluateIfOpened: horizon.evaluateIfOpened });
-      return { available: true, certifiedFullTree: r.certifiedFullTree, clockContract: r.clockContract,
-        modeUsed: r.modeUsed, status: r.status, bestAction: r.bestAction, actions: r.actions ?? {}, gap: r.gap ?? null,
-        samples: r.samples, work: r.work, memoRows: r.memoRows, omittedMass: r.omittedMass, elapsedMs: performance.now() - start,
-        ...(r.expectedOptimalReach !== undefined && { expectedOptimalReach: probability(r.expectedOptimalReach) }),
-        ...(r.meanPlugInReach !== undefined && { meanPlugInReach: probability(r.meanPlugInReach) }),
-        ...(r.certifiedActionMass !== undefined && { certifiedActionMass: probability(r.certifiedActionMass) }),
-        ...(r.actionDistribution && { actionDistribution: distribution(r.actionDistribution) }),
-        ...(r.endpointActionDistribution && { endpointActionDistribution: distribution(r.endpointActionDistribution) }),
-        ...(r.evaluationStatus && { evaluationStatus: r.evaluationStatus }), ...(r.reason && { reason: r.reason }) };
-    });
-    const m2 = isolate(() => {
+      const supplyKey = horizonGapSupplyKey(context, cutoff);
+      const { mode = 'auto', sampleBudget = 512, seed, evaluateIfOpened } = horizon;
+      const { heldBoxes } = options;
+      const controls = JSON.stringify([supplyKey, mode, sampleBudget, seed, evaluateIfOpened, heldBoxes?.regular, heldBoxes?.boxII]);
+      horizonGap = cached('horizonGap', controls, () => isolate((): HorizonSummary => {
+        const start = performance.now();
+        if (horizonKey !== supplyKey) {
+          if (horizonKey !== undefined) v4({ op: 'clearHorizonSupply' });
+          horizonKey = undefined;
+          const compiled = compileHorizonGapSupply(context, cutoff);
+          v4({ op: 'configureHorizonSupply', supply: compiled.supply });
+          horizonKey = compiled.key;
+        }
+        const r = v4<HorizonReply>({ op: 'horizonGapSolve', sid, stock, asOf, cutoff, useCachedSupply: true,
+          clockContract: 'fixedFailureClockV1', mode, sampleBudget, heldBoxes, seed, evaluateIfOpened });
+        return { available: true, certifiedFullTree: r.certifiedFullTree, clockContract: r.clockContract,
+          modeUsed: r.modeUsed, status: r.status, bestAction: r.bestAction, actions: r.actions ?? {}, gap: r.gap ?? null,
+          samples: r.samples, work: r.work, memoRows: r.memoRows, omittedMass: r.omittedMass, elapsedMs: performance.now() - start,
+          ...(r.expectedOptimalReach !== undefined && { expectedOptimalReach: probability(r.expectedOptimalReach) }),
+          ...(r.meanPlugInReach !== undefined && { meanPlugInReach: probability(r.meanPlugInReach) }),
+          ...(r.certifiedActionMass !== undefined && { certifiedActionMass: probability(r.certifiedActionMass) }),
+          ...(r.actionDistribution && { actionDistribution: distribution(r.actionDistribution) }),
+          ...(r.endpointActionDistribution && { endpointActionDistribution: distribution(r.endpointActionDistribution) }),
+          ...(r.evaluationStatus && { evaluationStatus: r.evaluationStatus }), ...(r.reason && { reason: r.reason }) };
+      }));
+    }
+    const m2 = cached('m2', stopPolicy, () => isolate(() => {
       const start = performance.now();
       const r = v4<M2Reply>({ op: 'm2Solve', sid, stock, gain: numericGain, stopPolicy, firstActionOnly: false });
       return { available: true, scope: 'single-stage-log-residual', certifiedFullTree: false,
         action: r.firstKit === null ? { kind: 'stop' as const } : use(r.firstKit, r.policyPreservingBatchLen),
         p15: value(r.p15), expectedLoss: r.expectedLoss === 'Infinity' ? null : r.expectedLoss,
         expectedPieces: value(r.pieces), yellowDepletion: value(r.depletion[2]), elapsedMs: performance.now() - start } as const;
-    });
+    }));
     const problem = isolate(() => {
       if (!raid) throw new Error('no_covered_raid_cutoff');
       if (!v4Ready) {
-        v4({ op: 'configureSupply', prior, epochs: epochs.map((e, i) => i === 0 && firstWire ? firstWire : wireEpoch(e)) });
+        v4({ op: 'configureSupply', prior, epochs: epochs.map(wireEpoch) });
         v4Ready = true;
       }
       return { available: true, sid, stock, asOf, deadline: raid.cutoff, gain: numericGain, useCachedSupply: true, batchLimit: 15 } as const;
     });
-    const adaptiveWait = !problem.available ? problem : isolate(() => {
+    const adaptiveWait = !problem.available ? problem : cached('adaptiveWait', '', () => isolate(() => {
       const start = performance.now();
       const r = v4<AdaptiveWaitReply>({ op: 'adaptiveWaitBound', problem });
       if (!r.applicable) return { available: false, reason: r.reason } as const;
@@ -197,15 +228,15 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
         roundingAllowance: r.roundingAllowance, omittedMass: r.omittedMass,
         endpointCells: r.endpointCells, epochsUsed: r.epochsUsed,
         elapsedMs: performance.now() - start } as const;
-    });
-    const saa = !problem.available ? problem : isolate(() => {
+    }));
+    const saa = !problem.available ? problem : cached('saa', '', () => isolate(() => {
       const start = performance.now();
       const r = v4<{ action: ReactiveAction; planningTransitions: number }>({ op: 'saaAct', problem,
         options: { scenarios: 16, seed: 20261203 } });
       return { available: true, scope: 'sampled-saa', certifiedFullTree: false,
         action: reactive(r.action), transitions: r.planningTransitions, elapsedMs: performance.now() - start } as const;
-    });
-    const saaRb = !problem.available ? problem : isolate(() => {
+    }));
+    const saaRb = !problem.available ? problem : cached('saaRb', '', () => isolate(() => {
       const start = performance.now();
       const r = v4<{ action: ReactiveAction; endpointCells: number; prefixEvaluations: number; selectedFollowUpEpoch: number }>({
         op: 'saaAct', problem, options: { mode: 'rbEndpointV1', scenarios: 16, seed: 20261203 } });
@@ -213,8 +244,8 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
         action: reactive(r.action), transitions: r.prefixEvaluations,
         endpointCells: r.endpointCells, selectedFollowUpEpoch: r.selectedFollowUpEpoch,
         elapsedMs: performance.now() - start } as const;
-    });
-    const cem = !problem.available ? problem : isolate(() => {
+    }));
+    const cem = !problem.available ? problem : cached('cem', '', () => isolate(() => {
       const start = performance.now();
       const r = v4<{ action: ReactiveAction; capped: boolean; completedGenerations: number;
         transitions: { training: number; validation: number } }>({ op: 'cemTrain', problem,
@@ -224,8 +255,8 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
         action: reactive(r.action), transitions: r.transitions.training + r.transitions.validation,
         capped: r.capped, completedGenerations: r.completedGenerations,
         elapsedMs: performance.now() - start } as const;
-    });
-    const cemFixed = !problem.available ? problem : isolate(() => {
+    }));
+    const cemFixed = !problem.available ? problem : cached('cemFixed', '', () => isolate(() => {
       const start = performance.now();
       const r = v4<{ action: ReactiveAction; capped: boolean; completedGenerations: number; endpointCells: number;
         transitions: { training: number; validation: number } }>({ op: 'cemTrain', problem,
@@ -235,7 +266,7 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
         action: reactive(r.action), transitions: r.transitions.training + r.transitions.validation,
         capped: r.capped, completedGenerations: r.completedGenerations, endpointCells: r.endpointCells,
         elapsedMs: performance.now() - start } as const;
-    });
+    }));
     return { ...common, raidClock: raid ? { round: raid.round, cutoffAt: new Date(raid.cutoff).toISOString(),
         cutoffStatus: raid.status, scopedConditional: context.mode === 'conditional-joint',
         preCutoffEpochs: epochs.length, gRaid: numericGain } : null,
@@ -251,9 +282,11 @@ export function createPreviewComparisonWorkerHandler(post: (message: PreviewComp
         host?.release();
         host = model = undefined;
         recourseReady = v4Ready = false;
+        stateKey = undefined;
+        policies = {};
         post({ type: 'previewComparisonCleared', id });
       } else {
-        post({ type: 'previewComparisonResult', id, result: await compare(request.context, request.options) });
+        post({ type: 'previewComparisonResult', id, result: await compare(request.context, request.options, request.wasmModule) });
       }
     } catch (error) { post({ type: 'previewComparisonError', id, message: reason(error) }); }
   }

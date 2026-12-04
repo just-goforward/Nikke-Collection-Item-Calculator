@@ -201,7 +201,6 @@ export async function prepareServiceForecast(asOf: string, signal?: AbortSignal)
     signal?.throwIfAborted();
     if (active) return active;
     if (stagingPreview || import.meta.env.BASE_URL === "/preview/") {
-      if (!runtimeForecast.peekOff()) throw runtimeForecast.lastFailure?.() ?? new PreviewSourceError('timed','expired');
       const pair = await acquirePreviewLegacyD0(asOf, true);
       signal?.throwIfAborted();
       if (pair) return pair;
