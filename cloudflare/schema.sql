@@ -741,7 +741,7 @@ CREATE TABLE IF NOT EXISTS b_calculation_aggregates_game_day (
   grade TEXT NOT NULL CHECK (grade IN ('R', 'SR')),
   level INTEGER NOT NULL CHECK (level BETWEEN 0 AND 15),
   recommended_kit TEXT NOT NULL CHECK (recommended_kit IN ('none', 'blue', 'purple', 'yellow')),
-  recommended_uses INTEGER NOT NULL CHECK (recommended_uses BETWEEN 0 AND 10),
+  recommended_uses INTEGER NOT NULL CHECK (recommended_uses BETWEEN 0 AND 15),
   engine_profile TEXT NOT NULL CHECK (engine_profile = 'service-fused-h14-v1'),
   forecast_status TEXT NOT NULL CHECK (forecast_status IN ('healthy', 'uncertain')),
   solve_ms_bucket TEXT NOT NULL CHECK (solve_ms_bucket IN

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import migration from "../decision-analytics/0004_b_calculation_aggregates.proposed.sql?raw";
+import capMigration from "../decision-analytics/0006_b_calculation_max_uses_15.sql?raw";
 import type { BCalculationEvent } from "../../shared/statsContract";
 import { cleanupExpiredStatistics } from "./rate-limit";
 import { EventSubmissionSchema } from "./schemas";
@@ -28,11 +29,12 @@ afterEach(async () => {
 
 it("accepts only bounded completed-B fields, with no fabricated legacy metrics or raw dimensions", () => {
   for (const fields of [{}, { locale: "en", level: 0, kit: "yellow", recommendedUses: 1 },
+    { recommendedUses: 11 }, { recommendedUses: 15 },
     { locale: "ko", grade: "R", level: 15, kit: null, recommendedUses: 0, forecastStatus: "healthy", solveMsBucket: "unknown" }]) {
     expect(EventSubmissionSchema.safeParse(payload("b-valid-fields-001", fields)).success).toBe(true);
   }
   for (const fields of [{ locale: "fr" }, { grade: "SSR" }, { level: -1 }, { level: 16 }, { level: 1.5 },
-    { kit: "none" }, { kit: null }, { recommendedUses: 0 }, { recommendedUses: 1.5 }, { recommendedUses: 11 },
+    { kit: "none" }, { kit: null }, { recommendedUses: 0 }, { recommendedUses: 1.5 }, { recommendedUses: 16 },
     { level: 15 }, { engineProfile: "unregistered" }, { forecastStatus: "raw" }, { solveMsBucket: 5000 },
     { stockBefore: {} }, { forecastId: "arbitrary" }, { legacySupplyCostBucket: "0" }]) {
     expect(EventSubmissionSchema.safeParse(payload("b-invalid-fields-01", fields)).success).toBe(false);
@@ -113,4 +115,72 @@ it("enforces the native event limiter before Turnstile and D1", async () => {
   } finally {
     delete harness.env.EVENT_RATE_LIMITER;
   }
+});
+
+it("migrates legacy cap-10 table to cap-15 without losing rows and enforces 15/16 boundary in D1", async () => {
+  const legacyDdl = migration.replace("recommended_uses BETWEEN 0 AND 15", "recommended_uses BETWEEN 0 AND 10");
+  await harness.database.prepare(`DROP TABLE ${table}`).run();
+  await harness.database.prepare(legacyDdl).run();
+
+  expect((await harness.submit(payload("b-legacy-cap-10-a", { recommendedUses: 10 }))).status).toBe(200);
+  expect((await harness.submit(payload("b-legacy-cap-10-b", { recommendedUses: 10 }))).status).toBe(200);
+  expect((await harness.submit(payload("b-legacy-cap-00-a", { kit: null, recommendedUses: 0 }))).status).toBe(200);
+
+  // Before running 0006, D1 still enforces CHECK <= 10 and rolls back the receipt cleanly.
+  const preMigration = await harness.submit(payload("b-legacy-cap-11-pre", { recommendedUses: 11 }));
+  expect(preMigration.status).toBe(503);
+  expect(await harness.countRows("event_ids")).toBe(3);
+
+  const statements = capMigration
+    .split(/;\s*(?:\r?\n|$)/)
+    .map((chunk) => chunk.replace(/^--.*$/gm, "").trim())
+    .filter(Boolean);
+  expect(statements).toHaveLength(4);
+  await harness.database.batch(statements.map((sql) => harness.database.prepare(sql)));
+
+  const ddl = await harness.database
+    .prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?")
+    .bind(table)
+    .first<{ sql: string }>();
+  expect(ddl?.sql).toContain("CHECK (recommended_uses BETWEEN 0 AND 15)");
+  expect(ddl?.sql).toContain("STRICT, WITHOUT ROWID");
+
+  // Natural batch cap 11..15 now commits and deduplicates while 16 is rejected at schema and DB.
+  expect(await (await harness.submit(payload("b-migrated-cap-11-a", { recommendedUses: 11 }))).json()).toEqual({ ok: true });
+  expect(await (await harness.submit(payload("b-migrated-cap-15-a", { recommendedUses: 15 }))).json()).toEqual({ ok: true });
+  expect(await (await harness.submit(payload("b-migrated-cap-15-a", { recommendedUses: 15 }))).json()).toEqual({
+    ok: true,
+    duplicate: true,
+  });
+  expect((await harness.submit(payload("b-migrated-cap-16-a", { recommendedUses: 16 }))).status).toBe(400);
+
+  const rows = await harness.database
+    .prepare(`SELECT recommended_kit, recommended_uses, events FROM ${table} ORDER BY recommended_uses`)
+    .all();
+  expect(rows.results).toEqual([
+    { recommended_kit: "none", recommended_uses: 0, events: 1 },
+    { recommended_kit: "purple", recommended_uses: 10, events: 2 },
+    { recommended_kit: "purple", recommended_uses: 11, events: 1 },
+    { recommended_kit: "purple", recommended_uses: 15, events: 1 },
+  ]);
+
+  await expect(
+    harness.database
+      .prepare(
+        `INSERT INTO ${table} (date_key, locale, grade, level, recommended_kit, recommended_uses,
+          engine_profile, forecast_status, solve_ms_bucket, events, last_seen)
+         VALUES ('2026-12-04', 'ko', 'SR', 1, 'purple', 16, 'service-fused-h14-v1', 'healthy', '0_50', 1, 1)`,
+      )
+      .run(),
+  ).rejects.toThrow(/CHECK constraint failed/i);
+
+  await expect(
+    harness.database
+      .prepare(
+        `INSERT INTO ${table} (date_key, locale, grade, level, recommended_kit, recommended_uses,
+          engine_profile, forecast_status, solve_ms_bucket, events, last_seen)
+         VALUES ('2026-12-04', 'ko', 'SR', 15, 'purple', 1, 'service-fused-h14-v1', 'healthy', '0_50', 1, 1)`,
+      )
+      .run(),
+  ).rejects.toThrow(/CHECK constraint failed/i);
 });
