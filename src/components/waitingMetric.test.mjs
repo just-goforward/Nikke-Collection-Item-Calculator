@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { build } from "esbuild";
+import { parseFragment } from "parse5";
 
 // Bundle in memory: no Vite build hooks, forecast preparation or solver execution.
 const bundle = await build({
@@ -61,36 +62,43 @@ test("waiting card persists with authoritative states and clears stale dates on 
   const idle = { type: "empty", message: { key: "detail.notApplicable" } };
   assert.equal(waitingText(render(idle)), "계산 전");
   assert.equal(waitingText(render({ type: "loading" }, true)), "비교 중");
-  const input = { start: { grade: "SR", level: 0 } };
+  const input = { start: { grade: "SR", level: 0 }, stock: { blue: 0, purple: 0, yellow: 0 } };
+  const fullRecords = Array.from({ length: 15 }, (_, day) => ({ day }));
   const output = {
-    status: "completed",
+    status: "incomplete",
+    reason: null,
     current: { status: "preserve", value: { display: { successP: 0.4 } } },
-    waiting: { status: "unresolved" },
+    records: fullRecords,
+    accuracy: { practical: true },
+    profile: { policy: "adaptive-next-batch-balanced-v1" },
   };
   const value = { output, final: true, action: null };
   const view = () => serviceCertifiedViews(input, value).detail;
   const key = () => view().waitingLabel?.key;
   assert.equal(key(), "detail.wait.incomplete");
   assert.equal(waitingText(render(view())), "대기 비교 미완료");
-  output.stableRecommendation = {
-    selection: { status: "STABLE_WAIT_UNCONFIRMED" }, guidance: { status: "INCOMPLETE" },
-  };
+  output.status = "complete";
+  output.adaptive = { actionable: "unresolved", mathematical: "unresolved", nextDay: null };
   assert.equal(key(), "detail.wait.unresolved");
-  assert.equal(waitingText(render(view())), "대기 추천 미확정");
-  output.stableRecommendation.guidance = { status: "WITHHELD" };
+  assert.equal(waitingText(render(view())), "대기 실익 미확정");
+  output.status = "withheld";
   assert.equal(key(), "detail.wait.withheld");
   assert.equal(waitingText(render(view())), "예측 불확실 · 추천 보류");
   assert.equal(withoutRecommendedWait(view()).waitingLabel, undefined);
-  output.stableRecommendation = { selection: { status: "NOW" }, guidance: { status: "NOW" } };
-  assert.equal(key(), "detail.wait.now");
-  assert.equal(waitingText(render(view())), "지금 강화 가능");
-  output.stableRecommendation = { selection: { status: "WAIT", day: 3 }, guidance: { status: "WAIT", day: 3 } };
+  output.status = "complete";
+  output.adaptive = { actionable: "no_material_wait", mathematical: "use_now", nextDay: null };
+  assert.equal(key(), "detail.wait.noMaterialWait");
+  assert.equal(waitingText(render(view())), "다음 수급까지 기다릴 실용적 이득 없음");
+  output.adaptive = { actionable: "no_material_wait", mathematical: "wait", nextDay: 2 };
+  assert.equal(key(), "detail.wait.smallWait");
+  assert.equal(waitingText(render(view())), "수학적으로는 대기 우세 · 실용 대기 기준 이하");
+  output.adaptive = { actionable: "wait", mathematical: "wait", nextDay: 3 };
   const wait = view();
   assert.equal(wait.recommendedWaitDays, 3);
-  output.stableRecommendation.guidance.day = 4;
-  assert.equal(key(), "detail.wait.incomplete");
+  output.adaptive = { actionable: "wait", mathematical: "unresolved", nextDay: 3 };
+  assert.equal(key(), "detail.wait.unresolved");
   assert.equal(view().recommendedWaitDays, undefined);
-  output.stableRecommendation.guidance.day = 3;
+  output.adaptive = { actionable: "wait", mathematical: "wait", nextDay: 3 };
   assert.equal(waitingText(render(wait)), "3일 후");
   const reset = withoutRecommendedWait(wait);
   assert.equal(reset.recommendedWaitDays, undefined);
@@ -104,25 +112,44 @@ test("waiting card persists with authoritative states and clears stale dates on 
   assert.equal(key(), "detail.wait.incomplete");
   assert.equal(view().recommendedWaitDays, undefined);
   value.final = true;
-  output.claimNotice = {};
+  output.status = "claim_required";
   assert.equal(key(), "detail.wait.claim");
   assert.equal(waitingText(render(view())), "보상 수령 확인 필요");
-  delete output.claimNotice;
-  output.status = "refused";
+  output.status = "error";
   assert.equal(key(), "detail.wait.error");
   assert.equal(waitingText(render(view())), "대기 효과 확인 불가");
-  output.status = "completed";
+  output.status = "complete";
   input.start.level = 15;
   output.current.status = "complete";
   assert.equal(key(), "detail.wait.complete");
   assert.equal(waitingText(render(view())), "강화 완료");
 });
 
+function findElement(node, predicate) {
+  if (!node || node.nodeName === "template") return null;
+  if (node.tagName && predicate(node)) return node;
+  for (const child of node.childNodes ?? []) {
+    const found = findElement(child, predicate);
+    if (found) return found;
+  }
+  return null;
+}
+
+function collectText(node) {
+  if (!node || node.nodeName === "template") return "";
+  if (node.nodeName === "#text") return node.value;
+  return (node.childNodes ?? []).map(collectText).join("");
+}
+
 function waitingText(html) {
-  const visible = html.replace(/<template[\s\S]*?<\/template>/g, "");
-  const card = visible.split('data-testid="waiting-metric"')[1];
+  const fragment = parseFragment(html);
+  const card = findElement(fragment, (el) =>
+    el.attrs?.some((attr) => attr.name === "data-testid" && attr.value === "waiting-metric"),
+  );
   assert.ok(card, "application detail boundary must expose the waiting card");
-  return card.match(/<strong[^>]*>([\s\S]*?)<\/strong>/)[1].replace(/<!--.*?-->/g, "");
+  const strong = findElement(card, (el) => el.tagName === "strong");
+  assert.ok(strong, "waiting card must expose a strong value");
+  return collectText(strong);
 }
 
 test("authoritative failure, completion and cancellation reach the app boundary", () => {

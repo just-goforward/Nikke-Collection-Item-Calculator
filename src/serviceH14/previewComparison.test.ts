@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { afterEach, expect, it, vi } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { add, div, fromWire, ONE, q, sum, toNumber } from '../../shared/certifiedRational.ts';
 import { assertCertifiedRuntimeSupplySnapshot, certifiedCohortWeights, certifiedRecurringRate, expectedCertifiedRefs, viewCertifiedSupplySnapshot } from '../../shared/certifiedSupply.ts';
 import { validateConditionalSupplyDocument } from '../../shared/conditionalSupplyDocument.ts';
@@ -14,18 +14,25 @@ import { comparisonPrices, compileComparisonModel } from './previewComparisonMod
 import type { PreviewComparisonContext, PreviewComparisonOptions, PreviewComparisonWorkerResponse } from './previewComparisonTypes.ts';
 import { createPreviewComparisonWorkerHandler } from './previewComparisonWorker.ts';
 
-const capture = JSON.parse(readFileSync(new URL('../../.artifacts/research-fixtures/live-preview-forecast.json', import.meta.url), 'utf8'));
-const baseSnapshot = assertCertifiedRuntimeSupplySnapshot(JSON.parse(capture.legacy.artifact.candidate).certifiedSnapshot);
-const joint = validateConditionalSupplyDocument(capture.joint.statement, baseSnapshot, JSON.parse(capture.legacy.pointer.statement),
-  Date.parse(capture.capturedAt), { ...previewTrust, domain: 'nikke.preview.conditional-joint-supply.v2' });
+const captureUrl = new URL('../../.artifacts/research-fixtures/live-preview-forecast.json', import.meta.url);
+const hasCapture = existsSync(captureUrl);
 const iso = (ms: number) => new Date(ms).toISOString();
-const context: PreviewComparisonContext = {
-  asOf: iso(joint.doc.issuedAt + 1000), baseSnapshot, jointSnapshot: {
-    ...baseSnapshot, revision: `preview-conditional-${joint.doc.sequence}`, events: joint.events, soloRounds: [],
-    coverage: { ...baseSnapshot.coverage, from: iso(joint.reset), until: iso(joint.reset + 15 * GAME_DAY_MS) },
-  }, mode: 'conditional-joint', start: { grade: 'SR', level: 14, exp: 2900 }, stock: { blue: 0, purple: 0, yellow: 10 },
-};
 const options: PreviewComparisonOptions = { stopPolicy: 'allowed', recourseEpsilon: '0' };
+let baseSnapshot!: ReturnType<typeof assertCertifiedRuntimeSupplySnapshot>;
+let joint!: ReturnType<typeof validateConditionalSupplyDocument>;
+let context!: PreviewComparisonContext;
+if (hasCapture) {
+  const capture = JSON.parse(readFileSync(captureUrl, 'utf8'));
+  baseSnapshot = assertCertifiedRuntimeSupplySnapshot(JSON.parse(capture.legacy.artifact.candidate).certifiedSnapshot);
+  joint = validateConditionalSupplyDocument(capture.joint.statement, baseSnapshot, JSON.parse(capture.legacy.pointer.statement),
+    Date.parse(capture.capturedAt), { ...previewTrust, domain: 'nikke.preview.conditional-joint-supply.v2' });
+  context = {
+    asOf: iso(joint.doc.issuedAt + 1000), baseSnapshot, jointSnapshot: {
+      ...baseSnapshot, revision: `preview-conditional-${joint.doc.sequence}`, events: joint.events, soloRounds: [],
+      coverage: { ...baseSnapshot.coverage, from: iso(joint.reset), until: iso(joint.reset + 15 * GAME_DAY_MS) },
+    }, mode: 'conditional-joint', start: { grade: 'SR', level: 14, exp: 2900 }, stock: { blue: 0, purple: 0, yellow: 10 },
+  };
+}
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 function useComparisonModule() {
@@ -34,6 +41,8 @@ function useComparisonModule() {
   const wasm = new WebAssembly.Module(new Uint8Array(readFileSync(wasmPath)));
   return vi.spyOn(loader, 'loadServiceH14Module').mockResolvedValue(wasm);
 }
+
+describe.skipIf(!hasCapture)('previewComparison (requires local .artifacts/research-fixtures/live-preview-forecast.json)', () => {
 
 it('prices only receipts strictly before round 44 Day 3 and preserves the conditional cohort laws', () => {
   const model = compileComparisonModel(context);
@@ -212,4 +221,5 @@ it('terminates superseded work, ignores its late reply, and aborts or disposes t
   await expect(last).rejects.toMatchObject({ name: 'AbortError' });
   await expect(client.compare(context, options)).rejects.toThrow(/disposed/);
   expect(ports).toHaveLength(3);
+});
 });

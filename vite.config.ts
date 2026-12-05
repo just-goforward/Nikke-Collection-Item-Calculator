@@ -41,7 +41,7 @@ export default defineConfig({
         return { define: { __PREVIEW_B_STATS_ENABLED__: "true" } };
       },
       configResolved({ base, define, env, mode }) {
-        const stagingPreview = define?.__STAGING_PREVIEW_SITE__ === "true";
+        const stagingPreview = define?.["__STAGING_PREVIEW_SITE__"] === "true";
         if (!stagingPreview && mode !== "preview-staging-stats" && env["VITE_FORECAST_RUNTIME"] !== previewTrust.environment &&
             env["VITE_PREVIEW_LEGACY_D0"] === undefined) return;
         if (base !== (stagingPreview ? "/" : "/preview/") || env["VITE_SERVICE_CERTIFIED_SOLVER"] !== "true" ||
