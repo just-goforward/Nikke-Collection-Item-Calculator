@@ -108,7 +108,7 @@ export const SOLVE_MS_BUCKETS = [
 // comparison, search and recovery metrics are not measured by this event.
 export const B_CALCULATION_ENGINE_PROFILE = "service-fused-h14-v1" as const;
 export const B_CALCULATION_FORECAST_STATUSES = ["healthy", "uncertain"] as const;
-export const B_CALCULATION_MAX_USES = 15;
+export const B_CALCULATION_MAX_USES = 10;
 export type BCalculationEvent = {
   kind: "b_calculation";
   locale: StatsLocale;

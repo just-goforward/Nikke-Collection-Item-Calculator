@@ -12,7 +12,6 @@ import {
 import {
   B_CALCULATION_ENGINE_PROFILE,
   B_CALCULATION_FORECAST_STATUSES,
-  B_CALCULATION_MAX_USES,
   BLUE_SHARE_BUCKETS,
   CANDIDATE_COUNT_BUCKETS,
   COMPARISON_BUCKETS,
@@ -98,13 +97,16 @@ const StatsLocaleSchema = z.enum(STATS_LOCALES);
 const SolverBackendSchema = z.enum(["js-phase2", "rust-phase2", "rust-min-ef"]);
 const SolverRecoveryExitSchema = z.enum(["not_attempted", "success", ...WORKER_ERROR_CODES]);
 
+// Live Site natural batch limit is 15; kept local to Stats so sealed v2 Site codeHash stays intact.
+const B_CALCULATION_INGEST_MAX_USES = 15;
+
 const BCalculationEventSchema = z.strictObject({
   kind: z.literal("b_calculation"),
   locale: StatsLocaleSchema,
   grade: GradeSchema,
   level: z.int().check(z.minimum(0), z.maximum(15)),
   kit: z.nullable(KitSchema),
-  recommendedUses: z.int().check(z.minimum(0), z.maximum(B_CALCULATION_MAX_USES)),
+  recommendedUses: z.int().check(z.minimum(0), z.maximum(B_CALCULATION_INGEST_MAX_USES)),
   engineProfile: z.literal(B_CALCULATION_ENGINE_PROFILE),
   forecastStatus: z.enum(B_CALCULATION_FORECAST_STATUSES),
   solveMsBucket: SolveMsBucketSchema,
