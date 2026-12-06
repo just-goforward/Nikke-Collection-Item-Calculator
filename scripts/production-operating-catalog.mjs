@@ -58,13 +58,8 @@ export const runtimeConsumers = {
   observer: "stats-observer/src/observer.ts:runObserver; stats-observer/src/discord.ts:deliverAlert",
 };
 externalInputs.push(
-  ...[
-    "STATS_CAPABILITY_CUTOVER", "OUTCOME_FACTS_SCHEMA_VERSION", "OUTCOME_FACTS_DAILY_WRITE_ATTEMPTS",
-    "OUTCOME_FACTS_MAX_PUBLIC_ROWS", "OUTCOME_FACTS_MAX_PUBLIC_BYTES",
-    "OUTCOME_FACTS_MAX_MAINTENANCE_AGE_MS", "OUTCOME_FACTS_MAX_OVERDUE_MS",
-    "OUTCOME_FACTS_MAX_BACKLOG_ROWS", "OUTCOME_FACTS_MAINTENANCE_ROWS",
-  ].map(name => [name, "미설정 Worker 입력", "Stats", "실제 승인·schema 검증·예산 미해결; TOML에 통과용 값 없음",
-    "cloudflare/src/outcome-handler.ts:outcomeConfig/handleOutcomeAnalytics; cloudflare/src/outcome-facts.ts:cleanupOutcomeFacts"]),
+  ["STATS_CAPABILITY_CUTOVER", "미설정 Worker 입력", "Stats", "실제 승인·전환 검증 미해결; TOML에 통과용 값 없음",
+    "cloudflare/src/worker.ts:createStatsWorker; cloudflare/src/decision-analytics-handler.ts:handleDecisionAnalytics"],
   ...[
     "ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "ADMIN_ALLOWED_EMAILS", "OPERATOR_ORIGIN",
     "RAW_MAX_RESPONSE_BYTES", "RAW_MAX_IN_FLIGHT", "RAW_MAX_ROWS", "RAW_MAX_QUERY_DAYS",
@@ -104,8 +99,7 @@ export const workers = [
       vars: { ALLOWED_ORIGINS: "https://nikkecollection.com",
         TURNSTILE_ALLOWED_HOSTNAMES: "nikkecollection.com,www.nikkecollection.com", DEPLOYMENT_SHA: "local",
         SITE_ENV: "production", FORECAST_RUNTIME_MODE: "off", STATS_CAPABILITY_CUTOVER: "false",
-        DECISION_ANALYTICS_ENABLED: "false", DECISION_ANALYTICS_MAINTENANCE_ENABLED: "false",
-        OUTCOME_FACTS_ENABLED: "false", OUTCOME_FACTS_MAINTENANCE_ENABLED: "false" },
+        DECISION_ANALYTICS_ENABLED: "false", DECISION_ANALYTICS_MAINTENANCE_ENABLED: "false" },
       secrets: { required: ["TURNSTILE_SECRET_KEY"] },
     },
   },
@@ -113,14 +107,11 @@ export const workers = [
     key: "operator", path: "stats-admin/rebuild.production.wrangler.toml",
     source: "scripts/production-operating-catalog.mjs", consumer: "stats-admin/src/worker.ts",
     releaseDeferred: true,
-    status: "future proposal excluded from this release; operator implementation, Access and budgets require separate approval; no DB",
+    status: "future proposal excluded from this release; outcome RawReader retired; operator implementation, Access and budgets require separate approval; no DB",
     config: {
       ...base("collection-kit-stats-operator-v2-production", "2026-08-09", 10),
       "observability.logs": { enabled: false, invocation_logs: false },
       vars: { OPERATOR_ENABLED: "false" },
-      services: [
-        { binding: "STATS_RAW_READER", service: "collection-kit-stats", entrypoint: "RawReader" },
-      ],
     },
   },
   {
@@ -362,7 +353,7 @@ export function productionTarget(key) {
   return { worker: entry.config.name, config: entry.path };
 }
 export const workerReadiness = {
-  operator: "로컬 비활성 후보; RawReader 코드 연결; 실제 Access·예산 미설정; DB 없음",
+  operator: "로컬 비활성 후보; outcome RawReader 퇴역 완료; 실제 Access·예산 미설정; DB 없음",
   site: "후보: 경로 전환·온라인 신뢰 미해결", stats: "후보: 운영 진입점 연결됨; limiter·정책 모듈 미해결",
   collector: "후보: 수집·정리·Cron 꺼짐", dispatcher: "후보: 전달·게시·Cron 꺼짐",
   interactions: "후보: 운영 DB만 연결; 변경·게시 꺼짐; 실제 신뢰 미해결",
@@ -371,24 +362,16 @@ export const workerReadiness = {
 };
 export const outcomeContractRows = [
   ["HTTP capabilities", "STATS_INGEST → Ingest; STATS_PUBLIC → PublicStats",
-    "POST events/outcomes; GET stats/health/outcome-summary; OPTIONS; query 거부",
+    "POST /api/events (퇴역 /api/decision-outcomes 404 feature_unavailable); GET /api/stats·/api/health; OPTIONS; query 거부",
     "cloudflare/src/production-worker.ts → stats-capabilities.ts; site-worker/src/worker.ts:fetch",
     "로컬 바인딩 코드 연결; 기존 STATS-only profile 호환은 유지; 새 profile의 v3 route는 410"],
-  ["private raw capability", "STATS_RAW_READER → RawReader",
-    "readCalculation({calculationId,maxBytes?}); queryCalculations({fromGameDate,untilGameDate,publicationContentHash?,slotId?,afterCalculationId?,maxRows?,maxBytes?})",
-    "cloudflare/src/stats-capability-contract.ts; stats-admin/src/worker.ts:createOperatorGateway",
-    "Operator만 바인딩; 실제 Access·운영 예산 미설정; 기술 ceiling은 승인 예산 아님"],
-  ["v4 confirmed_outcome", "POST /api/decision-outcomes; commit / attempt_patch; action decision_outcome_v4",
-    "reportId UUIDv4; body <=4096 bytes; token fresh per network attempt; attemptCount null or positive",
-    "shared/decisionOutcomeV4.ts:parseOutcomeEnvelope / classifyOutcomeCommit / classifyOutcomeAttemptPatch",
-    "DTO 구현됨; backend admission/schema/env 활성화 연결 전환 중; 실행 미검증"],
-  ["v4 lifecycle", "rawFacts/reportUniqueness indefinite; initial digest immutable",
-    "attempt patch 24h / receipt 14d are bounded private controls, not raw TTL",
-    "shared/decisionOutcomeV4.ts:OUTCOME_RETENTION / OUTCOME_ATTEMPT_PATCH_TTL_MS / OUTCOME_RECEIPT_TTL_MS",
-    "기술 계약; 원격 schema/migration/보존 설치 증거 아님"],
-  ["제안 migration 순서", "0002_stats_public_read_models.proposed.sql → 0003_outcome_facts.proposed.sql",
-    "기존 Stats D1의 public read models 후 outcome facts; 실행·schema attestation 없음",
-    "cloudflare/decision-analytics/0002_stats_public_read_models.proposed.sql; cloudflare/decision-analytics/0003_outcome_facts.proposed.sql",
+  ["v4 confirmed_outcome (퇴역)", "기본 Worker /api/events?profile=b-outcome-v1 및 named Ingest POST /api/decision-outcomes → 404 feature_unavailable (retryable:false)",
+    "봉인 클라이언트 fallback 응답 계약만 유지; 백엔드 outcome-* 저장·요약·RawReader 제거 완료",
+    "shared/decisionOutcomeV4.ts; cloudflare/src/worker.ts; cloudflare/src/stats-capabilities.ts",
+    "백엔드 수집·D1 표 퇴역 완료; 봉인 클라이언트 일반 kit_result fallback 호환 유지"],
+  ["제안 migration 순서", "0002_stats_public_read_models.proposed.sql",
+    "기존 Stats D1의 public read models; 0003/0005 outcome 제안 SQL은 퇴역·제거 완료",
+    "cloudflare/decision-analytics/0002_stats_public_read_models.proposed.sql",
     "별도 승인 대상 제안만 문서화; 이 로컬 generation/test에서 migration 실행 금지"],
   ["public supply reference", "published-slot-releases-v1",
     "publicationContentHash + gameDay + slotStart/slotEnd; published slot releases, not personal future holdings",
@@ -401,14 +384,14 @@ export const outcomeContractRows = [
 ];
 export const operationSections = [
   ["A — 운영 대상·DB·바인딩·경로·Cron", [
-    "단일 편집 원본은 scripts/production-operating-catalog.mjs이다. 승인된 설계 후보는 기존 7개와 운영자 gateway를 합친 8 Worker / 기존 D1 4개이며 절대 최소 구성 인증이 아니다. 실제 production-worker.ts의 Ingest/PublicStats/RawReader/Diagnostics export에 로컬 서비스 바인딩을 연결한다. 원래 운영 D1 4개의 이름·ID를 그대로 유지한다. staging 자원을 운영에 재사용하지 않는다. 원격 생성·설치·배포의 증거가 아니다.",
+    "단일 편집 원본은 scripts/production-operating-catalog.mjs이다. 승인된 설계 후보는 기존 7개와 운영자 gateway를 합친 8 Worker / 기존 D1 4개이며 절대 최소 구성 인증이 아니다. 실제 production-worker.ts의 Ingest/PublicStats/Diagnostics export에 로컬 서비스 바인딩을 연결한다. 원래 운영 D1 4개의 이름·ID를 그대로 유지한다. staging 자원을 운영에 재사용하지 않는다. 원격 생성·설치·배포의 증거가 아니다.",
     "아래 A 표는 실제 생성 설정에서 계산한다. Site/Stats/Collector/Dispatcher/Interactions와 새 운영자 gateway의 경로와 Cron은 비어 있으며 아직 활성화하지 않는다. 기존 Usage Guard/Observer 보호 Cron은 유지한다. 과거 설정은 퇴역 검토·비관리 대상으로만 남기며 두 번째 운영 원본으로 쓰지 않는다.",
     "정적 자산 우선 처리와 alias/기존38 URL/새 해시 공존을 보존한다. stage 문서 퇴역은 정상 locale/query 문서에만 적용하며 API/auth/WASM/chunk 와일드카드 리다이렉트를 만들지 않는다.",
     "COLLECT_ENABLED와 FORECAST_CLEANUP_ENABLED는 독립이지만 정리 실행에는 UTC :57 예약 호출과 Guard 허용이 모두 필요하다. 한 번에30일 초과의 정리 가능 snapshot 최대10개를 지우고 active/미전송 참조를 보존한다. 긴급 Cron 제거는 정리도 중단한다. 플래그만으로 실행·삭제를 보장하지 않으며 backlog/readiness 차단을 우회하지 않는다.",
     "M2 수집 OFF와 maintenance OFF는 별개다. maintenance는 기존 cap100/테이블,4개 테이블 삭제+시각 갱신의5문장 배치이며 statistics_write Guard를 따른다. 논리 TTL과 물리 삭제 시각은 다르다. Guard가 막으면 삭제가 지연되며 backup/log/export/restore의 삭제는 별도다. CPU 설정값은 충분성·실제 사용량·계정 요금제 검증이 아니다.",
     "새 영구 raw는 확인 완료된 outcome만 보존한다. 무응답·WAIT 장기 추적은 수집하지 않는다. Stats가 raw와 summary를 같은 기존 Stats D1에 소유하며 기존 raw 24시간/90일 정리가 새 영구 fact를 삭제하면 안 된다. 제한된 운영 receipt/control은 영구 fact와 별도 lifecycle이다. 기존 누적 통계는 유지하고 calendar 30일 eligibility 및 공개 archive가 참조하는 데이터의 영구 보존을 구분한다. 승인된 큐 포화 정책은 전송 전에 새 신고 수락 여부를 확정하고, 수락하지 못하면 기존 통계 경로만 보존하는 것이다. 이미 전송했거나 응답이 불명확한 신고는 기존 통계로 fallback하지 않으며 RAM 한도·재시도 상한을 늘리지 않는다.",
     "전환 gate: Site/Observer capability caller 전환과 검증 후에만 기존 Stats default를 축소한다. 별도 승인된 새 raw 활성화 전 기존 M2 v3 preconfirm을 차단한다. 로컬 실제 설정의 raw는 계속 OFF다. capability 검증 전 기존 default를 끄지 않으며 rollback도 preconfirm/raw를 먼저 되살리면 안 된다. Forecast/Discord/Guard에는 새 raw 바인딩을 추가하지 않는다.",
-    "공개 view는 coarse source/slot만 허용하고 정확한 시각·해시를 노출하지 않는다. 로컬 후보 Site는 Ingest/PublicStats만, 운영자 gateway는 RawReader만 받아 DB 바인딩을 갖지 않으며 Observer는 Diagnostics와 자체 Observer/Guard DB만 받는다. 이전 STATS-only Site profile의 코드 호환 경로는 남기되 새 후보 설정에는 STATS를 넣지 않는다. Observer의 직접 Stats DB fallback은 없다. staging suffix는 원문 보존·비관리이며 아직 Diagnostics 바인딩으로 전환하지 않았으므로 이 새 Observer source와 함께 사용할 운영 준비 상태가 아니다.",
+    "공개 view는 coarse source/slot만 허용하고 정확한 시각·해시를 노출하지 않는다. 로컬 후보 Site는 Ingest/PublicStats만, Observer는 Diagnostics와 자체 Observer/Guard DB만 받는다(outcome RawReader는 퇴역 완료). 이전 STATS-only Site profile의 코드 호환 경로는 남기되 새 후보 설정에는 STATS를 넣지 않는다. Observer의 직접 Stats DB fallback은 없다. staging suffix는 원문 보존·비관리이며 아직 Diagnostics 바인딩으로 전환하지 않았으므로 이 새 Observer source와 함께 사용할 운영 준비 상태가 아니다.",
   ]],
   ["B — 토큰 권한·범위·사용 시점·보관", [
     "운영자 Access는 사람의 접근 정책과 런타임 검증을 모두 요구한다. stats-admin/src/worker.ts:createOperatorGateway는 OPERATOR_ENABLED 및 Access/origin/응답 바이트/동시 실행 입력이 충족되지 않으면 차단한다. 실제 team/aud/허용 identity/origin/namespace/threshold/key는 미설정이며 통과용 placeholder를 넣지 않는다. 로컬 코드 존재는 원격 Access 정책 설치·보호·Worker 생성의 증거가 아니다.",

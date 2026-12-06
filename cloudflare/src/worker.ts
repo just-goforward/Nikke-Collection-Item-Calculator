@@ -18,8 +18,7 @@ import { assertQuotaAllows } from "./quota-guard";
 import { cleanupExpiredStatistics } from "./rate-limit";
 import { handleSchemaHealth } from "./schema-health";
 import { handleStats } from "./stats-read";
-import { cleanupOutcomeFacts, handleOutcomeRequest } from "./outcome-facts";
-export { Ingest, PublicStats, RawReader, Diagnostics } from "./stats-capabilities";
+export { Ingest, PublicStats, Diagnostics } from "./stats-capabilities";
 
 async function dispatchRequest(request: Request, env: WorkerEnv, resolveDecision?: DecisionRequestResolver) {
   const url = new URL(request.url);
@@ -30,8 +29,10 @@ async function dispatchRequest(request: Request, env: WorkerEnv, resolveDecision
     return await handleStats(request, env);
   if (url.pathname === "/api/health" && request.method === "GET")
     return await handleSchemaHealth(request, env);
-  if (url.pathname + url.search === B_OUTCOME_ENDPOINT) return handleOutcomeRequest(request, env);
-  if (url.pathname === "/api/events" && request.method === "POST")
+  // Sealed B clients require 404 feature_unavailable with retryable:false to fall back to legacy kit_result.
+  if (url.pathname + url.search === B_OUTCOME_ENDPOINT)
+    return jsonResponse(request, env, { error: "feature_unavailable", retryable: false }, 404);
+  if (url.pathname === "/api/events" && !url.search && request.method === "POST")
     return await handleEvent(request, env);
   if (url.pathname === DECISION_ANALYTICS_ENDPOINT && request.method === "POST")
     return await handleDecisionEvent(request, env,
@@ -72,10 +73,7 @@ export const createStatsWorker = (resolveDecision?: DecisionRequestResolver): Ex
         await cleanupExpiredStatistics(env, Math.floor(Date.now() / 1000));
       },
       analytics: async () => {
-        const jobs = await Promise.allSettled([
-          cleanupDecisionAnalytics(env, Date.now()), cleanupOutcomeFacts(env, Date.now()),
-        ]);
-        if (jobs.some(job => job.status === "rejected")) throw new Error("analytics_cleanup_failed");
+        await cleanupDecisionAnalytics(env, Date.now());
       },
       reportLegacy: (error) => {
         logError("statistics_cleanup_failed", { error: errorCode(error) });
