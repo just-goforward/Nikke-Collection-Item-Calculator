@@ -385,6 +385,15 @@ function MobileCalculateActionBar({
   );
 }
 
+export function isMobileOutcomePanelVisible({
+  view,
+  loading,
+  isStale,
+  needsStockEdit,
+}: Pick<MobileActionBarProps, "view" | "loading" | "isStale" | "needsStockEdit">): boolean {
+  return view.type === "recommendation" && !needsStockEdit && !isStale && !loading.active;
+}
+
 export function MobileActionBar({
   view,
   loading,
@@ -399,11 +408,11 @@ export function MobileActionBar({
   pendingOutcome,
   onPendingOutcomeChange,
 }: MobileActionBarProps) {
-  if (view.type === "recommendation" && !needsStockEdit && !isStale && !loading.active) {
+  if (isMobileOutcomePanelVisible({ view, loading, isStale, needsStockEdit })) {
     return (
       <MobileOutcomeActionBar
         pendingOutcome={pendingOutcome}
-        view={view}
+        view={view as Extract<ResultView, { type: "recommendation" }>}
         onOutcome={onOutcome}
         onPendingOutcomeChange={onPendingOutcomeChange}
       />

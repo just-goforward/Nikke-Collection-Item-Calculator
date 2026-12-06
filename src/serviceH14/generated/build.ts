@@ -3,7 +3,7 @@ export const SERVICE_H14_BUILD_META = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "ecf66bd292da23b23eacb4e01ebb8e0041e8e63ece2cbc41756ba075a2afb27a",
+  "codeHash": "8566f04cff22d0aa5abcbb42394c426b5c7a956f3f4439cac3788edf599660aa",
   "nativeSourceHash": "8cc38bf853f4f3a3234e4cb521dd62b6fcd9192a91c823db33d3b7ff71d2d3cc",
   "exactWasmHash": "03a70bfa829fbda52cc11bc91486af1918d461938ffb018bdad4aae8e0b80810"
 } as const;
@@ -11,7 +11,7 @@ export const SERVICE_H14_BUILD = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "ecf66bd292da23b23eacb4e01ebb8e0041e8e63ece2cbc41756ba075a2afb27a",
+  "codeHash": "8566f04cff22d0aa5abcbb42394c426b5c7a956f3f4439cac3788edf599660aa",
   "nativeSourceHash": "8cc38bf853f4f3a3234e4cb521dd62b6fcd9192a91c823db33d3b7ff71d2d3cc",
   "exactWasmHash": "03a70bfa829fbda52cc11bc91486af1918d461938ffb018bdad4aae8e0b80810",
   "sourceManifest": [
@@ -877,7 +877,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/AppLayout.tsx",
-      "sha256": "aff74c7d06afa174432d0e2f6f5303cbcdbc2a32cd0385b4a3f41f47a7ab3594"
+      "sha256": "e38ac6b503e0cd8e46c731595c3b42a2ced8ff167b07f1d66b379cbf4d837deb"
     },
     {
       "path": "src/RootCandidateApp.tsx",
@@ -1081,7 +1081,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/components/MobileChrome.tsx",
-      "sha256": "e3da867e5617646b9f58675651d96be0058cace1c7e5bbbf949cb8aa321b47e8"
+      "sha256": "98ec35815a4401be5e1c01475543eb6fffcc4466885e428e52ca12236400504e"
     },
     {
       "path": "src/components/PreviewPolicyComparison.tsx",
@@ -1322,6 +1322,10 @@ export const SERVICE_H14_BUILD = {
     {
       "path": "src/hooks/useDismissableLayer.ts",
       "sha256": "3caf37207d8d913e93129ed4df637b83f3b544dc1d85ddb219f51ba97594e178"
+    },
+    {
+      "path": "src/hooks/useMobileBottomBarScroll.ts",
+      "sha256": "cdd8c32eeac4a5e38a876ef816e1d303664aa3182ba224504a387498f8d7a483"
     },
     {
       "path": "src/hooks/useMobileLayout.ts",
@@ -1717,7 +1721,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/styles.css",
-      "sha256": "1b87f96f723f44ab711577b93dc531e62b05aba59736e7d2261685bbf80dad37"
+      "sha256": "c96e04b325467410cd9eb1cbf4e682bdcc2ad4888b0f87a5a1765ee399f22737"
     },
     {
       "path": "src/view-models/detailMetrics.ts",

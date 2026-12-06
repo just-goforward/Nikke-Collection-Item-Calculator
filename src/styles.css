@@ -1142,6 +1142,17 @@ html[data-locale="ko"] .outcome-action-group {
     padding-bottom: calc(var(--mobile-bottom-height, 116px) + 12px);
   }
 
+  .mobile-bottom-bar {
+    transform: translate3d(0, var(--mobile-bottom-offset, 0px), 0);
+    will-change: transform;
+  }
+
+  .mobile-bottom-bar[data-scroll-hidden="true"] {
+    opacity: 0;
+    box-shadow: none;
+    pointer-events: none;
+  }
+
   .app-shell:not([data-mobile-tab="stats"]) .privacy-footer {
     display: none;
   }

@@ -14,6 +14,7 @@ import {
 import { LazySectionErrorBoundary } from "./components/LazySectionErrorBoundary";
 import LazySuccessAttemptModal from "./components/LazySuccessAttemptModal";
 import {
+  isMobileOutcomePanelVisible,
   MobileActionBar,
   MobileStatusStrip,
   type MobileTab,
@@ -30,6 +31,7 @@ import { PreviewDetailPanel } from "./components/DetailPanel";
 import PreviewSupply, { PreviewRunEvidence } from "./components/PreviewSupply";
 import CollectedCalendar from "./components/CollectedCalendar";
 import type { CalculatorAppModel } from "./hooks/calculatorAppModel";
+import { useMobileBottomBarScroll } from "./hooks/useMobileBottomBarScroll";
 import { useMobileLayout } from "./hooks/useMobileLayout";
 import { useI18n } from "./i18n/locale";
 import { useLazyWithRetry } from "./lib/lazyWithRetry";
@@ -103,7 +105,7 @@ const classes = {
     "stats-column-layout min-w-0 min-[661px]:col-span-full max-mobile:grid max-mobile:gap-2.5",
   gridCellHidden: "max-mobile:hidden",
   mobileBottom:
-    "mobile-bottom-bar hidden max-mobile:fixed max-mobile:isolate max-mobile:transform-gpu max-mobile:inset-x-0 max-mobile:bottom-0 max-mobile:z-30 max-mobile:block max-mobile:border-t max-mobile:border-border max-mobile:bg-surface max-mobile:shadow-[0_-6px_20px_rgba(15,30,45,0.08)] max-mobile:[padding-bottom:env(safe-area-inset-bottom,0px)]",
+    "mobile-bottom-bar hidden max-mobile:fixed max-mobile:isolate max-mobile:inset-x-0 max-mobile:bottom-0 max-mobile:z-30 max-mobile:block max-mobile:border-t max-mobile:border-border max-mobile:bg-surface max-mobile:shadow-[0_-6px_20px_rgba(15,30,45,0.08)] max-mobile:[padding-bottom:env(safe-area-inset-bottom,0px)]",
   resetToast:
     "fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-pill bg-action px-4 py-2.5 text-[13px] font-semibold text-ice shadow-[0_14px_32px_rgba(10,18,30,0.35)] max-mobile:bottom-[calc(64px+env(safe-area-inset-bottom,0px))] max-mobile:max-w-[calc(100%-24px)] max-mobile:text-[12.5px]",
   resetToastButton:
@@ -468,6 +470,7 @@ function MobileBottomBar({
   hasResult,
   mobileTab,
   needsStockEdit,
+  outcomePanelVisible,
   onTabChange,
   onHeightChange,
 }: {
@@ -475,10 +478,18 @@ function MobileBottomBar({
   hasResult: boolean;
   mobileTab: MobileTab;
   needsStockEdit: boolean;
+  outcomePanelVisible: boolean;
   onTabChange: (tab: MobileTab) => void;
   onHeightChange: (height: number) => void;
 }) {
   const bottomBarRef = useRef<HTMLDivElement>(null);
+  const isMobile = useMobileLayout();
+  const showActions = mobileTab !== "stats" || outcomePanelVisible;
+  const { reveal, setMaxOffset } = useMobileBottomBarScroll({
+    barRef: bottomBarRef,
+    enabled: isMobile && !outcomePanelVisible,
+    resetKey: mobileTab,
+  });
 
   useLayoutEffect(() => {
     const bottomBar = bottomBarRef.current;
@@ -487,17 +498,24 @@ function MobileBottomBar({
     const observer = new ResizeObserver(([entry]) => {
       if (!entry) return;
       const hasActionBar = Boolean(bottomBar.querySelector(".mobile-action-bar"));
-      if (hasActionBar !== (mobileTab !== "stats")) return;
+      if (hasActionBar !== showActions) return;
       const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height;
-      onHeightChange(Math.ceil(height));
+      const roundedHeight = Math.ceil(height);
+      setMaxOffset(roundedHeight);
+      onHeightChange(roundedHeight);
     });
     observer.observe(bottomBar, { box: "border-box" });
     return () => observer.disconnect();
-  }, [mobileTab, onHeightChange]);
+  }, [onHeightChange, setMaxOffset, showActions]);
 
   return (
-    <div className={classes.mobileBottom} ref={bottomBarRef}>
-      {mobileTab === "stats" ? null : actions}
+    <div
+      className={classes.mobileBottom}
+      data-outcome-panel={outcomePanelVisible ? "visible" : "hidden"}
+      onFocusCapture={reveal}
+      ref={bottomBarRef}
+    >
+      {showActions ? actions : null}
       <MobileTabs
         active={mobileTab}
         hasResult={hasResult}
@@ -519,6 +537,7 @@ type AppShellProps = {
   inputPanels: AppShellInputPanels;
   /** Mobile action toolbar; must render an element with the `mobile-action-bar` class. */
   mobileActions: ReactNode;
+  mobileOutcomePanelVisible?: boolean;
   mobileTab: MobileTab;
   modal: SuccessAttemptModalState;
   onSubmitSuccessAttempt: (successAttempt: number | null, confirmUnknown?: boolean) => void;
@@ -544,6 +563,7 @@ export function AppShell({
   hasResult,
   inputPanels,
   mobileActions,
+  mobileOutcomePanelVisible = false,
   mobileTab,
   modal,
   onSubmitSuccessAttempt,
@@ -597,6 +617,7 @@ export function AppShell({
         hasResult={hasResult}
         mobileTab={mobileTab}
         needsStockEdit={inputPanels.stock.needsStockEdit}
+        outcomePanelVisible={mobileOutcomePanelVisible}
         onTabChange={onTabChange}
         onHeightChange={setMobileBottomHeight}
       />
@@ -638,6 +659,12 @@ export function AppLayout({
   const { actions } = calculator;
   const { t, text } = useI18n();
   const history = calculator.stockPanel.history;
+  const outcomePanelVisible = isMobileOutcomePanelVisible({
+    view: calculator.resultView,
+    loading: calculator.loading,
+    isStale: calculator.stockPanel.isStale,
+    needsStockEdit: calculator.stockPanel.needsStockEdit,
+  });
 
   return (
     <AppShell
@@ -700,6 +727,7 @@ export function AppLayout({
           onPendingOutcomeChange={onPendingOutcomeChange}
         />
       }
+      mobileOutcomePanelVisible={outcomePanelVisible}
       mobileTab={mobileTab}
       modal={calculator.modal}
       onSubmitSuccessAttempt={actions.submitSuccessAttempt}
