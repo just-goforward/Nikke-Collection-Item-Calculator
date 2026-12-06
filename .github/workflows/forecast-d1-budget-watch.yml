@@ -332,13 +332,37 @@ jobs:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_FORECAST_BOT_TOKEN }}
           DISCORD_ALERT_CHANNEL_ID: ${{ vars.DISCORD_FORECAST_ALERT_CHANNEL_ID }}
           GUARD_EFFECTIVE_ACTION: ${{ steps.guard.outputs.action || 'unavailable' }}
+          BUDGET_ACTION: ${{ steps.budget.outputs.budget_action || 'unavailable' }}
+          CURRENT_PERCENT: ${{ steps.budget.outputs.current_percent || '' }}
+          PROJECTED_PERCENT: ${{ steps.budget.outputs.projected_percent || '' }}
           REASONS: ${{ steps.action.outputs.reasons }}
         shell: bash
         run: |
           set -euo pipefail
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          current_display=$([[ -n "$CURRENT_PERCENT" ]] && printf '%s%%' "$CURRENT_PERCENT" || printf '측정 불가')
+          projected_display=$([[ -n "$PROJECTED_PERCENT" ]] && printf '%s%%' "$PROJECTED_PERCENT" || printf '측정 불가')
           payload=$(jq -n \
-            --arg content "D1 runtime budget alert. Automatic staging/D1 deployment is retired; staging stops rely on existing Usage Guard runtime gating. Observed effective Usage Guard action: $GUARD_EFFECTIVE_ACTION. Reasons: $REASONS. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            '{content:$content,allowed_mentions:{parse:[]}}')
+            --arg guard "$GUARD_EFFECTIVE_ACTION" \
+            --arg budget "$BUDGET_ACTION" \
+            --arg current "$current_display" \
+            --arg projected "$projected_display" \
+            --arg reasons "$REASONS" \
+            --arg run_url "$run_url" \
+            '{
+              allowed_mentions: { parse: [] },
+              embeds: [{
+                title: "D1 런타임 예산 경고",
+                description: (
+                  "Usage Guard: **" + $guard + "**\n" +
+                  "측정 단계: **" + $budget + "**\n" +
+                  "현재 사용률: " + $current + " / 월말 예상: " + $projected + "\n" +
+                  "사유: `" + $reasons + "`\n" +
+                  "실행 로그: [GitHub Actions](" + $run_url + ")"
+                ),
+                color: 15158332
+              }]
+            }')
           curl --silent --show-error --fail-with-body --connect-timeout 5 --max-time 20 \
             -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
             -H "Content-Type: application/json" \
