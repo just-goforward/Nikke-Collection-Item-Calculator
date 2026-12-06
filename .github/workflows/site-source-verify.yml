@@ -114,13 +114,12 @@ jobs:
       - name: Verify atomic game-day and cumulative public statistics
         timeout-minutes: 2
         run: |
-          node cloudflare/backend-tests/run-outcome-tests.mjs
+          node cloudflare/backend-tests/run-stats-read-models-test.mjs
           node --test scripts/root-stats-product.test.mjs
-          node --test cloudflare/backend-tests/b-publication-workerd.test.mjs
 
-      - name: Verify B diagnostics and consented outcome ingestion against isolated D1
+      - name: Verify B calculation diagnostics against isolated D1
         timeout-minutes: 5
-        run: pnpm --dir cloudflare exec vitest run --config vitest.config.ts src/worker.b-calculation.test.ts src/worker.b-outcomes.test.ts
+        run: pnpm --dir cloudflare exec vitest run --config vitest.config.ts src/worker.b-calculation.test.ts
 
       - name: Verify preview gateway isolation against staging and production D1 fixtures
         timeout-minutes: 5

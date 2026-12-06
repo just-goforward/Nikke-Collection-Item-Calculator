@@ -890,3 +890,20 @@ describe("Turnstile verification failures and retries", () => {
     );
   });
 });
+
+describe("retired outcome endpoints", () => {
+  it("preserves feature_unavailable fallback contract for B_OUTCOME_ENDPOINT and rejects other query/retired paths before Turnstile or D1", async () => {
+    const payload = kitResultEvent("retired-outcome-0001");
+    const bOutcome = await harness.submit(payload, "/api/events?profile=b-outcome-v1");
+    expect(bOutcome.status).toBe(404);
+    expect(await bOutcome.json()).toEqual({ error: "feature_unavailable", retryable: false });
+
+    for (const path of ["/api/events?profile=other", "/api/decision-outcomes"]) {
+      const response = await harness.submit(payload, path);
+      expect(response.status, path).toBe(404);
+      expect(await response.json()).toEqual({ error: "not_found" });
+    }
+    expect(harness.siteverifyForms).toHaveLength(0);
+    expect(await countRows("event_ids")).toBe(0);
+  });
+});

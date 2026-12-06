@@ -1,6 +1,4 @@
-/** Binding capabilities, not authentication headers. Only the operator gateway
- * receives StatsRawReader; Site and Observer must never receive that binding.
- */
+/** Binding capabilities, not authentication headers. */
 export type FailureAggregateRow = {
   recovery_version: number;
   policy_version: string;
@@ -61,34 +59,6 @@ export type DiagnosticObservations = {
   delivery: DeliveryAggregateRow[];
 };
 
-// Proposed technical ceilings only; backend AND gateway require explicit runtime
-// budgets. These constants are not CPU-fit measurements or deployed allowances.
-export const RAW_READER_MAX_ROWS = 100;
-export const RAW_READER_MAX_BYTES = 65_536;
-export const RAW_READER_MAX_SUPPLY_DAYS = 31;
-
-export type RawCalculationRequest = {
-  /** Administrative alias for the permanent cryptorandom reportId, not a user ID. */
-  calculationId: string;
-  maxBytes?: number;
-};
-export type RawCalculationQuery = {
-  /** Inclusive/exclusive public supply game dates; never report/receipt dates. */
-  fromGameDate: string;
-  untilGameDate: string;
-  publicationContentHash?: string;
-  slotId?: string;
-  afterCalculationId?: string;
-  maxRows?: number;
-  maxBytes?: number;
-};
-export type RawCalculationRead = { calculation: Record<string, unknown> | null };
-export type RawCalculationPage = { calculations: Record<string, unknown>[]; nextCursor: string | null };
-
-export interface StatsRawReader {
-  readCalculation(input: RawCalculationRequest): Promise<RawCalculationRead>;
-  queryCalculations(input: RawCalculationQuery): Promise<RawCalculationPage>;
-}
 export interface StatsDiagnostics {
   readObservations(input: { cutoff: number }): Promise<DiagnosticObservations>;
 }

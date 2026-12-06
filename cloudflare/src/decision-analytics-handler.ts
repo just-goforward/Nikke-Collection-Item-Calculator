@@ -8,7 +8,6 @@ export type AnalyticsEnv = {
   DECISION_ANALYTICS_MAX_BACKLOG_ROWS?: string;
   DECISION_ANALYTICS_PRODUCERS?: string;
   STATS_CAPABILITY_CUTOVER?: string;
-  OUTCOME_FACTS_ENABLED?: string;
 };
 export type AnalyticsConfig = { dailyAttempts: number; contentHash: string | null; maxAge: number; maxOverdue: number; maxBacklog: number; producers: readonly ProducerContext[] };
 export type CalculationAuthorization = { expiresAt: number };
@@ -88,8 +87,7 @@ export function assertMaintenance(health: MaintenanceHealth, config: AnalyticsCo
 
 export async function handleDecisionAnalytics(request: Request, env: AnalyticsEnv, ports: HandlerPorts): Promise<Response> {
   const fail = (status: number, error: string, retryable = false) => ports.respond({ error, retryable }, status);
-  // v3 writes preconfirmation episodes. They must not coexist with outcome-only admission.
-  if (env.STATS_CAPABILITY_CUTOVER === "true" || env.OUTCOME_FACTS_ENABLED === "true")
+  if (env.STATS_CAPABILITY_CUTOVER === "true")
     return fail(410, "decision_v3_retired");
   if (env.DECISION_ANALYTICS_ENABLED !== "true") return fail(404, "feature_unavailable");
   const config = analyticsConfig(env, Boolean(ports.authorizeCalculation));

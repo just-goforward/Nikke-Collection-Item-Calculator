@@ -17,13 +17,6 @@ import { logWarn } from "./logger";
 import { assertQuotaAllows } from "./quota-guard";
 import { EventSubmissionSchema } from "./schemas";
 import { verifyTurnstile } from "./turnstile";
-import { DecisionAnalyticsError } from "../../shared/decisionAnalyticsV3.ts";
-import { OutcomeAnalyticsError } from "../../shared/decisionOutcomeV4.ts";
-import { B_CONDITIONAL_PROJECTION_POLICY } from "../../shared/publicSupplyReference.ts";
-import { applyOutcomePatch, bOutcomeConfig } from "./outcome-handler.ts";
-import { D1OutcomeStore } from "./outcome-store.ts";
-import { clientEnvironment } from "./client-environment.ts";
-import type { ValidatedKitResultEvent } from "./event-validation-types.ts";
 
 const MAX_BODY_BYTES = 4096;
 
@@ -73,58 +66,8 @@ export async function handleEvent(request: Request, env: WorkerEnv) {
     throw error;
   }
 
-  // Upgraded reports reserve this same ID atomically with raw admission. The
-  // permanent effect claim still suppresses old writes after receipt cleanup.
-  if (env.STATS_CAPABILITY_CUTOVER === "true" && normalized.event.kind === "kit_result") {
-    const claimed = await env.DB.withSession("first-primary").prepare(
-      "SELECT 1 found FROM outcome_effects WHERE report_id=? AND raw_admitted=1",
-    ).bind(normalized.eventId).first();
-    if (claimed) return jsonResponse(request, env, { ok: true, duplicate: true });
-  }
-  let duplicate: boolean;
-  try {
-    duplicate = await commitSubmission(request, env, normalized, now);
-  } catch (error) {
-    // A permanent B reservation can outlive the ordinary 14-day event receipt.
-    // Only a positive durable lookup may reclassify this ambiguous error.
-    if (env.B_OUTCOME_PROFILE !== "b-outcome-v1" || normalized.event.kind !== "kit_result" ||
-        !(error instanceof HttpError) || error.message !== "storage_unavailable") throw error;
-    const resolved = await settleReservedKitResult(request, env, normalized.eventId, normalized.event, normalized.sourceHost);
-    if (!resolved) throw error;
-    return resolved;
-  }
-  if (duplicate && env.B_OUTCOME_PROFILE === "b-outcome-v1" && normalized.event.kind === "kit_result") {
-    const resolved = await settleReservedKitResult(request, env, normalized.eventId, normalized.event, normalized.sourceHost);
-    if (resolved) return resolved;
-  }
+  const duplicate = await commitSubmission(request, env, normalized, now);
   return jsonResponse(request, env, duplicate ? { ok: true, duplicate: true } : { ok: true });
-}
-
-/** Ordinary kit validation, rate limit, siteverify and Guard have already run.
- * Only B-reserved IDs use this path; legacy clients never need a new envelope. */
-async function settleReservedKitResult(request: Request, env: WorkerEnv, id: string,
-  event: ValidatedKitResultEvent, sourceHost: string): Promise<Response | null> {
-  const store = new D1OutcomeStore(env.DB.withSession("first-primary"));
-  if (!await store.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='outcome_reserved_event_id'").first())
-    return null;
-  const previous = await store.lookup(id);
-  if (!previous || previous.facts.supplyReference.projectionPolicyVersion !== B_CONDITIONAL_PROJECTION_POLICY) return null;
-  const config = bOutcomeConfig(env);
-  if (!config || previous.rawAdmitted !== 1)
-    return jsonResponse(request, env, { error: "outcome_not_ready", retryable: false }, 503);
-  try {
-    // V1 deliberately has loose stock objects. Never let client extensions
-    // enter the normalized settlement digest for a previously reserved B ID.
-    const stock = ({ blue, purple, yellow }: ValidatedKitResultEvent["stockBefore"]) => ({ blue, purple, yellow });
-    const settlement = { ...event, stockBefore: stock(event.stockBefore), stockAfter: stock(event.stockAfter) };
-    const duplicate = await applyOutcomePatch(store, previous, id, { attemptCount: null, legacySettlement: settlement }, config,
-      { now: Date.now, nonce: () => crypto.randomUUID() }, { sourceHost, environment: clientEnvironment(request) });
-    return jsonResponse(request, env, { ok: true, duplicate });
-  } catch (error) {
-    if (error instanceof OutcomeAnalyticsError || error instanceof DecisionAnalyticsError)
-      return jsonResponse(request, env, { error: error.message, retryable: error.retryable }, error.status);
-    throw error;
-  }
 }
 
 type SecurityEnvelope = {
