@@ -7,7 +7,7 @@ import { upsertOpsAlert } from "./ops";
 import schemaSql from "./test-schema";
 import { seedNormalUsageGuard } from "./test-usage-guard";
 import type { CollectorEnv } from "./types";
-import worker from "./worker";
+import worker, { CollectorHeartbeat } from "./worker";
 
 const testEnv = env as unknown as CollectorEnv;
 
@@ -32,6 +32,98 @@ describe("forecast collector runtime switch", () => {
       "SELECT COUNT(*) AS count FROM collector_invocations",
     ).first<{ count: number }>();
     expect(count?.count).toBe(0);
+  });
+});
+
+describe("CollectorHeartbeat entrypoint", () => {
+  const invokeStatus = (runtimeEnv: CollectorEnv = testEnv) => {
+    const context = {
+      passThroughOnException: vi.fn(),
+      waitUntil: vi.fn(),
+    } as unknown as ExecutionContext;
+    return new CollectorHeartbeat(context, runtimeEnv).status();
+  };
+
+  async function seedStreamGRun(options: {
+    runId?: string;
+    generation?: number;
+    finishedAt?: string;
+    pagesUsed?: number;
+    withMetadataSuccess?: boolean;
+  } = {}) {
+    const nowIso = new Date().toISOString();
+    const runId = options.runId ?? "run-g-1";
+    await testEnv.FORECAST_DB.prepare(
+      `INSERT INTO forecast_v2_monitor_runs
+         (run_id, stream_id, generation, kind, status, pages_used, page_limit, started_at, finished_at)
+       VALUES (?, 'G', ?, 'new', 'completed', ?, 4, ?, ?)`,
+    )
+      .bind(
+        runId,
+        options.generation ?? 1,
+        options.pagesUsed ?? 1,
+        options.finishedAt ?? nowIso,
+        options.finishedAt ?? nowIso,
+      )
+      .run();
+    if (options.withMetadataSuccess ?? true) {
+      await testEnv.FORECAST_DB.prepare(
+        `INSERT INTO forecast_v2_fetch_attempts
+           (attempt_id, run_id, kind, game_day, attempted_at, outcome)
+         VALUES (?, ?, 'metadata', '2026-12-06', ?, 'success')`,
+      )
+        .bind(`att-${runId}`, runId, options.finishedAt ?? nowIso)
+        .run();
+    }
+  }
+
+  it("reports healthy raw and guard when latest G run and usage guard are fresh", async () => {
+    await seedStreamGRun();
+    await expect(invokeStatus()).resolves.toEqual({ raw: true, guard: true });
+  });
+
+  it("reports raw false when G run is stale, zero-page, or lacks metadata success", async () => {
+    await expect(invokeStatus()).resolves.toEqual({ raw: false, guard: true });
+
+    const staleIso = new Date(Date.now() - 8_000 * 1_000).toISOString();
+    await seedStreamGRun({ runId: "run-g-stale", generation: 1, finishedAt: staleIso });
+    await expect(invokeStatus()).resolves.toEqual({ raw: false, guard: true });
+
+    await seedStreamGRun({ runId: "run-g-no-meta", generation: 2, withMetadataSuccess: false });
+    await expect(invokeStatus()).resolves.toEqual({ raw: false, guard: true });
+
+    await seedStreamGRun({ runId: "run-g-zero-page", generation: 3, pagesUsed: 0 });
+    await expect(invokeStatus()).resolves.toEqual({ raw: false, guard: true });
+  });
+
+  it("reports guard false when usage guard is non-normal, release-pending, or stale", async () => {
+    await seedStreamGRun();
+
+    await testEnv.USAGE_GUARD_DB!.prepare(
+      "UPDATE usage_guard_state SET action = 'warning' WHERE singleton_id = 1",
+    ).run();
+    await expect(invokeStatus()).resolves.toEqual({ raw: true, guard: false });
+
+    await testEnv.USAGE_GUARD_DB!.prepare(
+      "UPDATE usage_guard_state SET action = 'normal', release_pending = 1 WHERE singleton_id = 1",
+    ).run();
+    await expect(invokeStatus()).resolves.toEqual({ raw: true, guard: false });
+
+    const staleObserved = new Date(Date.now() - 2_000 * 1_000).toISOString();
+    await testEnv.USAGE_GUARD_DB!.prepare(
+      "UPDATE usage_guard_state SET release_pending = 0, observed_at = ? WHERE singleton_id = 1",
+    )
+      .bind(staleObserved)
+      .run();
+    await expect(invokeStatus()).resolves.toEqual({ raw: true, guard: false });
+  });
+
+  it("fails closed when USAGE_GUARD_DB binding is absent", async () => {
+    await seedStreamGRun();
+    const { USAGE_GUARD_DB: _, ...withoutGuard } = testEnv;
+    await expect(invokeStatus(withoutGuard)).rejects.toThrow(
+      "telemetry_budget_disabled",
+    );
   });
 });
 
