@@ -28,25 +28,18 @@ const classes = {
   metricValue:
     "mt-[5px] block text-[24px] font-semibold leading-[1.16] text-text-strong max-tablet:text-[clamp(16px,3.5vw,20px)] max-mobile:text-[16px]",
   metricValueHighlight: "[color:var(--green-dark)] font-bold",
-  metricLoading:
-    "inline-flex max-w-full items-center justify-center gap-1.5 whitespace-nowrap text-[14px] font-semibold leading-[28px] max-tablet:text-[13px] max-mobile:gap-[3px] max-mobile:text-[10px] max-mobile:leading-[19px] max-[380px]:text-[9.5px]",
-  metricLoadingSpinner:
-    "inline-block size-[13px] shrink-0 rounded-full border-2 border-[color-mix(in_srgb,currentColor_28%,transparent)] border-t-current motion-safe:animate-spin max-mobile:size-[10px]",
+  metricPlaceholder: "opacity-45",
+  loadingOverlay:
+    "pointer-events-auto absolute inset-0 z-[4] grid place-items-center rounded-b-card bg-[rgba(15,23,34,0.34)] backdrop-blur-[1px] [body.theme-dark_&]:bg-[rgba(10,12,14,0.58)]",
+  loadingOverlayBadge:
+    "inline-flex items-center justify-center gap-2 rounded-pill border border-border bg-surface/95 px-3.5 py-1.5 text-[13px] font-bold leading-none text-text-strong shadow-[0_8px_20px_rgba(10,18,30,0.22)] max-mobile:gap-1.5 max-mobile:px-3 max-mobile:py-1.5 max-mobile:text-[12px] [body.theme-dark_&]:border-[rgba(255,255,255,0.14)] [body.theme-dark_&]:bg-[rgba(22,27,34,0.92)] [body.theme-dark_&]:shadow-[0_8px_22px_rgba(0,0,0,0.45)]",
+  loadingOverlaySpinner:
+    "inline-block size-[13px] shrink-0 rounded-full border-2 border-[color-mix(in_srgb,currentColor_26%,transparent)] border-t-current motion-safe:animate-spin max-mobile:size-[12px]",
   infoTip:
     "info-tip group absolute left-[calc(100%+3px)] top-0 z-[2] grid size-3 -translate-y-[35%] cursor-help place-items-center rounded-full border border-border bg-surface-raised p-0 text-[8px] font-bold leading-none text-muted",
   infoTipBubble:
     "pointer-events-auto fixed z-[9999] box-border w-[min(280px,74vw)] max-w-[calc(100vw-32px)] whitespace-normal rounded-card border border-border bg-surface px-[11px] py-2.5 text-left text-xs font-normal leading-[1.45] text-text-soft opacity-100 shadow-panel [overflow-wrap:anywhere] [word-break:keep-all]",
 } as const;
-
-export function MetricCalculating() {
-  const { t } = useI18n();
-  return (
-    <span className={classes.metricLoading}>
-      <span className={classes.metricLoadingSpinner} aria-hidden="true" />
-      <span>{t("common.calculating")}</span>
-    </span>
-  );
-}
 
 export function InfoTip({ label, children }: { label: string; children: ReactNode }) {
   const { t } = useI18n();
@@ -184,7 +177,9 @@ export function DetailMetricGrid({
           style={{ color: "var(--green-dark)" }}
         >
           {showBoxLoading ? (
-            <MetricCalculating />
+            <span className={classes.metricPlaceholder} aria-hidden="true">
+              —
+            </span>
           ) : view.type === "metrics" ? (
             view.successProbability
           ) : (
@@ -196,7 +191,9 @@ export function DetailMetricGrid({
         <span className={classes.metricText}>{t("detail.segmentSuperSuccess")}</span>
         <strong className={classes.metricValue}>
           {showBoxLoading ? (
-            <MetricCalculating />
+            <span className={classes.metricPlaceholder} aria-hidden="true">
+              —
+            </span>
           ) : (
             (view.type === "metrics" ? view.greatSuccessProbability : null) ?? t("detail.notApplicable")
           )}
@@ -230,6 +227,7 @@ export function PreviewDetailPanel({
 }) {
   const { t } = useI18n();
   const titleId = useId();
+  const showLoadingOverlay = adaptiveShell && loading;
   return (
     <section className={classes.panel} aria-busy={loading || undefined} aria-labelledby={titleId}>
       <div className={classes.heading}>
@@ -239,7 +237,19 @@ export function PreviewDetailPanel({
         )}
       </div>
       <div id="detailBox" className={classes.detailBody}>
-        <div className={classes.resultContent}>
+        {showLoadingOverlay ? (
+          <div
+            className={classes.loadingOverlay}
+            data-testid="unified-detail-loading-overlay"
+            aria-hidden="true"
+          >
+            <span className={classes.loadingOverlayBadge}>
+              <span className={classes.loadingOverlaySpinner} aria-hidden="true" />
+              <span>{t("common.calculating")}</span>
+            </span>
+          </div>
+        ) : null}
+        <div className={classes.resultContent} inert={showLoadingOverlay || undefined}>
           <DetailMetricGrid view={view} loading={loading} showWaiting={showWaiting} />
         </div>
       </div>

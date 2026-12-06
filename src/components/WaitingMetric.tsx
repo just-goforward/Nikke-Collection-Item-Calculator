@@ -4,13 +4,6 @@ import { useDecisionReceipt } from "../analytics/DecisionPresentation";
 import { useI18n } from "../i18n/locale";
 import type { DetailView } from "../ui-types";
 
-const loadingClasses = {
-  inline:
-    "inline-flex max-w-full items-center justify-center gap-1.5 whitespace-nowrap text-[14px] font-semibold leading-[28px] max-tablet:text-[13px] max-mobile:gap-[3px] max-mobile:text-[10px] max-mobile:leading-[19px] max-[380px]:text-[9.5px]",
-  spinner:
-    "inline-block size-[13px] shrink-0 rounded-full border-2 border-[color-mix(in_srgb,currentColor_28%,transparent)] border-t-current motion-safe:animate-spin max-mobile:size-[10px]",
-} as const;
-
 export default function WaitingMetric({ view, loading, fallback = false, help }: {
   view: DetailView; loading: boolean; fallback?: boolean; help?: ReactNode;
 }) {
@@ -57,9 +50,8 @@ export default function WaitingMetric({ view, loading, fallback = false, help }:
           <time dateTime={at}>{t(days === 1 ? "detail.wait.recommendOneDay" : "detail.wait.recommendDays", { days })}</time>
         ) : t(days === 1 ? "detail.waitOneDay" : "detail.waitAfterDays", { days })) :
           running ? (preview ? (
-            <span className={loadingClasses.inline}>
-              <span className={loadingClasses.spinner} aria-hidden="true" />
-              <span>{t("common.calculating")}</span>
+            <span className="opacity-45" aria-hidden="true">
+              —
             </span>
           ) : t("detail.wait.running")) :
           previewLabel ?? (label ? text(label) : t("detail.wait.idle"))}

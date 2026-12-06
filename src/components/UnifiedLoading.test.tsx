@@ -159,7 +159,7 @@ describe("staging unified Result and Detail loading", () => {
     expect(html).not.toContain("계산 중...");
   });
 
-  it("mounts Result and Detail immediately at 0ms with button-style spinners in all 4 boxes", () => {
+  it("mounts Result and Detail immediately at 0ms with dimmed panel overlays instead of per-box spinners", () => {
     const html = renderPanels(
       makeCalculator({
         inputLocked: true,
@@ -168,18 +168,21 @@ describe("staging unified Result and Detail loading", () => {
         detailView: { type: "loading" },
       }),
     );
-    expect(html).toContain('data-testid="unified-action-loading"');
+    expect(html).toContain('data-testid="unified-result-loading-overlay"');
+    expect(html).toContain('data-testid="unified-action-placeholder"');
     expect(html).toContain("추천 행동");
     expect(html).toContain('id="detailBox"');
+    expect(html).toContain('data-testid="unified-detail-loading-overlay"');
     expect(html).toContain("SR 15 도달 확률");
     expect(html).toContain("구간 대성공 확률");
     expect(html).toContain("권장 대기");
-    expect(html.match(/계산 중\.\.\./g)).toHaveLength(4);
+    expect(html.match(/계산 중\.\.\./g)).toHaveLength(2);
+    expect(html.match(/\srole="status"/g)).toHaveLength(1);
     expect(html).not.toContain("보유 키트 상태를 MDP로 평가하고 있습니다.");
     expect(html).not.toContain("비교 중");
   });
 
-  it("keeps unified 4-box loading through mid-solve D0 checkpoints without splitting panels", () => {
+  it("keeps dimmed panel overlays through mid-solve D0 checkpoints without splitting panels", () => {
     const html = renderPanels(
       makeCalculator({
         inputLocked: true,
@@ -196,12 +199,14 @@ describe("staging unified Result and Detail loading", () => {
         },
       }),
     );
-    expect(html.match(/계산 중\.\.\./g)).toHaveLength(4);
+    expect(html).toContain('data-testid="unified-result-loading-overlay"');
+    expect(html).toContain('data-testid="unified-detail-loading-overlay"');
+    expect(html.match(/계산 중\.\.\./g)).toHaveLength(2);
     expect(html).not.toContain("read-only-current");
     expect(html).not.toContain("preview-follow-up-status");
   });
 
-  it("immediately shows 4-box loading when recalculating over a retained previous result", () => {
+  it("immediately shows dimmed panel overlays when recalculating over a retained previous result", () => {
     const html = renderPanels(
       makeCalculator({
         inputLocked: true,
@@ -212,10 +217,43 @@ describe("staging unified Result and Detail loading", () => {
         history: {},
       }),
     );
-    expect(html.match(/계산 중\.\.\./g)).toHaveLength(4);
+    expect(html).toContain('data-testid="unified-result-loading-overlay"');
+    expect(html).toContain('data-testid="unified-detail-loading-overlay"');
+    expect(html.match(/계산 중\.\.\./g)).toHaveLength(2);
     expect(html).not.toContain("88.20%");
     expect(html).not.toContain("14.5%");
     expect(html).not.toContain("2일 권장");
+  });
+
+  it("shows dimmed overlay with status when RecommendationContent suspends after solve unlocks", () => {
+    const html = renderPanels(
+      makeCalculator({
+        inputLocked: false,
+        loadingActive: false,
+        resultView: finalResult,
+        detailView: finalDetail,
+      }),
+    );
+    const resultHtml = html.slice(0, html.indexOf('id="detailBox"'));
+    expect(resultHtml).toContain('data-testid="unified-recommendation-fallback-overlay"');
+    expect(resultHtml).toContain("추천 행동");
+    expect(resultHtml).toContain("계산 중...");
+    expect(resultHtml.match(/\srole="status"/g)).toHaveLength(1);
+  });
+
+  it("syncs Result and Detail dimmed overlays when only loading.active is set", () => {
+    const html = renderPanels(
+      makeCalculator({
+        inputLocked: false,
+        loadingActive: true,
+        resultView: finalResult,
+        detailView: finalDetail,
+      }),
+    );
+    expect(html).toContain('data-testid="unified-result-loading-overlay"');
+    expect(html).toContain('data-testid="unified-detail-loading-overlay"');
+    expect(html.match(/계산 중\.\.\./g)).toHaveLength(2);
+    expect(html.match(/\srole="status"/g)).toHaveLength(1);
   });
 
   it("reveals all 3 Detail metrics together once calculation completes", () => {
