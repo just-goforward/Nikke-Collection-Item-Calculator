@@ -167,9 +167,11 @@ describe("stats response compatibility", () => {
     expect(response.status).toBe(200);
     expect(body.levelKitStats).toHaveLength(30);
     expect(body.successAttemptDistribution).toEqual([]);
-    expect(body.summary).toBeDefined();
+    expect(body.summary).toMatchObject({ mostUsedKit: null, mostUsedKitPieces: 0 });
     expect(body.byKit).toBeDefined();
-    expect(body.cumulative).toBeDefined();
+    expect(body.cumulative).toMatchObject({
+      summary: { mostUsedKit: null, mostUsedKitPieces: 0 },
+    });
     expect(body.segmentStats).toBeDefined();
   });
 
@@ -233,19 +235,53 @@ describe("stats response compatibility", () => {
     expect(rejected.status).toBe(403);
   });
 
-  it("returns an ETag and answers matching stats requests with 304", async () => {
+  it("fails closed when a compact stats table is unavailable", async () => {
+    await harness.database.exec("DROP TABLE stats_public_game_day;");
+
+    const response = await fetchStats();
+
+    expect(response.status).toBe(500);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(await response.json()).toEqual({ error: "internal_error" });
+  });
+
+  it("caches ordinary stats requests and bypasses 304 for an uncached refresh", async () => {
     const first = await fetchStats();
     const etag = first.headers.get("ETag");
 
     expect(first.status).toBe(200);
     expect(etag).toMatch(/^W\/"stats-/);
+    expect(first.headers.get("Cache-Control")).toBe("public, max-age=60, s-maxage=60");
 
-    const second = await fetchStats("https://test.example", { "If-None-Match": etag || "" });
+    const headers = { "If-None-Match": etag || "" };
+    const second = await fetchStats("https://test.example", headers);
 
     expect(second.status).toBe(304);
     expect(second.headers.get("ETag")).toBe(etag);
+    expect(second.headers.get("Cache-Control")).toBe("public, max-age=60, s-maxage=60");
     expect(second.headers.get("Access-Control-Allow-Origin")).toBe("https://test.example");
     expect(await second.text()).toBe("");
+
+    const refreshed = await fetchStats("https://test.example", { ...headers, "X-Stats-Refresh": "1" });
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.headers.get("Cache-Control")).toBe("no-store");
+    expect(await refreshed.json()).toEqual(await first.json());
+  });
+
+  it("enforces the origin, read rate limit and quota guard on refresh requests", async () => {
+    const headers = { "X-Stats-Refresh": "1" };
+    expect((await fetchStats("https://not-allowed.example", headers)).status).toBe(403);
+    testEnv.READ_RATE_LIMITER = { limit: async () => ({ success: false }) };
+    try {
+      expect((await fetchStats(undefined, headers)).status).toBe(429);
+    } finally {
+      delete testEnv.READ_RATE_LIMITER;
+    }
+
+    await setGuardAction("hard_stop");
+    const response = await fetchStats(undefined, headers);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "telemetry_budget_disabled", retryable: false });
   });
 
   it("answers preflight only for an allowed browser origin", async () => {
@@ -254,6 +290,7 @@ describe("stats response compatibility", () => {
 
     expect(allowed.status).toBe(204);
     expect(allowed.headers.get("Access-Control-Allow-Origin")).toBe("https://test.example");
+    expect(allowed.headers.get("Access-Control-Allow-Headers")).toBe("Content-Type");
     expect(rejected.status).toBe(403);
   });
 });

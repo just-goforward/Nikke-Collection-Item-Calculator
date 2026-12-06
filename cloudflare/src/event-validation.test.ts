@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { failAfterUses, greatSuccessState } from "../../shared/game";
 import {
   ACTIVE_SUPPLY_FORECAST_BASE_PROFILE_ID,
   ACTIVE_SUPPLY_FORECAST_ID,
@@ -315,6 +316,50 @@ describe("supply forecast identity validation", () => {
 });
 
 describe("kit-result attempt probability contract", () => {
+  const certainSuccessCases = [
+    ...Array.from({ length: 15 }, (_, level) => ["R", "yellow", level] as const),
+    ...[4, 9, 14].map((level) => ["R", "purple", level] as const),
+    ...[4, 9, 14].map((level) => ["SR", "yellow", level] as const),
+  ];
+
+  it.each(certainSuccessCases)("rejects no great success when guaranteed for %s %s level %i", (grade, kit, level) => {
+    const start = { grade, level, exp: 0 };
+    const payload = kitPayload({
+      start,
+      kit,
+      stockBefore: { blue: 0, purple: 0, yellow: 0, [kit]: 10 },
+      resultState: failAfterUses(start, kit, 1),
+    });
+    expectHttpError(() => validateTestPayload(payload), "impossible_no_great_success");
+  });
+
+  it.each(certainSuccessCases)("rejects success after attempt one when guaranteed for %s %s level %i", (grade, kit, level) => {
+    const start = { grade, level, exp: 0 };
+    const payload = kitPayload({
+      start,
+      kit,
+      recommendedUses: 2,
+      outcome: "great_success",
+      successAttempt: 2,
+      stockBefore: { blue: 0, purple: 0, yellow: 0, [kit]: 20 },
+      resultState: greatSuccessState(start),
+    });
+    expectHttpError(() => validateTestPayload(payload), "impossible_success_attempt");
+  });
+
+  it.each(certainSuccessCases)("accepts guaranteed success on attempt one for %s %s level %i", (grade, kit, level) => {
+    const start = { grade, level, exp: 0 };
+    const payload = kitPayload({
+      start,
+      kit,
+      outcome: "great_success",
+      successAttempt: 1,
+      stockBefore: { blue: 0, purple: 0, yellow: 0, [kit]: 10 },
+      resultState: greatSuccessState(start),
+    });
+    expect(validateTestPayload(payload)).toMatchObject({ event: { outcome: "great_success", successAttempt: 1 } });
+  });
+
   it("accepts a recommendation whose final failed attempt reaches the next level", () => {
     expect(
       validateTestPayload(

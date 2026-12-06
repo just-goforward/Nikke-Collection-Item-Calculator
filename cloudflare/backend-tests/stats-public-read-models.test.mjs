@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { commitSubmission } from "../src/event-commit.ts";
 import { kitResultAggregateStatement } from "../src/kit-result-aggregate.ts";
+import { handleCompactStats, handleStats } from "../src/stats-read.ts";
 import { SQLiteD1 } from "./sqlite-d1.mjs";
 
 function fixture(t) {
@@ -16,6 +17,73 @@ function fixture(t) {
   return db;
 }
 function row(db, sql) { return { ...db.sqlite.prepare(sql).get() }; }
+
+function statsRequest(t, db) {
+  const now = "2026-10-21T12:00:00.000Z";
+  t.mock.method(Date, "now", () => Date.parse(now));
+  return [new Request("https://nikkecollection.com/api/stats"), {
+    DB: db,
+    ALLOWED_ORIGINS: "https://nikkecollection.com",
+    READ_RATE_LIMITER: { limit: async () => ({ success: true }) },
+    USAGE_GUARD_DB: { prepare: () => ({ first: async () => ({
+      action: "normal",
+      observed_at: now,
+      period_start: "2026-10-01T00:00:00.000Z",
+      period_end: "2026-11-01T00:00:00.000Z",
+      evidence_hash: "a".repeat(64),
+    }) }) },
+  }];
+}
+
+test("compact and raw readers return the same public payload across date bases", async (t) => {
+  const db = fixture(t);
+  db.sqlite.exec(`
+    INSERT INTO event_aggregates_game_day VALUES('2026-10-20','SR',9,0,'purple',2,'no_great_success',0,4,8,0,3);
+  `);
+  const args = statsRequest(t, db);
+  const compact = await handleCompactStats(...args);
+  const raw = await handleStats(...args);
+  const body = await compact.json();
+  assert.equal(compact.headers.get("ETag"), raw.headers.get("ETag"));
+  assert.deepEqual(body, await raw.json());
+  assert.deepEqual(body.summary, {
+    events: 9, attempts: 16, greatSuccesses: 3, greatSuccessRate: 3 / 16,
+    todayEvents: 3, todayAttempts: 6, todayGreatSuccesses: 3,
+    mostUsedKit: "blue", mostUsedKitPieces: 80,
+  });
+});
+
+test("a write between D1 round trips cannot split the totals and game-day snapshots", async (t) => {
+  const db = fixture(t);
+  const args = statsRequest(t, db);
+  let settled = false;
+  async function settleAfter(result) {
+    if (!settled) {
+      settled = true;
+      db.sqlite.exec(`
+        UPDATE event_aggregates_game_day SET events=4, attempts=8, great_successes=4
+        WHERE date_key='2026-10-21';
+      `);
+    }
+    return result;
+  }
+  function interleave(statement) {
+    return {
+      ...statement,
+      bind: (...values) => interleave(statement.bind(...values)),
+      all: () => settleAfter(statement.all()),
+    };
+  }
+  const prepare = db.prepare.bind(db);
+  const batch = db.batch.bind(db);
+  db.prepare = (sql) => interleave(prepare(sql));
+  db.batch = (statements) => settleAfter(batch(statements));
+
+  const before = await (await handleCompactStats(...args)).json();
+  const after = await (await handleCompactStats(...args)).json();
+  assert.deepEqual([before.summary.events, before.summary.todayEvents], [5, 3]);
+  assert.deepEqual([after.summary.events, after.summary.todayEvents], [6, 4]);
+});
 
 test("compact legacy read models preserve cumulative totals and the separate current game-day basis", (t) => {
   const db = fixture(t);
