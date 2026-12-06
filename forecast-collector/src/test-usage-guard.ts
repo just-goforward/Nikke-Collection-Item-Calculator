@@ -8,7 +8,8 @@ export async function seedNormalUsageGuard(db: D1Database | undefined, nowMs = D
          observed_at TEXT NOT NULL,
          period_start TEXT NOT NULL,
          period_end TEXT NOT NULL,
-         evidence_hash TEXT NOT NULL
+         evidence_hash TEXT NOT NULL,
+         release_pending INTEGER NOT NULL DEFAULT 0
        )`,
     )
     .run();
