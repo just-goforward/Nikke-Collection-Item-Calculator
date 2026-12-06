@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: "7,37 * * * *"
   workflow_dispatch:
+    inputs:
+      send_test_embed:
+        description: "Send one test Korean Discord embed without failing or triggering emergency stop"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   actions: write
@@ -340,7 +346,7 @@ jobs:
           echo "Requested protected emergency action \`$EMERGENCY_ACTION\`; cloudflare-production approval remains required." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Send direct Discord runtime budget alert
-        if: always() && steps.action.outputs.alert == 'true'
+        if: always() && (steps.action.outputs.alert == 'true' || (github.event_name == 'workflow_dispatch' && inputs.send_test_embed == true))
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_FORECAST_BOT_TOKEN }}
           DISCORD_ALERT_CHANNEL_ID: ${{ vars.DISCORD_FORECAST_ALERT_CHANNEL_ID }}
@@ -349,23 +355,31 @@ jobs:
           CURRENT_PERCENT: ${{ steps.budget.outputs.current_percent || '' }}
           PROJECTED_PERCENT: ${{ steps.budget.outputs.projected_percent || '' }}
           REASONS: ${{ steps.action.outputs.reasons }}
+          IS_TEST_EMBED: ${{ steps.action.outputs.alert != 'true' && github.event_name == 'workflow_dispatch' && inputs.send_test_embed == true }}
         shell: bash
         run: |
           set -euo pipefail
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           current_display=$([[ -n "$CURRENT_PERCENT" ]] && printf '%s%%' "$CURRENT_PERCENT" || printf '측정 불가')
           projected_display=$([[ -n "$PROJECTED_PERCENT" ]] && printf '%s%%' "$PROJECTED_PERCENT" || printf '측정 불가')
+          title="D1 런타임 예산 경고"
+          reasons_display="$REASONS"
+          if [[ "$IS_TEST_EMBED" == "true" ]]; then
+            title="D1 런타임 예산 경고 (테스트)"
+            reasons_display="manual_test_embed"
+          fi
           payload=$(jq -n \
+            --arg title "$title" \
             --arg guard "$GUARD_EFFECTIVE_ACTION" \
             --arg budget "$BUDGET_ACTION" \
             --arg current "$current_display" \
             --arg projected "$projected_display" \
-            --arg reasons "$REASONS" \
+            --arg reasons "$reasons_display" \
             --arg run_url "$run_url" \
             '{
               allowed_mentions: { parse: [] },
               embeds: [{
-                title: "D1 런타임 예산 경고",
+                title: $title,
                 description: (
                   "Usage Guard: **" + $guard + "**\n" +
                   "측정 단계: **" + $budget + "**\n" +
