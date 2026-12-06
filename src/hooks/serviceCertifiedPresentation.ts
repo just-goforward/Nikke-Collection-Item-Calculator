@@ -4,6 +4,7 @@ import { REQUIRED_EXP } from "../../shared/game";
 import { conditionalCurrent } from "../../shared/conditionalCurrent";
 import type { ServiceH14Output } from "../serviceH14/types";
 import { message } from "../i18n/locale";
+import { isGuaranteedSuccess } from "../lib/guaranteedSuccess";
 import type { SolverInput } from "../types";
 import type { DetailView, ResultView } from "../ui-types";
 import { formatReadablePercent } from "../view-models/detailMetrics";
@@ -282,6 +283,8 @@ function serviceCertifiedBaseViews(
       type: "recommendation",
       kit: action.kit,
       count: action.run.count,
+      ...(isGuaranteedSuccess(input.start, action.kit, action.run.noGreatSuccessProbability)
+        ? { guaranteedSuccess: true } : {}),
       ...(value.final && output.status === "incomplete" && value.interruption ? {stockOnlyAction:true as const} : {}),
       ...((value.output.adaptive || adaptiveShell) && action.run.count > 1
         ? { batchAction: true as const } : {}),

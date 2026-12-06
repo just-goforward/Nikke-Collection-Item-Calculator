@@ -2,6 +2,7 @@ import { aggregateBStats } from "../lib/statsRuntime";
 import { useCallback } from "react";
 import { capturePreparedOutcome } from "../analytics/acceptedOutcome";
 import { message } from "../i18n/locale";
+import { isGuaranteedSuccess } from "../lib/guaranteedSuccess";
 import { setVolatileOutcomeRecovery as setLegacyOutcomeRecovery } from "../lib/volatileSession";
 import type { SolverInput } from "../types";
 import type { RecommendationAction } from "../ui-types";
@@ -145,7 +146,8 @@ export function useOutcomeApplication(options: OutcomeApplicationOptions) {
         terminalSuccessContextRef,
       };
       const prepared = prepareOutcome(currentOptions);
-      if (!prepared || (latestResultRef.current?.certified && outcome === "fail" && prepared.run.noGreatSuccessProbability === 0)) return null;
+      if (!prepared || (outcome === "fail" && isGuaranteedSuccess(
+        prepared.startSnapshot, prepared.best.firstAction, prepared.run.noGreatSuccessProbability))) return null;
       // The adaptive residual picker still offers Cancel. Capture this B batch
       // only when its owner explicitly confirms a known or unknown attempt.
       if (!(aggregateBStats && prepared.adaptiveBatch && outcome === "success" && prepared.run.count > 1))

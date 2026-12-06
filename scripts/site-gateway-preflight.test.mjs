@@ -234,6 +234,80 @@ test("events preflight uses backend CORS without expanding gateway write authori
   });
 });
 
+test("GET /api/stats refresh bypasses caches only for same-origin requests", async (t) => {
+  const statsUrl = `${production}/api/stats`;
+  const conditional = { "If-None-Match": '"stale"', "If-Modified-Since": "Sun, 06 Dec 2026 00:00:00 GMT" };
+  const upstreamCache = "public, max-age=60, stale-while-revalidate=300";
+
+  function statsGateway(onFetch) {
+    const calls = [];
+    return {
+      calls,
+      env: { ASSETS, STATS_PUBLIC: { async fetch(request, init) {
+        calls.push({ request, init });
+        onFetch?.(request, init);
+        return Response.json({ ok: true }, { headers: { "Cache-Control": upstreamCache, ETag: '"fresh"' } });
+      } } },
+    };
+  }
+
+  await t.test("same-origin refresh drops validators, forces no-store and marks the fresh read", async () => {
+    for (const headers of [
+      { "Sec-Fetch-Site": "same-origin", Origin: production },
+      { "Sec-Fetch-Site": "same-origin" },
+      {},
+    ]) {
+      const { calls, env } = statsGateway();
+      const response = await gateway.fetch(new Request(statsUrl, {
+        headers: { Accept: "application/json", "X-Stats-Refresh": "1", ...conditional, ...credentials, ...headers },
+      }), env);
+      assert.equal(response.status, 200);
+      assert.equal(calls.length, 1);
+      const [{ request, init }] = calls;
+      assert.deepEqual(init, { cache: "no-store" });
+      assert.equal(request.headers.has("If-None-Match"), false);
+      assert.equal(request.headers.has("If-Modified-Since"), false);
+      for (const header of Object.keys(credentials)) assert.equal(request.headers.has(header), false);
+      assert.equal(response.headers.get("Cache-Control"), "no-store");
+      assert.equal(response.headers.get("X-Stats-Fresh-Read"), "1");
+      assert.deepEqual(await response.json(), { ok: true });
+    }
+  });
+
+  await t.test("cross-origin refresh is stripped and proxied like an ordinary read", async () => {
+    for (const headers of [
+      { "Sec-Fetch-Site": "cross-site", Origin: "https://untrusted.example" },
+      { "Sec-Fetch-Site": "same-site", Origin: staging },
+      { Origin: "https://untrusted.example" },
+      { "Sec-Fetch-Site": "cross-site" },
+    ]) {
+      const { calls, env } = statsGateway();
+      const response = await gateway.fetch(new Request(statsUrl, {
+        headers: { "X-Stats-Refresh": "1", ...conditional, ...headers },
+      }), env);
+      assert.equal(calls.length, 1);
+      const [{ request, init }] = calls;
+      assert.equal(init, undefined);
+      assert.equal(request.headers.has("X-Stats-Refresh"), false);
+      assert.equal(request.headers.get("If-None-Match"), conditional["If-None-Match"]);
+      assert.equal(response.headers.get("Cache-Control"), upstreamCache);
+      assert.equal(response.headers.has("X-Stats-Fresh-Read"), false);
+    }
+  });
+
+  await t.test("ordinary GET keeps validators and upstream caching", async () => {
+    const { calls, env } = statsGateway();
+    const response = await gateway.fetch(new Request(statsUrl, { headers: conditional }), env);
+    const [{ request, init }] = calls;
+    assert.equal(init, undefined);
+    assert.equal(request.headers.get("If-None-Match"), conditional["If-None-Match"]);
+    assert.equal(request.headers.get("If-Modified-Since"), conditional["If-Modified-Since"]);
+    assert.equal(response.headers.get("Cache-Control"), upstreamCache);
+    assert.equal(response.headers.get("ETag"), '"fresh"');
+    assert.equal(response.headers.has("X-Stats-Fresh-Read"), false);
+  });
+});
+
 test("v3 decision preflight preserves legacy CORS but retires without fallback in the named profile", async () => {
   const original = preflight(`${staging}/api/decision-events`, credentials);
   let legacyCalls = 0;

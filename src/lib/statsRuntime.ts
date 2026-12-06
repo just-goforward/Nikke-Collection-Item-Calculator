@@ -105,7 +105,7 @@ export function statsRuntimeMode(): StatsRuntimeMode {
   if (productionBStats && (window.location.origin !== SITE_ORIGIN ||
       !/^\/(?:en\/|ja\/)?$/.test(window.location.pathname))) return "disabled";
   const params = new URLSearchParams(window.location.search);
-  if (params.getAll("demoStats").includes("1")) return "demo";
+  if (!productionBStats && params.getAll("demoStats").includes("1")) return "demo";
   if (productionBStats && params.has("statsEnv")) return "disabled";
   if (params.get("statsEnv") === "disabled") return "disabled";
   if (isLocalHost(window.location.hostname)) return "disabled";

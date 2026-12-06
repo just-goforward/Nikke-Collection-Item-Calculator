@@ -6,7 +6,7 @@ import type { StatsSubmissionEvent } from "../lib/statsSubmissionQueue";
 export type CalculatorStats = {
   statsView: StatsView;
   queueStatsEvent: (event: StatsSubmissionEvent, reportId?: string) => void;
-  markSubmitted: () => void;
+  markSubmitted: (eventId?: string) => void;
   retryStats: () => void;
 };
 

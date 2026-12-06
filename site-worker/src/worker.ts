@@ -6,7 +6,7 @@ import { createForecastEndpoint, type ForecastEnv } from "./forecast";
 import { tokensMatch, validProbeSecret } from "./probe-auth";
 
 const forecastEndpoint = createForecastEndpoint();
-type FetchBinding = { fetch(request: Request): Promise<Response> };
+type FetchBinding = { fetch(request: Request, init?: RequestInit): Promise<Response> };
 
 export type SiteEnv = ForecastEnv & {
   ASSETS: FetchBinding;
@@ -50,12 +50,17 @@ async function proxy(
   request: Request,
   binding: FetchBinding | undefined,
   noStore: boolean,
+  freshRead = false,
 ): Promise<Response> {
   if (!binding) return errorResponse(503, "service_not_configured");
   const headers = new Headers(request.headers);
   headers.delete("Cookie");
   headers.delete("Authorization");
   headers.delete("Proxy-Authorization");
+  if (freshRead) {
+    headers.delete("If-None-Match");
+    headers.delete("If-Modified-Since");
+  }
   const url = new URL(request.url);
   const decision = DECISION_ENDPOINTS.has(url.pathname);
   if (decision) {
@@ -66,10 +71,13 @@ async function proxy(
   }
   try {
     const forwardedRequest = new Request(request, { headers, redirect: "manual" });
-    const response = await binding.fetch(decision ? new Request(url, forwardedRequest) : forwardedRequest);
+    const response = freshRead
+      ? await binding.fetch(forwardedRequest, { cache: "no-store" })
+      : await binding.fetch(decision ? new Request(url, forwardedRequest) : forwardedRequest);
     const forwarded = privateResponse(response, noStore);
     for (const name of ["Set-Cookie", "Cookie", "Authorization", "Proxy-Authorization"])
       forwarded.headers.delete(name);
+    if (freshRead) forwarded.headers.set("X-Stats-Fresh-Read", "1");
     return forwarded;
   } catch (error) {
     // Never log request headers, personal data, or upstream exception details: only the
@@ -147,6 +155,17 @@ export default {
       const binding = path === "/api/stats" || path === "/api/outcome-summary"
         ? env.STATS_PUBLIC ?? env.STATS
         : env.STATS_INGEST ?? env.STATS;
+      if (path === "/api/stats" && request.method === "GET" && request.headers.has("X-Stats-Refresh")) {
+        const url = new URL(request.url);
+        const secFetchSite = request.headers.get("Sec-Fetch-Site");
+        const origin = request.headers.get("Origin");
+        const sameOrigin = (!secFetchSite || secFetchSite === "same-origin") && (!origin || origin === url.origin);
+        if (sameOrigin && request.headers.get("X-Stats-Refresh") === "1")
+          return proxy(request, binding, true, true);
+        const headers = new Headers(request.headers);
+        headers.delete("X-Stats-Refresh");
+        return proxy(new Request(request, { headers }), binding, false);
+      }
       return proxy(request, binding, request.method !== "GET");
     }
     // No wildcard proxy, public diagnostic/health endpoints, or API-to-SPA fallback.

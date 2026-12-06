@@ -88,7 +88,7 @@ function useStatsSubmissionCleanup(providerRef: { current: TurnstileTokenProvide
   );
 }
 
-export function useStatsSubmission(onKitResultCommitted: () => void) {
+export function useStatsSubmission(onKitResultCommitted: (eventId: string) => void) {
   const callbackRef = useRef(onKitResultCommitted);
   const providerRef = useRef<TurnstileTokenProvider | null>(null);
   const providerSiteKeyRef = useRef<string | null>(null);
@@ -157,7 +157,7 @@ export function useStatsSubmission(onKitResultCommitted: () => void) {
             );
           }
           warnedEventIdsRef.current.delete(envelope.eventId);
-          if (envelope.event.kind === "kit_result") callbackRef.current();
+          if (envelope.event.kind === "kit_result") callbackRef.current(envelope.eventId);
         })
         .catch(async (error) => {
           if (error instanceof StatsSubmissionError && !error.retryable) {

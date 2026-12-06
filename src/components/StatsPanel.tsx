@@ -56,18 +56,43 @@ function StatsPanelFailure({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+function StatsReceipt({ onDismiss }: { onDismiss: () => void }) {
+  const { t } = useI18n();
+  return (
+    <div className={classes.receipt} role="status">
+      <span>{t("stats.receipt")}</span>
+      <button
+        aria-label={t("stats.dismissReceipt")}
+        className={classes.receiptDismiss}
+        type="button"
+        onClick={onDismiss}
+      >
+        <span aria-hidden="true">×</span>
+      </button>
+    </div>
+  );
+}
+
 export default function StatsPanel({ onRetry, renderContent = true, view }: StatsPanelProps) {
   const { t } = useI18n();
   const [StatsPanelBody, setStatsPanelBody] = useState(createStatsPanelBody);
+  const [dismissedReceiptId, setDismissedReceiptId] = useState<string | null>(null);
   const retryStatsPanelBody = useCallback(() => {
     statsPanelBodyLoad = null;
     setStatsPanelBody(createStatsPanelBody());
   }, []);
+  const receiptId = view.receiptId;
   return (
     <section id="globalStatsPanel" className={classes.panel} hidden={view.type === "hidden"}>
       <div className={`${classes.heading} ${classes.headingStatic}`}>
         <h2>{t("stats.title")}</h2>
+        {view.type === "stats" && view.sample ? (
+          <span className={classes.sampleBadge}>{t("stats.sampleData")}</span>
+        ) : null}
       </div>
+      {receiptId && receiptId !== dismissedReceiptId ? (
+        <StatsReceipt onDismiss={() => setDismissedReceiptId(receiptId)} />
+      ) : null}
       {renderContent ? (
         <LazySectionErrorBoundary
           name="StatsPanelBody"

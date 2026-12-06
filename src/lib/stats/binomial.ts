@@ -15,7 +15,7 @@ export function wilsonInterval(successes: number, attempts: number, z = 1.96): W
   const margin = (z * Math.sqrt((p * (1 - p) + z2 / (4 * n)) / n)) / denominator;
 
   return {
-    high: Math.min(1, center + margin),
-    low: Math.max(0, center - margin),
+    high: k === n ? 1 : Math.min(1, center + margin),
+    low: k === 0 ? 0 : Math.max(0, center - margin),
   };
 }

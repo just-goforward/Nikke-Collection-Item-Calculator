@@ -61,6 +61,8 @@ const classes = {
   actionBarCalculate: "mode-calculate grid-cols-[68px_1fr]",
   actionBarOutcome:
     "mode-outcome outcome-ring mx-1 mb-1.5 mt-1 grid-cols-2 rounded-card border-2 border-yellow-kit bg-outcome text-outcome-text",
+  actionBarOutcomeSingle:
+    "mode-outcome outcome-ring mx-1 mb-1.5 mt-1 grid-cols-1 rounded-card border-2 border-yellow-kit bg-outcome text-outcome-text",
   actionBarConvert: "mode-convert grid-cols-1",
   actionChangeNote:
     "change-note col-span-full m-0 text-center text-[11.5px] font-semibold leading-[1.45] text-outcome-text",
@@ -117,6 +119,7 @@ type MobileTabsProps = {
 };
 
 function toolbarModeClass(mode: string) {
+  if (mode.includes("mode-outcome-single")) return classes.actionBarOutcomeSingle;
   if (mode.includes("mode-outcome")) return classes.actionBarOutcome;
   if (mode.includes("mode-convert")) return classes.actionBarConvert;
   return classes.actionBarCalculate;
@@ -263,12 +266,14 @@ function failOutcomeChoice(args: OutcomeChoiceArgs) {
 function MobileOutcomeActionBar({
   onOutcome,
   onPendingOutcomeChange,
-  pendingOutcome,
+  pendingOutcome: requestedOutcome,
   view,
 }: Pick<MobileActionBarProps, "onOutcome" | "onPendingOutcomeChange" | "pendingOutcome"> & {
   view: Extract<ResultView, { type: "recommendation" }>;
 }) {
   const { t } = useI18n();
+  const guaranteedSuccess = view.guaranteedSuccess === true;
+  const pendingOutcome = guaranteedSuccess && requestedOutcome === "fail" ? null : requestedOutcome;
   const armOutcome = (outcome: "success" | "fail") => {
     onPendingOutcomeChange(outcome);
   };
@@ -286,11 +291,14 @@ function MobileOutcomeActionBar({
     view,
   };
   const successButton = successOutcomeChoice(choiceArgs);
-  const failButton = failOutcomeChoice(choiceArgs);
+  const failButton = guaranteedSuccess
+    ? pendingOutcome === "success" ? cancelOutcomeChoice(choiceArgs) : null
+    : failOutcomeChoice(choiceArgs);
   const preview = adaptiveShell;
+  const single = guaranteedSuccess && pendingOutcome === null;
 
   return (
-    <MobileToolbar mode={`mode-outcome ${pendingOutcome ? "is-holding-ring" : ""}`}>
+    <MobileToolbar mode={`mode-outcome ${single ? "mode-outcome-single" : ""} ${pendingOutcome ? "is-holding-ring" : ""}`}>
       {!preview && view.stockOnlyAction && <p className={classes.actionChangeNote}>{t("result.stockOnlyAction")}</p>}
       <p className={classes.actionChangeNote}>{preview
         ? t("result.conditionalOutcomePrompt")

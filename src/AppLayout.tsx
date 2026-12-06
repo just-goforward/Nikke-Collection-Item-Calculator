@@ -620,7 +620,9 @@ export function AppShell({
             onThemeModeChange={onThemeModeChange}
             onViewTabChange={onViewTabChange}
           />
-          <MobileHeader feedback={stateFeedback} state={inputPanels.state.state} />
+          {mobileTab === "stats" ? null : (
+            <MobileHeader feedback={stateFeedback} state={inputPanels.state.state} />
+          )}
           <Workspace
             inputPanels={inputPanels}
             mobileTab={mobileTab}

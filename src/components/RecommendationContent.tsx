@@ -63,6 +63,8 @@ const classes = {
     "outcome-caption m-0 flex min-h-[18px] self-center flex-wrap items-center justify-center text-balance text-center text-[10.5px] font-semibold leading-[1.2] text-muted [overflow-wrap:anywhere] [word-break:keep-all]",
   outcomeCaptionStage: "outcome-caption-stage grid min-h-[26px] min-[1004px]:min-h-[18px]",
   outcomeChoiceCaptions: "grid grid-cols-2 gap-2",
+  outcomeSingleCaption: "grid grid-cols-1",
+  outcomeSingleButton: "outcome-buttons grid grid-cols-1",
   outcomeCaptionLayer: "col-start-1 row-start-1",
   convertActionGroup: "grid justify-self-end w-[min(180px,100%)]",
   convertButton: "convert-button bg-primary text-ice",
@@ -329,28 +331,33 @@ function PendingOutcomeCaption({
 function OutcomeCaptionStage({
   activeOutcome,
   failPreview,
+  guaranteedSuccess = false,
   successPreview,
 }: {
   activeOutcome: "success" | "fail" | null;
   failPreview: OutcomePreview;
+  guaranteedSuccess?: boolean;
   successPreview: OutcomePreview;
 }) {
+  const outcomes = guaranteedSuccess ? (["success"] as const) : (["success", "fail"] as const);
   return (
     <div className={classes.outcomeCaptionStage}>
       <div
         aria-hidden={activeOutcome !== null}
-        className={`${classes.outcomeChoiceCaptions} ${classes.outcomeCaptionLayer} ${
+        className={`${guaranteedSuccess ? classes.outcomeSingleCaption : classes.outcomeChoiceCaptions} ${classes.outcomeCaptionLayer} ${
           activeOutcome === null ? "" : "invisible"
         }`}
       >
         <strong className={`${classes.outcomeChoiceCaption} text-text-strong`}>
           <OutcomePreviewCaption preview={successPreview} />
         </strong>
-        <strong className={`${classes.outcomeChoiceCaption} text-text-strong`}>
-          <OutcomePreviewCaption preview={failPreview} />
-        </strong>
+        {guaranteedSuccess ? null : (
+          <strong className={`${classes.outcomeChoiceCaption} text-text-strong`}>
+            <OutcomePreviewCaption preview={failPreview} />
+          </strong>
+        )}
       </div>
-      {(["success", "fail"] as const).map((outcome) => {
+      {outcomes.map((outcome) => {
         const active = outcome === activeOutcome;
         return (
           <p
@@ -406,19 +413,22 @@ function ConvertRecommendation({ onConvert, transition, onTransitionComplete, di
 function OutcomeActionButtons({
   disabled,
   failPreview,
-  pendingOutcome,
+  guaranteedSuccess,
+  pendingOutcome: requestedOutcome,
   successPreview,
   onOutcome,
   onPendingOutcomeChange,
 }: {
   disabled: boolean;
   failPreview: OutcomePreview;
+  guaranteedSuccess: boolean;
   pendingOutcome: "success" | "fail" | null;
   successPreview: OutcomePreview;
   onOutcome: (outcome: "success" | "fail") => void;
   onPendingOutcomeChange: (outcome: "success" | "fail" | null) => void;
 }) {
   const { t } = useI18n();
+  const pendingOutcome = guaranteedSuccess && requestedOutcome === "fail" ? null : requestedOutcome;
   const armOutcome = (outcome: "success" | "fail") => {
     if (disabled) return;
     onPendingOutcomeChange(outcome);
@@ -453,6 +463,30 @@ function OutcomeActionButtons({
         <OutcomeCaptionStage
           activeOutcome="success"
           failPreview={failPreview}
+          guaranteedSuccess={guaranteedSuccess}
+          successPreview={successPreview}
+        />
+      </div>
+    );
+  }
+
+  if (guaranteedSuccess) {
+    return (
+      <div className={classes.outcomeActionGroup}>
+        <div className={classes.outcomeSingleButton}>
+          <button
+            className={`${classes.outcomeButton} ${classes.successButton}`}
+            type="button"
+            disabled={disabled}
+            onClick={() => armOutcome("success")}
+          >
+            <AlignedText alignmentRole="action">{t("common.superSuccessYes")}</AlignedText>
+          </button>
+        </div>
+        <OutcomeCaptionStage
+          activeOutcome={null}
+          failPreview={failPreview}
+          guaranteedSuccess
           successPreview={successPreview}
         />
       </div>
@@ -564,6 +598,7 @@ export default function RecommendationContent({
         <OutcomeActionButtons
           disabled={outcomeDisabled}
           failPreview={view.failPreview}
+          guaranteedSuccess={view.guaranteedSuccess === true}
           pendingOutcome={pendingOutcome}
           successPreview={view.successPreview}
           onOutcome={onOutcome}

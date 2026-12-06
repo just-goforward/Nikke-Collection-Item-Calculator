@@ -3,6 +3,7 @@ import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { AppShell } from "../AppLayout";
 import { I18nProvider } from "../i18n/locale";
+import { koMessages } from "../i18n/messages.ko";
 import {
   isMobileOutcomePanelVisible,
   MobileActionBar,
@@ -25,7 +26,11 @@ const emptyMessage = { key: "result.emptyLead" as const };
 const emptyView: ResultView = { type: "empty", message: emptyMessage };
 const idleLoading = { active: false, text: emptyMessage };
 
-function renderShell(mobileTab: MobileTab, view: ResultView) {
+function renderShell(
+  mobileTab: MobileTab,
+  view: ResultView,
+  pendingOutcome: "success" | "fail" | null = null,
+) {
   const outcomePanelVisible = isMobileOutcomePanelVisible({
     view,
     loading: idleLoading,
@@ -81,7 +86,7 @@ function renderShell(mobileTab: MobileTab, view: ResultView) {
           onOutcome: noop,
           onPendingOutcomeChange: noop,
           onReset: noop,
-          pendingOutcome: null,
+          pendingOutcome,
           view,
         }),
         mobileOutcomePanelVisible: outcomePanelVisible,
@@ -120,5 +125,27 @@ describe("MobileBottomBar outcome panel visibility across tabs", () => {
     const inputHtml = renderShell("input", emptyView);
     expect(inputHtml).toContain('data-outcome-panel="hidden"');
     expect(inputHtml).toContain("mode-calculate");
+  });
+
+  it("hides the calculator status strip on the stats tab but keeps the tab navigation", () => {
+    const statsHtml = renderShell("stats", emptyView);
+    expect(statsHtml).not.toContain("mobile-status-strip");
+    expect(statsHtml).toContain("mobile-tab-stats");
+    expect(renderShell("input", emptyView)).toContain("mobile-status-strip");
+  });
+
+  it("offers only the Super Success confirmation when failure is impossible", () => {
+    const guaranteed: ResultView = { ...recommendationView, guaranteedSuccess: true };
+    const idle = renderShell("result", guaranteed);
+    expect(idle).toContain(koMessages["common.superSuccessYes"]);
+    expect(idle).not.toContain(koMessages["common.superSuccessNo"]);
+
+    const armed = renderShell("result", guaranteed, "success");
+    expect(armed).toContain(koMessages["common.superSuccessYesConfirm"]);
+    expect(armed).toContain(koMessages["common.cancel"]);
+
+    const staleFail = renderShell("result", guaranteed, "fail");
+    expect(staleFail).not.toContain(koMessages["common.superSuccessNoConfirm"]);
+    expect(staleFail).not.toContain(koMessages["common.superSuccessNo"]);
   });
 });

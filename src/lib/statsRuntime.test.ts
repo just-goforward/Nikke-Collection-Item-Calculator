@@ -21,3 +21,23 @@ it("enables the enrolled stats endpoint on localized production roots, not previ
   location.pathname = "/preview/ja/";
   expect(statsSubmissionConfig()).toBeNull();
 });
+
+async function statsModeFor(url: string, productionB: boolean) {
+  vi.stubEnv("BASE_URL", "/");
+  vi.stubGlobal("__PRODUCTION_ROOT_SITE__", productionB);
+  vi.stubGlobal("__PRODUCTION_B_STATS_ENABLED__", productionB);
+  vi.stubGlobal("window", { location: new URL(url) });
+  const { statsRuntimeMode } = await import("./statsRuntime");
+  return statsRuntimeMode();
+}
+
+it("never enters demo mode on the production B origin", async () => {
+  for (const path of ["/", "/en/", "/ja/"]) {
+    vi.resetModules();
+    expect(await statsModeFor(`https://nikkecollection.com${path}?demoStats=1`, true)).toBe("production");
+  }
+});
+
+it("keeps demo mode available on a local build", async () => {
+  expect(await statsModeFor("http://localhost:5173/?demoStats=1", false)).toBe("demo");
+});

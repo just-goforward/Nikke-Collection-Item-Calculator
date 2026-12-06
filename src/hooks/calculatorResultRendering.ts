@@ -1,6 +1,7 @@
 import { adaptiveShell } from "../lib/rootCandidate";
 import { type Dispatch, type SetStateAction, useCallback } from "react";
 import { message } from "../i18n/locale";
+import { isGuaranteedSuccess } from "../lib/guaranteedSuccess";
 import { transition } from "../solver/domain";
 import type { Grade } from "../types";
 import type { DetailView, RecommendationAction, ResultView, ValidationView } from "../ui-types";
@@ -138,6 +139,8 @@ export function useCalculatorResultRendering({
         type: "recommendation",
         kit: best.firstAction,
         count: run.count,
+        ...(isGuaranteedSuccess(result.input.start, best.firstAction, best.run?.noGreatSuccessProbability)
+          ? { guaranteedSuccess: true } : {}),
         failPreview: makeOutcomePreview(result.input.start, run.fail),
         successPreview: makeOutcomePreview(result.input.start, run.success),
       }, previousAction, actionTransitionIdRef));

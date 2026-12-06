@@ -29,7 +29,7 @@ import {
 } from "./messages.ko";
 
 export type AppLocale = SiteLocale;
-type CountUnit = "attempt" | "input" | "person" | "piece" | "state" | "use";
+type CountUnit = "attempt" | "input" | "person" | "piece" | "report" | "state" | "superSuccess" | "use";
 
 const LOCALE_FONT_LINK_ID = "locale-font-stylesheet";
 const LOCALE_FONT_LOAD_TIMEOUT_MS = 5_000;
@@ -62,7 +62,9 @@ const UNIT_LABELS: Record<AppLocale, Record<CountUnit, readonly [string, string]
     input: ["입력", "입력"],
     person: ["명", "명"],
     piece: ["개", "개"],
+    report: ["건", "건"],
     state: ["개 상태", "개 상태"],
+    superSuccess: ["회", "회"],
     use: ["회", "회"],
   },
   en: {
@@ -70,7 +72,9 @@ const UNIT_LABELS: Record<AppLocale, Record<CountUnit, readonly [string, string]
     input: ["input", "inputs"],
     person: ["Commander", "Commanders"],
     piece: ["piece", "pieces"],
+    report: ["report", "reports"],
     state: ["state", "states"],
+    superSuccess: ["Super Success", "Super Successes"],
     use: ["use", "uses"],
   },
   ja: {
@@ -78,7 +82,9 @@ const UNIT_LABELS: Record<AppLocale, Record<CountUnit, readonly [string, string]
     input: ["入力", "入力"],
     person: ["人", "人"],
     piece: ["個", "個"],
+    report: ["件", "件"],
     state: ["個の状態", "個の状態"],
+    superSuccess: ["回", "回"],
     use: ["回", "回"],
   },
 };

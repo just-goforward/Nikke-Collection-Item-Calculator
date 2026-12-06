@@ -1,23 +1,24 @@
-import { wilsonInterval } from "../lib/stats/binomial";
-import type { KitStat } from "../ui-types";
+import { type WilsonInterval, wilsonInterval } from "../lib/stats/binomial";
+import type { KitStat, StatsPanelModel } from "../ui-types";
 
-export type ComparisonState = {
-  className: string;
-  interval: { low: number; high: number } | null;
+type RateSource = Pick<KitStat, "attempts" | "greatSuccesses" | "greatSuccessRate"> & {
+  theoreticalGreatSuccessRate?: number;
 };
 
-export type RateBarGeometry = {
-  actualWidth: number;
-  actualPercent: number;
-  deviationLeft: number;
-  deviationWidth: number;
-  intervalClippedHigh: boolean;
-  intervalClippedLow: boolean;
-  intervalLeft: number;
-  intervalRight: number;
-  intervalWidth: number;
-  theoreticalPercent: number;
+export type RateComparison = {
+  attempts: number;
+  expectedRate: number;
+  interval: WilsonInterval | null;
+  observedRate: number;
 };
+
+export type RateChartGeometry = {
+  dotPercent: number;
+  whiskerLeft: number;
+  whiskerWidth: number;
+};
+
+export const SCALE_STEPS = [5, 10, 15, 20, 25, 30, 40, 50, 75, 100] as const;
 
 export function weightedTheoryRate(rows: KitStat[] = []) {
   const attempts = rows.reduce((sum, item) => sum + Number(item.attempts || 0), 0);
@@ -38,72 +39,61 @@ export function normalizeSegmentLabel(label: string) {
   return text.replace(/->/g, "→").replace(/\s*→\s*/g, " → ");
 }
 
-export function comparisonState(
-  greatSuccesses: number,
-  attempts: number,
-  theoreticalRate: number,
-): ComparisonState {
-  if (attempts <= 0) return { className: "", interval: null };
-  const interval = wilsonInterval(greatSuccesses, attempts);
-  if (attempts < 5) return { className: "luck-neutral", interval };
-  if (theoreticalRate < interval.low) {
-    return { className: "luck-good", interval };
-  }
-  if (theoreticalRate > interval.high) {
-    return { className: "luck-bad", interval };
-  }
-  return { className: "luck-neutral", interval };
-}
-
-const THEORETICAL_POSITION = 50;
-const DEVIATION_SCALE = 10;
-
-function rawDeviationPosition(rate: number, theoreticalRate: number) {
-  const deltaPercentagePoints = (rate - theoreticalRate) * 100;
-  return THEORETICAL_POSITION + deltaPercentagePoints * DEVIATION_SCALE;
-}
-
-function deviationPosition(rate: number, theoreticalRate: number) {
-  return Math.min(100, Math.max(0, rawDeviationPosition(rate, theoreticalRate)));
-}
-
-export function markerEdge(percent: number) {
-  if (percent <= 12) return "low";
-  if (percent >= 88) return "high";
-  return "";
-}
-
-export function rateBarGeometry(
-  actualRate: number,
-  attempts: number,
-  comparison: ComparisonState,
-  theoreticalRate: number,
-): RateBarGeometry {
-  const theoreticalPercent = THEORETICAL_POSITION;
-  const observedPercent = attempts > 0 ? deviationPosition(actualRate, theoreticalRate) : 50;
-  const actualWidth = attempts > 0 ? Math.abs(observedPercent - theoreticalPercent) : 0;
-  const intervalLeft = comparison.interval
-    ? deviationPosition(comparison.interval.low, theoreticalRate)
-    : 0;
-  const intervalRight = comparison.interval
-    ? deviationPosition(comparison.interval.high, theoreticalRate)
-    : 0;
-  const rawIntervalLeft = comparison.interval
-    ? rawDeviationPosition(comparison.interval.low, theoreticalRate)
-    : 0;
-  const rawIntervalRight = comparison.interval
-    ? rawDeviationPosition(comparison.interval.high, theoreticalRate)
-    : 0;
+export function rateComparison(source: RateSource, expectedRate?: number): RateComparison {
+  const attempts = Math.max(0, Number(source.attempts || 0));
   return {
-    actualPercent: observedPercent,
-    actualWidth,
-    deviationLeft: Math.min(theoreticalPercent, observedPercent),
-    deviationWidth: Math.max(1, actualWidth),
-    intervalClippedHigh: rawIntervalRight > 100,
-    intervalClippedLow: rawIntervalLeft < 0,
-    intervalLeft,
-    intervalRight,
-    intervalWidth: Math.max(0, intervalRight - intervalLeft),
-    theoreticalPercent,
+    attempts,
+    expectedRate: expectedRate ?? Number(source.theoreticalGreatSuccessRate || 0),
+    interval: attempts > 0 ? wilsonInterval(Number(source.greatSuccesses || 0), attempts) : null,
+    observedRate: Number(source.greatSuccessRate || 0),
   };
+}
+
+export function overallComparison(stats: StatsPanelModel): RateComparison | null {
+  const summary = stats.cumulative?.summary;
+  if (!summary) return null;
+  const byKit = Array.isArray(stats.cumulative.byKit) ? stats.cumulative.byKit : [];
+  return rateComparison(summary, weightedTheoryRate(byKit));
+}
+
+export function visibleComparisons(stats: StatsPanelModel): RateComparison[] {
+  const overall = overallComparison(stats);
+  return [
+    ...(overall ? [overall] : []),
+    ...(Array.isArray(stats.byKit) ? stats.byKit : []).map((item) => rateComparison(item)),
+    ...(Array.isArray(stats.segmentStats) ? stats.segmentStats : []).map((item) =>
+      rateComparison(item),
+    ),
+  ];
+}
+
+const SCALE_EPSILON = 1e-9;
+
+/** One symmetric percentage-point half-width that fits every observed rate and 95% endpoint. */
+export function sharedScale(rows: RateComparison[]): number {
+  const distance = rows.reduce((largest, row) => {
+    if (!row.interval) return largest;
+    return Math.max(
+      largest,
+      ...[row.observedRate, row.interval.low, row.interval.high].map(
+        (rate) => Math.abs(rate - row.expectedRate) * 100,
+      ),
+    );
+  }, 0);
+  return SCALE_STEPS.find((step) => step + SCALE_EPSILON >= distance) ?? 100;
+}
+
+function chartPosition(rate: number, expectedRate: number, scale: number) {
+  return 50 + (((rate - expectedRate) * 100) / scale) * 50;
+}
+
+export function rateChartGeometry(row: RateComparison, scale: number): RateChartGeometry {
+  const dotPercent = chartPosition(row.observedRate, row.expectedRate, scale);
+  const whiskerLeft = row.interval
+    ? chartPosition(row.interval.low, row.expectedRate, scale)
+    : dotPercent;
+  const whiskerRight = row.interval
+    ? chartPosition(row.interval.high, row.expectedRate, scale)
+    : dotPercent;
+  return { dotPercent, whiskerLeft, whiskerWidth: whiskerRight - whiskerLeft };
 }

@@ -61,6 +61,7 @@ export type ResultView =
       conditionalAction?: true;
       stockOnlyAction?: true;
       batchAction?: true;
+      guaranteedSuccess?: boolean;
       failPreview: OutcomePreview;
       successPreview: OutcomePreview;
       actionTransition?: RecommendationActionTransition;
@@ -240,10 +241,11 @@ export type StatsPanelModel = {
   segmentStats: SegmentStat[];
 };
 
-export type StatsView =
+export type StatsView = (
   | { type: "hidden" }
   | { type: "loading"; message: LocalizedMessage }
   | { type: "unconfigured"; message: LocalizedMessage }
   | { type: "empty"; message: LocalizedMessage }
   | { type: "error"; message: LocalizedMessage }
-  | { type: "stats"; stats: StatsPanelModel };
+  | { type: "stats"; stats: StatsPanelModel; refreshFailed?: true; sample?: true }
+) & { receiptId?: string };

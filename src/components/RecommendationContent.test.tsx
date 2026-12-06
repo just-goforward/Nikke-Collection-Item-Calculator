@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { koMessages } from "../i18n/messages.ko";
 import type { RecommendationProps } from "./RecommendationContent";
 
-async function render(view: RecommendationProps["view"]) {
+async function render(
+  view: RecommendationProps["view"],
+  pendingOutcome: RecommendationProps["pendingOutcome"] = null,
+) {
   vi.resetModules();
   vi.stubEnv("BASE_URL", "/preview/");
   const [{ default: RecommendationContent }, { I18nProvider }] = await Promise.all([
@@ -12,7 +15,7 @@ async function render(view: RecommendationProps["view"]) {
   ]);
   return renderToString(createElement(I18nProvider, null, createElement(RecommendationContent, {
     view, onActionTransitionComplete() {}, onConvert() {}, onOutcome() {}, onPendingOutcomeChange() {},
-    outcomeDisabled: false, pendingOutcome: null,
+    outcomeDisabled: false, pendingOutcome,
   })));
 }
 
@@ -32,6 +35,23 @@ describe("RecommendationContent", () => {
       conditionalAction: true, failPreview: preview, successPreview: preview });
     expect(html).toContain(koMessages["result.stockOnlyAction"]);
     expect(html).toContain("<button");
+  });
+
+  it("omits the impossible failure choice for a guaranteed Super Success", async () => {
+    const view = { type: "recommendation", kit: "yellow", count: 1, guaranteedSuccess: true,
+      failPreview: preview, successPreview: preview } as const;
+    const idle = await render(view);
+    expect(idle).toContain(koMessages["common.superSuccessYes"]);
+    expect(idle).not.toContain(koMessages["common.superSuccessNo"]);
+
+    const armed = await render(view, "success");
+    expect(armed).toContain(koMessages["common.superSuccessYesConfirm"]);
+    expect(armed).toContain(koMessages["common.cancel"]);
+    expect(armed).not.toContain(koMessages["common.superSuccessNo"]);
+
+    const staleFail = await render(view, "fail");
+    expect(staleFail).not.toContain(koMessages["common.superSuccessNoConfirm"]);
+    expect(staleFail).toContain(koMessages["common.superSuccessYes"]);
   });
 
   it("leaves a hidden outcome panel's layout untouched on re-render", async () => {
