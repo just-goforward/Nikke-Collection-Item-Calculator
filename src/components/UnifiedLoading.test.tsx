@@ -272,6 +272,40 @@ describe("staging unified Result and Detail loading", () => {
     expect(detailHtml).not.toContain("계산 중...");
   });
 
+  it("hides preview-current-candidate and preview-verification sections on production root site", async () => {
+    vi.stubGlobal("__PRODUCTION_ROOT_SITE__", true);
+    vi.resetModules();
+    try {
+      const { DetailPanelRegion: ProductionDetailPanelRegion } = await import("../AppLayout");
+      const { I18nProvider: FreshI18nProvider } = await import("../i18n/locale");
+      const html = renderToString(
+        createElement(
+          FreshI18nProvider,
+          null,
+          createElement(ProductionDetailPanelRegion, {
+            calculator: makeCalculator({
+              inputLocked: false,
+              loadingActive: false,
+              resultView: finalResult,
+              detailView: finalDetail,
+            }),
+            showSolverBackend: false,
+          }),
+        ),
+      );
+      expect(html).toContain("88.20%");
+      expect(html).toContain("14.5%");
+      expect(html).toContain("2일 권장");
+      expect(html).not.toContain('data-testid="preview-current-candidate"');
+      expect(html).not.toContain('data-testid="preview-verification"');
+      expect(html).not.toContain("현재 재고 기준 최적 행동");
+      expect(html).not.toContain("조건부 모델 검증");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
+
   it("hides Detail panel and shows manual retry on follow-up calculation failure", () => {
     const html = renderPanels(
       makeCalculator({

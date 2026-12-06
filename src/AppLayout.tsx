@@ -74,8 +74,10 @@ function createDetailPanel() {
 }
 
 declare const __PRODUCTION_ROOT_SITE__: boolean;
+const isProductionRootSite =
+  typeof __PRODUCTION_ROOT_SITE__ !== "undefined" && __PRODUCTION_ROOT_SITE__;
 const PreviewPolicyComparison =
-  (typeof __PRODUCTION_ROOT_SITE__ !== "undefined" && __PRODUCTION_ROOT_SITE__) || rootCandidate
+  isProductionRootSite || rootCandidate
     ? null
     : lazy(() => import("./components/PreviewPolicyComparison"));
 
@@ -387,7 +389,7 @@ export function DetailPanelRegion({
       return null;
     return <>
       <PreviewDetailPanel view={visible} loading={false} showSolverBackend={showSolverBackend} showWaiting />
-      <PreviewRunEvidence evidence={visible.previewEvidence} />
+      {!isProductionRootSite && <PreviewRunEvidence evidence={visible.previewEvidence} />}
       {!rootCandidate && visible.previewTimedSupply !== undefined && <PreviewSupply supply={!rootCandidate && visible.previewTimedSupply} />}
       {preview && !rootCandidate && PreviewPolicyComparison && visible.previewComparisonContext && (
         <LazySectionErrorBoundary name="PreviewPolicyComparison" onRetry={() => {}} fallback={() => null}>

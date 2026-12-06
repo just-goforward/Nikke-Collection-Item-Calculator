@@ -3,7 +3,7 @@ export const SERVICE_H14_BUILD_META = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "6b755881a3a1534aec970aad6b2fd122bb0dac7b30720eb8f964078bf6822e30",
+  "codeHash": "1fb7bc040f4e88cc0c8aec820db5c7e23adca4b375bb7c6f6c4f9c3e696d5c73",
   "nativeSourceHash": "651588d202e08846b9abe98aa4c3a36a1bbf81d7e5a714f08584b4ab938a008d",
   "exactWasmHash": "4a0383039233c18fd09426e4f783b7fa09e87737e9e859faf4111e1b8979b4c0"
 } as const;
@@ -11,7 +11,7 @@ export const SERVICE_H14_BUILD = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "6b755881a3a1534aec970aad6b2fd122bb0dac7b30720eb8f964078bf6822e30",
+  "codeHash": "1fb7bc040f4e88cc0c8aec820db5c7e23adca4b375bb7c6f6c4f9c3e696d5c73",
   "nativeSourceHash": "651588d202e08846b9abe98aa4c3a36a1bbf81d7e5a714f08584b4ab938a008d",
   "exactWasmHash": "4a0383039233c18fd09426e4f783b7fa09e87737e9e859faf4111e1b8979b4c0",
   "sourceManifest": [
@@ -817,7 +817,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/AppLayout.tsx",
-      "sha256": "65a59b45d74d884ca27b2fc01b520932f67263c769be80db277e4baab4f7d807"
+      "sha256": "46ab6de64df4eac06fa52085b97d9d8f61e6a715e0d88ecbad4834f5015bf0e9"
     },
     {
       "path": "src/RootCandidateApp.tsx",

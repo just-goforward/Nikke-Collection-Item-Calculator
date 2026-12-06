@@ -6,6 +6,7 @@ export const candidateBuild = '4632bb9312f83b39b10cea7cbd3e1bf60ce9a8094c1f9377e
 export const productionB1Build = 'ff3561d87364b2420f00cea10b8694132f9e0a69599caf104e2c112b170580f9';
 export const productionB1NoConsentBuild = 'c2c4bc9925048af58980e732fc5364758c6c2a30cef5dcac4a3aa945f2bee93a';
 export const productionB1FrontendSyncBuild = '6b755881a3a1534aec970aad6b2fd122bb0dac7b30720eb8f964078bf6822e30';
+export const productionB1HideEvidenceBuild = '1fb7bc040f4e88cc0c8aec820db5c7e23adca4b375bb7c6f6c4f9c3e696d5c73';
 
 export type AcceptedPublicBuild =
   | typeof deployedBuild
@@ -13,7 +14,8 @@ export type AcceptedPublicBuild =
   | typeof candidateBuild
   | typeof productionB1Build
   | typeof productionB1NoConsentBuild
-  | typeof productionB1FrontendSyncBuild;
+  | typeof productionB1FrontendSyncBuild
+  | typeof productionB1HideEvidenceBuild;
 
 export function acceptsPublicBuild(binding: string, build: unknown): build is AcceptedPublicBuild {
   return binding === deployedBuild && (
@@ -22,7 +24,8 @@ export function acceptsPublicBuild(binding: string, build: unknown): build is Ac
     build === candidateBuild ||
     build === productionB1Build ||
     build === productionB1NoConsentBuild ||
-    build === productionB1FrontendSyncBuild
+    build === productionB1FrontendSyncBuild ||
+    build === productionB1HideEvidenceBuild
   );
 }
 
