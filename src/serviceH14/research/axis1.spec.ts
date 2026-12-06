@@ -1,4 +1,5 @@
-import { beforeAll, expect, it } from 'vitest';
+import { existsSync } from 'node:fs';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { ONE, q, ZERO } from '../../../shared/certifiedRational.ts';
 import { expectedCertifiedRefs } from '../../../shared/certifiedSupply.ts';
 import { GAME_DAY_MS } from '../../../shared/gameDay.ts';
@@ -31,6 +32,10 @@ it('charges a NOW roll on every branch and its followup only on non-great branch
   expect(r.now).toMatchObject({ action: 0, byColor: [q(10), ZERO, q(9)], c: q(19) });
 });
 
+const captureUrl = new URL('../../../.artifacts/research-fixtures/live-preview-forecast.json', import.meta.url);
+const hasCapture = existsSync(captureUrl);
+
+describe.skipIf(!hasCapture)('axis1 raid clock & policy evaluation (requires local .artifacts/research-fixtures/live-preview-forecast.json)', () => {
 let pre: RaidClock;
 beforeAll(async () => { pre = await loadRaidClock('2026-12-01T23:51:06Z'); });
 
@@ -117,4 +122,5 @@ it.each([['R', 4, 900, 'at5'], ['R', 9, 900, 'at10'], ['R', 14, 900, 'at15'],
   expect(loss.clearedOnGreat).toBeGreaterThan(0);
   expect(loss.normalOverflow / 100 + loss.clearedOnGreat / exp).toBeCloseTo(1);
   if (grade === 'R') expect(run.metrics.wastedExp.sr15.total).toBe(0);
+});
 });
