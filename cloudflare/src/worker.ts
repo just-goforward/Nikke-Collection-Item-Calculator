@@ -17,7 +17,7 @@ import { logError } from "./logger";
 import { assertQuotaAllows } from "./quota-guard";
 import { cleanupExpiredStatistics } from "./rate-limit";
 import { handleSchemaHealth } from "./schema-health";
-import { handleStats } from "./stats-read";
+import { handleCompactStats } from "./stats-read";
 export { Ingest, PublicStats, Diagnostics } from "./stats-capabilities";
 
 async function dispatchRequest(request: Request, env: WorkerEnv, resolveDecision?: DecisionRequestResolver) {
@@ -26,7 +26,7 @@ async function dispatchRequest(request: Request, env: WorkerEnv, resolveDecision
   if (url.pathname === "/api/admin/solver-diagnostics" && request.method === "GET")
     return await handleAdminSolverDiagnostics(request, env);
   if (url.pathname === "/api/stats" && request.method === "GET")
-    return await handleStats(request, env);
+    return await handleCompactStats(request, env);
   if (url.pathname === "/api/health" && request.method === "GET")
     return await handleSchemaHealth(request, env);
   // Sealed B clients require 404 feature_unavailable with retryable:false to fall back to legacy kit_result.

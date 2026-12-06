@@ -1,6 +1,7 @@
 import {
   type CollectionState,
   failAfterUses,
+  GREAT_SUCCESS,
   greatSuccessState,
   KIT_ORDER,
   type Kit,
@@ -37,6 +38,10 @@ export function validateKitResultSubmission(
           recommendedUses,
           usedAttempts,
         );
+  if (GREAT_SUCCESS[start.grade][kit][start.level] === 100) {
+    if (successAttempt === null) throw new HttpError(400, "impossible_no_great_success");
+    if (successAttempt > 1) throw new HttpError(400, "impossible_success_attempt");
+  }
   assertAttemptsStayWithinStartLevel(start, kit, usedAttempts);
 
   return {

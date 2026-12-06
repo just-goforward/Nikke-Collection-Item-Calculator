@@ -1,18 +1,16 @@
-import { applyD1Migrations, createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import previewConfig from "../../preview-gateway/stats.wrangler.json";
 import { previewStatsGateway } from "../../preview-gateway/stats.mjs";
 import { DECISION_ANALYTICS_ENDPOINT } from "../../shared/decisionAnalyticsV3";
 import { B_OUTCOME_ENDPOINT, OUTCOME_ANALYTICS_ENDPOINT } from "../../shared/decisionOutcomeV4";
-import { executeTestSql } from "../../shared/testD1Sql";
 import gateway from "../../site-worker/src/worker";
-import schemaSql from "../schema.sql?raw";
 import config from "../wrangler.toml?raw";
 import type { WorkerEnv } from "./env";
 import statsWorker from "./worker";
 import { kitResultEvent } from "./worker.test-events";
-import { WorkerTestHarness } from "./worker.test-harness";
+import { applyWorkerTestSchema, WorkerTestHarness } from "./worker.test-harness";
 
 const productionOrigin = "https://nikkecollection.com";
 const stagingOrigin = "https://staging.nikkecollection.com";
@@ -156,7 +154,7 @@ describe("enrolled preview Stats gateway", () => {
 
   it("reads staging totals and commits O and X only to staging, with independent root totals", async () => {
     const stagingDb = (env as typeof env & { STAGING_TEST_DB: D1Database }).STAGING_TEST_DB;
-    await executeTestSql(stagingDb, schemaSql, applyD1Migrations);
+    await applyWorkerTestSchema(stagingDb);
     const STATS = realStatsBinding({
       ...env,
       ALLOWED_ORIGINS: productionOrigins,

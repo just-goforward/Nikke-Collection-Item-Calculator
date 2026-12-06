@@ -30,7 +30,7 @@ export async function handleStats(request: Request, env: StatsReadEnv) {
   return readStats(request, env, false);
 }
 
-/** Capability-only reader. A missing summary is an error, never a raw-table fallback. */
+/** A missing summary table is an error, never a raw-table fallback. */
 export async function handleCompactStats(request: Request, env: StatsReadEnv) {
   return readStats(request, env, true);
 }
@@ -46,28 +46,35 @@ async function readStats(request: Request, env: StatsReadEnv, compact: boolean) 
   const queryStartedAt = performance.now();
   const today = kstGameDateKeyFromUnixSeconds(now);
 
-  const [aggregateRowsResult, todayRowsResult] = await Promise.all([
-    env.DB.prepare(
-      compact
-        ? `SELECT grade,level,kit,events,attempts,great_successes FROM stats_public_totals`
-        : `SELECT grade, level, kit, SUM(events) AS events, SUM(attempts) AS attempts, SUM(great_successes) AS great_successes
+  const aggregateStatement = env.DB.prepare(
+    compact
+      ? `SELECT grade,level,kit,events,attempts,great_successes FROM stats_public_totals
+       ORDER BY grade,level,kit`
+      : `SELECT grade, level, kit, SUM(events) AS events, SUM(attempts) AS attempts, SUM(great_successes) AS great_successes
        FROM (
          SELECT grade, level, kit, events, attempts, great_successes FROM event_aggregates
          UNION ALL
          SELECT grade, level, kit, events, attempts, great_successes FROM event_aggregates_game_day
        )
-       GROUP BY grade, level, kit`,
-    ).all<StatsAggregateRow>(),
-    env.DB.prepare(
-      compact
-        ? `SELECT events,attempts,great_successes FROM stats_public_game_day WHERE date_key=?`
-        : `SELECT SUM(events) AS events, SUM(attempts) AS attempts, SUM(great_successes) AS great_successes
+       GROUP BY grade, level, kit
+       ORDER BY grade, level, kit`,
+  );
+  const todayStatement = env.DB.prepare(
+    compact
+      ? `SELECT events,attempts,great_successes FROM stats_public_game_day WHERE date_key = ?`
+      : `SELECT SUM(events) AS events, SUM(attempts) AS attempts, SUM(great_successes) AS great_successes
        FROM event_aggregates_game_day
        WHERE date_key = ?`,
-    )
-      .bind(today)
-      .all<Record<string, unknown>>(),
-  ]);
+  ).bind(today);
+  const [aggregateRowsResult, todayRowsResult] = compact
+    ? ((await env.DB.batch<StatsAggregateRow>([aggregateStatement, todayStatement])) as [
+        D1Result<StatsAggregateRow>,
+        D1Result<StatsAggregateRow>,
+      ])
+    : await Promise.all([
+        aggregateStatement.all<StatsAggregateRow>(),
+        todayStatement.all<StatsAggregateRow>(),
+      ]);
 
   const rows = aggregateRowsResult.results || [];
   const todayRow = todayRowsResult.results?.[0] ?? null;
@@ -78,9 +85,10 @@ async function readStats(request: Request, env: StatsReadEnv, compact: boolean) 
     rowsRead: d1RowsRead(aggregateRowsResult) + d1RowsRead(todayRowsResult),
   });
   const summary = summarizeRows(rows);
-  const cacheControl = "public, max-age=60, s-maxage=60";
+  const refresh = request.headers.get("X-Stats-Refresh") === "1";
+  const cacheControl = refresh ? "no-store" : "public, max-age=60, s-maxage=60";
   const etag = statsEtag(today, summary);
-  if (etagMatches(request.headers.get("If-None-Match"), etag)) {
+  if (!refresh && etagMatches(request.headers.get("If-None-Match"), etag)) {
     return emptyResponse(request, env, 304, cacheControl, { ETag: etag });
   }
   const cumulativeSummary = summary;
@@ -278,7 +286,7 @@ function emptyKitStats(kit: Kit) {
 
 function mostUsedKitFromStats(stats: ReturnType<typeof buildByKitStats>) {
   return stats.reduce<(typeof stats)[number] | null>((best, item) => {
-    if (!best || Number(item.attempts || 0) > Number(best.attempts || 0)) return item;
+    if (item.attempts > (best?.attempts ?? 0)) return item;
     return best;
   }, null);
 }

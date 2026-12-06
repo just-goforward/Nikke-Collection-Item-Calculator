@@ -1,6 +1,8 @@
-import { createExecutionContext, reset, waitOnExecutionContext } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext, reset, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { vi } from "vitest";
+import { executeTestSql } from "../../shared/testD1Sql";
+import publicReadModelsSql from "../decision-analytics/0002_stats_public_read_models.proposed.sql?raw";
 import schemaSql from "../schema.sql?raw";
 import worker from "./worker";
 
@@ -10,6 +12,12 @@ type SiteverifyOutcome = { body?: object; status?: number } | Error;
 type WorkerFetch = NonNullable<typeof worker.fetch>;
 type WorkerEnv = Parameters<WorkerFetch>[1];
 type WorkerRequest = Parameters<WorkerFetch>[0];
+
+export async function applyWorkerTestSchema(db: D1Database) {
+  for (const sql of [schemaSql, publicReadModelsSql]) {
+    await executeTestSql(db, sql, applyD1Migrations);
+  }
+}
 
 export class WorkerTestHarness {
   readonly env: Partial<WorkerEnv> = {
@@ -38,7 +46,7 @@ export class WorkerTestHarness {
     this.env.USAGE_GUARD_DB = env.USAGE_GUARD_DB;
     this.env.ADMIN_TOKEN = "test-admin-token";
     this.env.ALLOWED_ORIGINS = "https://test.example";
-    await this.applySchema();
+    await applyWorkerTestSchema(this.database);
     await this.applyGuardState();
     this.mockSiteverify();
   }
@@ -182,16 +190,6 @@ export class WorkerTestHarness {
     const form = this.siteverifyForms[index];
     if (!form) throw new Error(`Missing siteverify form at index ${index}.`);
     return form;
-  }
-
-  private async applySchema() {
-    const statements = schemaSql
-      .split(";")
-      .map((statement) => statement.trim())
-      .filter((statement) => statement.length > 0);
-    for (const statement of statements) {
-      await this.database.prepare(statement).run();
-    }
   }
 
   private async applyGuardState() {

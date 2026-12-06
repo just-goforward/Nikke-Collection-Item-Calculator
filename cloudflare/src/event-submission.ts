@@ -155,8 +155,7 @@ function rejectedAppRevision(event: Record<string, unknown>) {
     : "unknown";
 }
 
-/** A validation HttpError carries a registered code by construction; anything else is the
- * generic rejection rather than text copied into the rejection aggregates. */
+/** Response-only codes use the generic rejection in persisted aggregates. */
 function rejectionCode(value: string): AppErrorCode {
   return isAppErrorCode(value) ? value : "invalid_payload";
 }
