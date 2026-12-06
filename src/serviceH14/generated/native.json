@@ -7,11 +7,11 @@
     "joint": 2,
     "currentBatch": 2
   },
-  "sourceHash": "c9e0e0d1efa03c083fa39a87484ed38e4bb030748609e02d653903a7d2594e0f",
+  "sourceHash": "39eacb7d42aa5b09b83ba669fda4388513a7bcf90e4aa3ef6ebe943fa15324d3",
   "sources": [
     {
       "path": "package.json",
-      "sha256": "76a35a23629b83e224bfe50d7d82da1723985cacef1e415965497a6175059ea4"
+      "sha256": "ca435b33a284b638dbed60702f5803d01499556bf3068d35047d19ede3a28c52"
     },
     {
       "path": "pnpm-lock.yaml",
@@ -239,15 +239,15 @@
     },
     {
       "path": "scripts/service-h14-native-build.ts",
-      "sha256": "fc4678939b1b61c712735d8f83eeb41c215c92991718de78952132db466beddb"
+      "sha256": "9e9996c996451436b22e16bee7c9c5ad8d3454b70d28413a7b9b7005478041f2"
     },
     {
       "path": "scripts/service-h14-native-integrity.ts",
-      "sha256": "3e1a84635a009d4979977cc4be2f2ee24aba7c444c50e21f56da04c9c902a3b8"
+      "sha256": "7ac67d13c8f179352a75d0141446b8118ab4209f7369f95288cc0ff13a6efbf9"
     },
     {
       "path": "scripts/service-h14-paths.ts",
-      "sha256": "677714e8f74eb9a5618218cab5e12e2d74318f99d460d20122e14dc8a48ac6cc"
+      "sha256": "393f18762a542ea2ac72dc7928e24b75d6904fcf90aadd87e888edd5087b86bd"
     },
     {
       "path": "src/serviceH14/fusedModule.ts",
@@ -261,7 +261,7 @@
   },
   "toolchain": {
     "rust": "1.100.1",
-    "node": "26.13.1",
+    "node": "26.14.0",
     "target": "wasm32-unknown-unknown",
     "profile": "release",
     "offline": true,

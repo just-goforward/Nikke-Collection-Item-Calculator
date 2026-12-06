@@ -134,7 +134,7 @@ export async function runContainer() {
   // reads before the host's producer-reap gate releases the collector.
   if (mode === 'hold') return hold();
   const { a } = await loadApproval();
-  if (process.version !== 'v26.13.1' ||
+  if (process.version !== 'v26.14.0' ||
       sha256(await readTrustedFile('/usr/local/bin', 'node', 256 * 1024 * 1024)) !== a.nodeDigest) fail();
   if (mode === 'keep') return hold();
   if (mode === 'source') {

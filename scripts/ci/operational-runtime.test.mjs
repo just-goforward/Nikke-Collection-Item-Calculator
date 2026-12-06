@@ -43,7 +43,7 @@ function approved() {
     files.push({ path, classification, size: 0, mode: '100644', sha256: sha256('') });
   const a = { schemaVersion: 2, candidateSha: commit, parents: [parent], tree, event: 'workflow_dispatch',
     executionAuthorized: true, image: `docker.io/library/node@sha256:${hex}`, platform: 'linux/amd64',
-    node: '26.13.1', pnpm: '12.21.0', stageIds: Object.keys(STAGES),
+    node: '26.14.0', pnpm: '12.21.0', stageIds: Object.keys(STAGES),
     source: { schemaVersion: 1, generatedDirectories: [...GENERATED], files },
     inventoryDigest: sha256(''), nodeInventoryDigest: sha256(''), lockDigest: sha256(''), workspaceDigest: sha256(''),
     reviewedBackendDigest: sha256(JSON.stringify(['scripts/ci/operational-main.mjs',
@@ -111,7 +111,7 @@ test('[model only] detached approval validation binds bytes, parents, tree, clas
     a => { a.source.files[0].classification = 'source'; }, a => { a.testDigests = {}; },
     a => { a.reviewedBackendDigest = hex; }, a => { a.executionAuthorized = false; },
     a => { delete a.testDigests['tsconfig.operational-ci.json']; },
-    a => { a.schemaVersion = 1; }, a => { a.npm = '12.2.1'; },
+    a => { a.schemaVersion = 1; }, a => { a.node = '26.13.1'; }, a => { a.npm = '12.2.1'; },
     a => { a.pnpm = '12.17.0'; }, a => { a.pnpmIntegrity = hex; },
   ]) { const a = approved(); mutate(a); assert.throws(() => admissionModel(a), /ADMISSION_BLOCKED/); }
   const identity = parseGitIdentity(Buffer.from(`tree ${tree}\nparent ${parent}\nparent ${commit}\nauthor private\n\nmessage`),

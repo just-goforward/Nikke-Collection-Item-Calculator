@@ -38,7 +38,7 @@ async function run(mode) {
   try {
     const {identity} = await readPolicyPackage(packageDir);
     assert.equal(process.platform,'linux','use the frozen Linux package runner');
-    assert.equal(process.version,'v26.13.1');
+    assert.equal(process.version,'v26.14.0');
     const pkg = JSON.parse(readFileSync(join(root,'package.json'))), playwright = join(root,'node_modules/@playwright/test');
     assert.equal(JSON.parse(readFileSync(join(playwright,'package.json'))).version, pkg.devDependencies['@playwright/test']);
     const env = {...childEnvironment(process.env,source),ROOT_POLICY_CANDIDATE_DIR:packageDir,ROOT_POLICY_PACKET_SHA256:packet,

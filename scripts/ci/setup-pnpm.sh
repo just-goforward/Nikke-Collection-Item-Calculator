@@ -8,7 +8,7 @@ curl --fail --silent --show-error --proto '=https' --max-time 120 --max-filesize
 printf '%s  %s\n' "${pins[1]}" "$root/manager.tgz" | sha512sum --check --status
 tar -xzf "$root/manager.tgz" -C "$root" package/pnpm
 [[ "$("$root/package/pnpm" --version)" == "${pins[2]}" ]]
-# Node 26.13.1 bundles npm 11.20.0. Do not replace the runner's global npm.
+# Node 26.14.0 bundles npm 11.21.3. Do not replace the runner's global npm.
 npm_version=$(node -p 'require("./package.json").engines.npm')
 [[ "$npm_version" == 12.2.3 ]]
 curl --fail --silent --show-error --proto '=https' --max-time 120 --max-filesize 16777216 \

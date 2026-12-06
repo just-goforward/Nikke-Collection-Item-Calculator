@@ -8,17 +8,17 @@ D="$PWD/.artifacts/dependency-tools"
 mkdir -p "$D/bin"
 (
   cd "$D"
-  archive=node-v26.13.1-darwin-arm64.tar.gz
-  curl -fsSLO "https://nodejs.org/dist/v26.13.1/$archive"
-  curl -fsSL https://nodejs.org/dist/v26.13.1/SHASUMS256.txt | grep "  $archive\$" | shasum -a 256 -c -
+  archive=node-v26.14.0-darwin-arm64.tar.gz
+  curl -fsSLO "https://nodejs.org/dist/v26.14.0/$archive"
+  curl -fsSL https://nodejs.org/dist/v26.14.0/SHASUMS256.txt | grep "  $archive\$" | shasum -a 256 -c -
   tar -xzf "$archive"
-  ln -sf ../node-v26.13.1-darwin-arm64/bin/node bin/node
+  ln -sf ../node-v26.14.0-darwin-arm64/bin/node bin/node
 )
 export PATH="$D/bin:$PATH" PNPM_CONFIG_STORE_DIR="$D/store" PLAYWRIGHT_BROWSERS_PATH="$D/browsers"
-node "$D/node-v26.13.1-darwin-arm64/lib/node_modules/npm/bin/npm-cli.js" install --prefix "$D" --cache "$D/cache" --ignore-scripts --no-package-lock --no-save npm@12.2.3 @pnpm/exe@12.21.0
+node "$D/node-v26.14.0-darwin-arm64/lib/node_modules/npm/bin/npm-cli.js" install --prefix "$D" --cache "$D/cache" --ignore-scripts --no-package-lock --no-save npm@12.2.3 @pnpm/exe@12.21.0
 ln -sf ../node_modules/npm/bin/npm-cli.js "$D/bin/npm"
 ln -sf ../node_modules/@pnpm/exe.darwin-arm64/pnpm "$D/bin/pnpm"
-test "$(node -v)/$(npm -v)/$(pnpm -v)" = v26.13.1/12.2.3/12.21.0
+test "$(node -v)/$(npm -v)/$(pnpm -v)" = v26.14.0/12.2.3/12.21.0
 if test -L node_modules; then unlink node_modules; fi
 pnpm install --frozen-lockfile
 pnpm install --frozen-lockfile --offline
@@ -34,8 +34,8 @@ To regenerate the workspace lock after intentional manifest changes, use `pnpm i
 
 ## Selection boundaries (2026-12-02)
 
-- Node 26.13.1 is the current 26 LTS release (not 27 alpha); its bundled npm is 11.20.0, not the selected npm 12.2.3. The Site CI bootstrap independently checks the npm tarball and linux-x64 pnpm binary archive before exposing either on PATH. The separate budget-watch and rollback workflows explicitly check out immutable historical tooling at `37311d5e1935c24f0aca764cf17ab9069e170792`; they still consume that snapshot's npm/lock, not this workspace.
-- All eight pnpm importers are installed. Stable direct npm releases are selected except `blake3-wasm@2.1.5` (3.0.0 requires unpublished `@c4312/blake3-internal@2.1.7`, registry 404). `miniflare@5.20261127.1-beta` is the exact dependency of both Wrangler 4.169.1 and the Cloudflare Vitest plugin 1.10.1; the older v4 `latest` tag is not their runtime. `node-domexception@1.0.0` is a deprecated transitive dependency, not an ignored installation failure.
+- Node 26.14.0 is the current 26 LTS release (not 27 alpha); its bundled npm is 11.21.3, not the selected npm 12.2.3. The Site CI bootstrap independently checks the npm tarball and linux-x64 pnpm binary archive before exposing either on PATH. The separate budget-watch and rollback workflows explicitly check out immutable historical tooling at `37311d5e1935c24f0aca764cf17ab9069e170792`; they still consume that snapshot's npm/lock, not this workspace.
+- All eight pnpm importers are installed. Stable direct npm releases are selected except `blake3-wasm@2.1.5` (3.0.0 requires unpublished `@c4312/blake3-internal@2.1.7`, registry 404). `miniflare@5.20261201.0-beta` is the exact dependency of both Wrangler 4.171.0 and the Cloudflare Vitest plugin 1.10.3; the older v4 `latest` tag is not their runtime. `node-domexception@1.0.0` is a deprecated transitive dependency, not an ignored installation failure.
 - Root and H14 Rust builds use `1.100.1` (`rust-toolchain.toml`, `rust/service-h14/rust-toolchain.toml`) with `lto = "fat"` and `codegen-units = 1` on `rust/service-h14`, reducing the release WASM by 29.8% with exact parity. `rust/certified` and `rust/service-h14` share 16 locked registry dependencies (`itoa` 1.0.19, `syn` 3.0.10; `num-bigint` stays on `0.4.8` for compatibility with `num-rational` `0.4.2`); `rust/solver-rs` has none. A native attestation for changed inputs must be regenerated using the real Rust build; never relabel prior bytes or their historical build receipt.
 - Full per-importer registry/installed inventory, all Cargo locks and per-version OSV queries are in the main evidence directory `.artifacts/production-root-candidate/dependencies/inventory.json`; `audit.json` contains the pnpm advisory results. These are point-in-time scans, not guarantees of absence of vulnerabilities.
 
@@ -43,7 +43,7 @@ To regenerate the workspace lock after intentional manifest changes, use `pnpm i
 
 `node scripts/build-root-candidate.mjs --production-b-stats "$PRIOR_FORWARD_DIR"` builds the three root calculator pages with the production origin and public forecast verification key, the existing public Turnstile widget and the same-origin stats configuration. Only `scripts/root-stats.vite.config.ts` enables B stats. Plain Vite is the preview profile; neither it nor `--private-production-v1` selects this product. Never modify the predecessor's sealed directory.
 
-Use Node 26.13.1, the workspace's pinned dependencies, a **clean successor checkout** and an independently verified, locally extracted prior forward role directory. No credentials, API calls, workflow dispatch or deployment commands are required. Before freezing the successor source, refresh its generated identities in a disposable checkout using `SERVICE_H14_RUN` set to a fresh `.artifacts/service-h14-run.XXXXXX` directory, `node scripts/service-h14-build.ts --core`, then `node scripts/service-h14-build.ts --identity`. Review the changes as part of that source; this stats-only build verifies the original native source/WASM pins and refuses stale JS identities instead of silently regenerating them. The old service code hash, policy evidence and upload approvals are **not** successor approvals.
+Use Node 26.14.0, the workspace's pinned dependencies, a **clean successor checkout** and an independently verified, locally extracted prior forward role directory. No credentials, API calls, workflow dispatch or deployment commands are required. Before freezing the successor source, refresh its generated identities in a disposable checkout using `SERVICE_H14_RUN` set to a fresh `.artifacts/service-h14-run.XXXXXX` directory, `node scripts/service-h14-build.ts --core`, then `node scripts/service-h14-build.ts --identity`. Review the changes as part of that source; this stats-only build verifies the original native source/WASM pins and refuses stale JS identities instead of silently regenerating them. The old service code hash, policy evidence and upload approvals are **not** successor approvals.
 
 The command prints the fresh product directory and SHA-256 of its `product.json`. It verifies the pinned predecessor manifest and each reused file. Exactly six existing asset URLs change: the ko/en/ja calculator and privacy pages. Terms, licenses, lazy assets of old tabs, cache headers and asset exclusions are retained; old receipts are not copied. New hashed assets use the normal asset cache policy unless matched by an existing rule. Preview and its CSP remain separate.
 

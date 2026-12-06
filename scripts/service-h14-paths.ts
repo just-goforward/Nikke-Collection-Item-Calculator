@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const SERVICE_H14_NODE_VERSION = 'v26.13.1';
+export const SERVICE_H14_NODE_VERSION = 'v26.14.0';
 export const SERVICE_H14_NATIVE_FILE = 'src/serviceH14/generated/native.json';
 export const SERVICE_H14_BUILD_FILE = 'src/serviceH14/generated/build.ts';
 export const SERVICE_H14_PROFILE_ID = 'service-fused-h14-v1' as const;

@@ -47,7 +47,7 @@ export function validateApprovalModel(a) {
   validateRuntimePins(a.runtime);
   if (a.schemaVersion !== 2 || a.executionAuthorized !== true ||
       !/^docker\.io\/library\/node@sha256:[a-f0-9]{64}$/.test(a.image ?? '') ||
-      a.platform !== 'linux/amd64' || a.node !== '26.13.1' || a.pnpm !== PNPM_VERSION ||
+      a.platform !== 'linux/amd64' || a.node !== '26.14.0' || a.pnpm !== PNPM_VERSION ||
       ['npm', 'npmCliDigest', 'npmIntegrity'].some(key => Object.hasOwn(a, key)) ||
       !HEX.test(a.reviewedBackendDigest ?? '') ||
       JSON.stringify(a.stageIds) !== JSON.stringify(Object.keys(STAGES)) ||
