@@ -21,13 +21,13 @@ import {
   MobileTabs,
 } from "./components/MobileChrome";
 import PrivacyFooter from "./components/PrivacyFooter";
-import ResultPanel from "./components/ResultPanel";
+import ResultPanel, { preloadRecommendation } from "./components/ResultPanel";
 import StatePanel from "./components/StatePanel";
 import StatsPanel from "./components/StatsPanel";
 import StockPanel from "./components/StockPanel";
 import TopBar, { type TopViewTab } from "./components/TopBar";
 import WaitingMetric from "./components/WaitingMetric";
-import { PreviewDetailPanel } from "./components/DetailPanel";
+import { PreviewDetailPanel } from "./components/PreviewDetailPanel";
 import PreviewSupply, { PreviewRunEvidence } from "./components/PreviewSupply";
 import CollectedCalendar from "./components/CollectedCalendar";
 import type { CalculatorAppModel } from "./hooks/calculatorAppModel";
@@ -60,6 +60,10 @@ function loadDetailPanel() {
 }
 
 export function preloadDetailPanel() {
+  if (adaptiveShell) {
+    preloadRecommendation();
+    return;
+  }
   void loadDetailPanel().catch(() => {
     detailPanelLoad = null;
   });
@@ -363,12 +367,22 @@ export function DetailPanelRegion({
   const loading = calculator.resultView.type === "loading" || detailView.type === "loading";
   const preview = adaptiveShell;
   if (preview) {
-    const retained = calculator.resultView.type === "loading" ? calculator.resultView.previousFinalDetail : undefined;
-    const visible = retained ?? detailView;
-    if (!visible.previewEvidence || (!retained && !calculator.stockPanel.history && (loading || calculator.inputLocked ||
-        calculator.loading.active || calculator.stockPanel.isStale))) return null;
+    const calculating = loading || calculator.inputLocked || calculator.loading.active;
+    if (calculating) {
+      return (
+        <PreviewDetailPanel
+          view={detailView}
+          loading
+          showSolverBackend={showSolverBackend}
+          showWaiting
+        />
+      );
+    }
+    const visible = detailView;
+    if (!visible.previewEvidence || (!calculator.stockPanel.history && calculator.stockPanel.isStale))
+      return null;
     return <>
-      <PreviewDetailPanel view={visible} showSolverBackend={showSolverBackend} showWaiting />
+      <PreviewDetailPanel view={visible} loading={false} showSolverBackend={showSolverBackend} showWaiting />
       <PreviewRunEvidence evidence={visible.previewEvidence} />
       {!rootCandidate && visible.previewTimedSupply !== undefined && <PreviewSupply supply={!rootCandidate && visible.previewTimedSupply} />}
       {preview && !rootCandidate && visible.previewComparisonContext && (
@@ -756,6 +770,7 @@ export function AppLayout({
             )}
           </div>}
           <ResultPanel
+            calculating={calculator.inputLocked}
             feedback={calculator.stateFeedback}
             needsStockEdit={calculator.stockPanel.needsStockEdit}
             isStale={calculator.stockPanel.isStale && !history}
