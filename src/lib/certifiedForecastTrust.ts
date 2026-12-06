@@ -118,7 +118,7 @@ export async function assertTrustedCertifiedForecast(
   }
 }
 
-/** Narrow capability for the H14 D0 lane only. Both admissions re-read both primary heads;
+/** Narrow capability for the H14 D0 lane only. Both admissions check their own realm's primary heads;
  * caller-provided clocks, TTLs, keys and publication channels are never authority. */
 export async function assertTrustedPreviewLegacyD0(snapshot: CertifiedSupplySnapshot, timedOff: PublicationBytes | null,
   legacy: PublicationBytes, check: () => void, workspaceBound: number, conditional = false) {
@@ -143,7 +143,7 @@ export async function assertTrustedPreviewLegacyD0(snapshot: CertifiedSupplySnap
   const wallLeaseUntil = Math.min(offUntil?.wallUntil ?? Infinity, legacyLease.wallUntil);
   check();
   const base = viewCertifiedSupplySnapshot(active.snapshot, snapshot.asOf);
-  const joint = conditional ? await readPreviewJoint(base,legacy,AbortSignal.timeout(5000),timedOff) : null;
+  const joint = conditional ? await readPreviewJoint(base,legacy,AbortSignal.timeout(5000),timedOff,true) : null;
   if (conditional && !joint) throw new PreviewSourceError('joint','missing');
   const trusted = joint?.snapshot ?? base;
   if (certifiedForecastIdentityWorkspaceBound(trusted) > workspaceBound) throw new Error("certified_trusted_forecast_workspace_invariant");

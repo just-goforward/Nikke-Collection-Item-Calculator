@@ -33,4 +33,17 @@ describe("RecommendationContent", () => {
     expect(html).toContain(koMessages["result.stockOnlyAction"]);
     expect(html).toContain("<button");
   });
+
+  it("leaves a hidden outcome panel's layout untouched on re-render", async () => {
+    vi.stubEnv("BASE_URL", "/preview/");
+    const { createOutcomeLayoutUpdater } = await import("./RecommendationContent");
+    const panel = {
+      getBoundingClientRect: () => ({ width: 0 }),
+      querySelector: vi.fn(),
+      setAttribute: vi.fn(),
+    };
+    createOutcomeLayoutUpdater(panel as unknown as HTMLElement)(true);
+    expect(panel.setAttribute).not.toHaveBeenCalled();
+    expect(panel.querySelector).not.toHaveBeenCalled();
+  });
 });

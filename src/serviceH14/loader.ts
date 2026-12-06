@@ -1,5 +1,5 @@
 import { assertWasmAssetBytes, fetchVerifiedWasmAsset } from '../../shared/wasmAssetBytes.ts';
-import { reserveTargetPayload, type WorkBudget } from '../certified/budget.ts';
+import { reserveTargetPayload, WorkBudget } from '../certified/budget.ts';
 import { assertFusedModule } from './fusedModule.ts';
 import { runtimeIdentity } from './runtimeIdentity.ts';
 
@@ -28,11 +28,26 @@ export async function loadServiceH14Module(readBytes?: () => Promise<Uint8Array>
   try {
     const asset = { sha256: pin.sha256, bytes: pin.byteLength };
     const bytes = readBytes ? await assertWasmAssetBytes(await readBytes(), asset, 'service_h14_wasm') :
-      await fetchVerifiedWasmAsset((import.meta.env?.BASE_URL ?? '/') + pin.assetPath.slice(1), asset, 'service_h14_wasm', { cache: 'no-cache', credentials: 'omit', redirect: 'error' });
+      await fetchVerifiedWasmAsset((import.meta.env?.BASE_URL ?? '/') + pin.assetPath.slice(1), asset, 'service_h14_wasm', { cache: 'force-cache', credentials: 'omit', redirect: 'error' });
     budget?.checkNumerical();
     const module = await WebAssembly.compile(new Uint8Array(bytes));
     assertServiceH14Module(module);
     budget?.checkNumerical();
     return module;
   } finally { budget?.release(owned); }
+}
+
+let sharedModule: Promise<WebAssembly.Module> | undefined;
+
+export function loadSharedServiceH14Module(): Promise<WebAssembly.Module> {
+  // Cancelling one worker must not invalidate the preload for other workers.
+  return sharedModule ??= loadServiceH14Module(undefined, new WorkBudget({}, performance.now())).catch(error => {
+    sharedModule = undefined;
+    throw error;
+  });
+}
+
+export function assertSharedServiceH14Module(module: WebAssembly.Module): void {
+  assertNativePin();
+  assertServiceH14Module(module);
 }

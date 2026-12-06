@@ -15,7 +15,7 @@ import type {
 } from "../ui-types";
 import { presentOutcomePreview } from "../view-models/outcomePresentation";
 import { AlignedText } from "./AlignedText";
-import { commitFocusedInput } from "./focusedInput";
+import { commitFocusedInputThen, warmResultGlyphs } from "./focusedInput";
 import { stateFeedbackAnimations } from "./stateFeedbackAnimations";
 
 export type MobileTab = "input" | "result" | "stats";
@@ -133,6 +133,7 @@ function MobileToolbar({ children, mode }: { children: ReactNode; mode: string }
       aria-label={t("common.mobileActions")}
     >
       {children}
+      {mode.includes("mode-outcome") ? <span className="outcome-ring-track" aria-hidden="true" /> : null}
     </div>
   );
 }
@@ -371,8 +372,10 @@ function MobileCalculateActionBar({
         }`}
         type="button"
         disabled={calculateDisabled || loading.active}
-        onPointerDown={commitFocusedInput}
-        onClick={onCalculate}
+        onClick={() => {
+          warmResultGlyphs();
+          commitFocusedInputThen(onCalculate);
+        }}
       >
         <AlignedText alignmentRole="action" className="gap-2">
           {calculateLabel}
@@ -380,6 +383,15 @@ function MobileCalculateActionBar({
       </button>
     </MobileToolbar>
   );
+}
+
+export function isMobileOutcomePanelVisible({
+  view,
+  loading,
+  isStale,
+  needsStockEdit,
+}: Pick<MobileActionBarProps, "view" | "loading" | "isStale" | "needsStockEdit">): boolean {
+  return view.type === "recommendation" && !needsStockEdit && !isStale && !loading.active;
 }
 
 export function MobileActionBar({
@@ -396,11 +408,11 @@ export function MobileActionBar({
   pendingOutcome,
   onPendingOutcomeChange,
 }: MobileActionBarProps) {
-  if (view.type === "recommendation" && !needsStockEdit && !isStale && !loading.active) {
+  if (isMobileOutcomePanelVisible({ view, loading, isStale, needsStockEdit })) {
     return (
       <MobileOutcomeActionBar
         pendingOutcome={pendingOutcome}
-        view={view}
+        view={view as Extract<ResultView, { type: "recommendation" }>}
         onOutcome={onOutcome}
         onPendingOutcomeChange={onPendingOutcomeChange}
       />

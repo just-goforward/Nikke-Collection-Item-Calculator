@@ -1,13 +1,14 @@
 import { rootCandidate } from "./rootCandidate";
 import { viewCertifiedSupplySnapshot } from "../../shared/certifiedSupply";
+import { freezeJson } from "../../shared/certifiedSupplyModel";
 import {
   createPublicationSequenceGuard,
   type PublicationBytes,
   type PublicationByteTrust,
-  decodePublicationBase64, verifyPublicationSignature,
+  verifyPublicationSignature,
   verifyPublicationBytes,
 } from "../../shared/forecastPublicationBytes";
-import { PREVIEW_LEGACY_FEED, readForecast, samePointer } from "./forecastRead";
+import { PREVIEW_LEGACY_FEED, PREVIEW_TIMED_FEED, publicationVerificationKey, readForecast, readPreviewVersion, samePointer } from "./forecastRead";
 import { previewLegacyD0Enabled, previewLegacyD0Trust, runtimeForecastConfig } from "./runtimeForecastConfig";
 import { PreviewSourceError } from "./previewSourceError";
 
@@ -38,7 +39,10 @@ async function readPublication(
   const legacyD0 = trust === previewLegacyD0Trust;
   const source = legacyD0 ? 'legacy' : 'timed';
   const base = legacyD0 ? PREVIEW_LEGACY_FEED : `${prefix}api/${feed}${trust.channel === "timed-v1" ? "/timed-v1" : ""}`;
-  const version = await readForecast(`${base}/version`, signal, request, (rootCandidate || previewLegacyD0Enabled) ? "version" : undefined);
+  const strict = rootCandidate || previewLegacyD0Enabled;
+  const primary = strict && (base === PREVIEW_TIMED_FEED || base === PREVIEW_LEGACY_FEED)
+    ? readPreviewVersion(base, signal, request) : null;
+  const version = await (primary?.head ?? readForecast(`${base}/version`, signal, request, strict ? "version" : undefined));
   if (off && !isCurrentOff(off)) throw lostOff();
   if (!Number.isFinite(version.remainingMs) || version.remainingMs < 0 || version.remainingMs > 60_000) throw new Error("forecast_invalid_freshness");
   const same =
@@ -58,7 +62,7 @@ async function readPublication(
   if (changed) {
     // A torn version/body read is recoverable only across two genuine, ordered
     // pointers. A corrupt version must not become a successful second attempt.
-    const key = await crypto.subtle.importKey('raw', decodePublicationBase64(trust.publicKeyBase64), 'Ed25519', false, ['verify']);
+    const key = await publicationVerificationKey(trust.publicKeyBase64);
     await verifyPublicationSignature(version.pointer, key);
     const first = JSON.parse(version.pointer.statement), last = JSON.parse(body.pointer.statement);
     if (first.domain !== last.domain || first.environment !== last.environment || first.keyId !== last.keyId ||
@@ -85,6 +89,7 @@ async function readPublication(
   return {
     envelope,
     verified,
+    primary,
     remainingMs: Math.min(version.remainingMs, body.remainingMs),
   };
 }
@@ -129,6 +134,7 @@ export function createRuntimeForecastClient(options: {
   let leaseUntil = 0;
   let wallLeaseStart = 0;
   let wallLeaseUntil = 0;
+  let handoff: (() => void) | undefined;
   let renew: ReturnType<typeof setTimeout> | undefined;
   let expire: ReturnType<typeof setTimeout> | undefined;
   const sequence: RuntimeSequence = createPublicationSequenceGuard();
@@ -146,6 +152,7 @@ export function createRuntimeForecastClient(options: {
     current = null;
     snapshot = null;
     boundOff = null;
+    handoff = undefined;
     publish("unavailable");
   }
 
@@ -187,13 +194,19 @@ export function createRuntimeForecastClient(options: {
       // A timed-out verification may finish later, but it cannot publish anything.
       if (off && !isCurrentOff(off)) throw lostOff();
       boundOff = off;
-      current = accepted.envelope;
-      snapshot = accepted.verified.snapshot;
+      current = freezeJson(accepted.envelope);
+      snapshot = freezeJson(accepted.verified.snapshot);
+      handoff = undefined;
       if (collectedPreview) {
         clearTimeout(renew); clearTimeout(expire);
         leaseUntil = started + accepted.remainingMs;
         wallLeaseStart = wallStarted;
         wallLeaseUntil = wallStarted + accepted.remainingMs;
+        const primary = accepted.primary;
+        if (primary && !options.now) {
+          const verified = { pointer: current.pointer, until: leaseUntil, wallStart: wallLeaseStart, wallUntil: wallLeaseUntil };
+          handoff = () => primary.retain(verified);
+        }
         if (current.artifact || previewLegacyD0Enabled) {
           const ttl = Math.min(leaseUntil - now(), wallLeaseUntil - Date.now());
           if (ttl <= 0) throw new PreviewSourceError(source,'expired');
@@ -223,7 +236,7 @@ export function createRuntimeForecastClient(options: {
     return pending;
   }
 
-  function peek(asOf: string, refreshIfDue = true) {
+  function view(asOf: string, refreshIfDue: boolean, detached: boolean) {
     // A suspended tab's expiry timer may not have fired. Do not return its
     // expired snapshot even to synchronous action-boundary reads on resume.
     if (collectedPreview && current?.artifact && (now() >= leaseUntil || Date.now() < wallLeaseStart || Date.now() >= wallLeaseUntil)) return null;
@@ -232,8 +245,8 @@ export function createRuntimeForecastClient(options: {
       void refresh();
     if (!current || !snapshot) return null;
     return {
-      publication: structuredClone(current),
-      snapshot: viewCertifiedSupplySnapshot(structuredClone(snapshot), asOf),
+      publication: detached ? structuredClone(current) : current,
+      snapshot: viewCertifiedSupplySnapshot(detached ? structuredClone(snapshot) : snapshot, asOf),
     };
   }
 
@@ -247,7 +260,7 @@ export function createRuntimeForecastClient(options: {
 
   return {
     refresh,
-    peek,
+    peek: (asOf: string, refreshIfDue = true) => view(asOf, refreshIfDue, false),
     lastFailure: () => problem,
     peekOff(): PublicationBytes | null {
       return status === "off" && current && !current.artifact && now() < leaseUntil && Date.now() >= wallLeaseStart && Date.now() < wallLeaseUntil ? structuredClone(current) : null;
@@ -257,11 +270,15 @@ export function createRuntimeForecastClient(options: {
     async acquire(asOf: string, strict = false) {
       await refresh();
       if (strict && (Date.now() < wallLeaseStart || Date.parse(asOf) > Date.now())) throw new PreviewSourceError(source,'clock');
-      const value = peek(asOf, false);
+      const value = view(asOf, false, true);
       if (strict && !value) {
         if (problem) throw problem;
         if (!current || (status !== 'off' || now() >= leaseUntil || Date.now() >= wallLeaseUntil))
           throw new PreviewSourceError(source,'expired');
+      }
+      if (strict) {
+        handoff?.();
+        handoff = undefined;
       }
       return value;
     },
@@ -299,13 +316,15 @@ export function peekPreviewLegacyD0(asOf: string) {
 function lostOff() { return runtimeForecast.lastFailure() ?? new PreviewSourceError('timed','changed'); }
 export async function acquirePreviewLegacyD0(asOf: string, strict = false) {
   const before = freshTimedOff();
-  if (before) {
-    const active = await previewLegacyForecast.acquire(asOf, strict);
-    const after = freshTimedOff();
-    if (active && after && samePointer(after.pointer, before.pointer))
-      return { ...active, legacyD0: { timedOff: after } };
-    if (strict && after && samePointer(after.pointer,before.pointer)) throw new PreviewSourceError('legacy','missing');
+  if (!before) {
+    if (strict) throw runtimeForecast.lastFailure() ?? new PreviewSourceError('timed','expired');
+    return null;
   }
+  const active = await previewLegacyForecast.acquire(asOf, strict);
+  const after = freshTimedOff();
+  if (active && after && samePointer(after.pointer, before.pointer))
+    return { ...active, legacyD0: { timedOff: after } };
+  if (strict && after && samePointer(after.pointer,before.pointer)) throw new PreviewSourceError('legacy','missing');
   if (strict) throw lostOff();
   return null;
 }

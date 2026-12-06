@@ -49,7 +49,11 @@ export default function WaitingMetric({ view, loading, fallback = false, help }:
         {showWait ? (preview ? (
           <time dateTime={at}>{t(days === 1 ? "detail.wait.recommendOneDay" : "detail.wait.recommendDays", { days })}</time>
         ) : t(days === 1 ? "detail.waitOneDay" : "detail.waitAfterDays", { days })) :
-          running ? t("detail.wait.running") :
+          running ? (preview ? (
+            <span className="opacity-45" aria-hidden="true">
+              —
+            </span>
+          ) : t("detail.wait.running")) :
           previewLabel ?? (label ? text(label) : t("detail.wait.idle"))}
       </strong>
       {!preview && showWait && label && (

@@ -1,6 +1,5 @@
 import { adaptiveShell } from "../lib/rootCandidate";
 import {
-  type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
@@ -16,6 +15,7 @@ import type { LocalizedMessage, MessageKey } from "../i18n/messages.ko";
 import type { Kit } from "../types";
 import type { DetailView, ValidationView } from "../ui-types";
 import { KIT_LABEL_KEYS, KIT_PANEL_LABEL_KEYS, kitDotClass } from "./kitPresentation";
+import { DetailMetricGrid, InfoTip } from "./PreviewDetailPanel";
 import { ValidationSuccessChart } from "./ValidationSuccessChart";
 import WaitingMetric from "./WaitingMetric";
 
@@ -41,27 +41,6 @@ const classes = {
   emptyResult: "empty-result px-[18px] py-[22px] font-medium text-muted",
   resultContent:
     "result-content grid gap-3.5 p-[18px] max-mobile:gap-2.5 max-mobile:px-3.5 max-mobile:py-3",
-  metricGrid: "metric-grid grid grid-cols-2 gap-2.5 max-mobile:gap-2",
-  metric:
-    "metric flex min-w-0 flex-col items-center justify-center rounded-card border border-border bg-surface-strong p-3 text-center max-tablet:px-2 max-tablet:py-2.5 max-mobile:rounded-control max-mobile:p-2",
-  metricHighlight: "border-primary/35 [background:var(--green-soft)]",
-  metricText:
-    "metric-copy block text-[12px] font-semibold text-muted max-tablet:whitespace-nowrap max-tablet:text-[11px] max-mobile:flex max-mobile:items-center max-mobile:justify-center max-mobile:whitespace-normal max-mobile:text-[9.5px] max-mobile:leading-[1.25]",
-  metricLabel:
-    "metric-copy metric-label relative inline-flex min-h-[1.2em] items-center justify-center whitespace-normal leading-[1.2] text-xs font-semibold text-muted max-tablet:whitespace-nowrap max-tablet:text-[11px] max-mobile:whitespace-normal max-mobile:text-[9.5px] max-mobile:leading-[1.25]",
-  metricLabelHighlight: "[color:var(--green-dark)]",
-  metricValue:
-    "mt-[5px] block text-[24px] font-semibold leading-[1.16] text-text-strong max-tablet:text-[clamp(16px,3.5vw,20px)] max-mobile:text-[16px]",
-  metricValueHighlight: "[color:var(--green-dark)] font-bold",
-  metricList: "mt-[5px] grid gap-1 text-[13px] font-semibold leading-snug text-text-strong",
-  metricInlineList:
-    "mt-[6px] flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[13px] font-semibold leading-snug text-text-strong max-tablet:text-[12px]",
-  metricInlineItem: "inline-flex min-w-0 items-center whitespace-nowrap",
-  metricSubText: "font-medium text-muted",
-  infoTip:
-    "info-tip group absolute left-[calc(100%+3px)] top-0 z-[2] grid size-3 -translate-y-[35%] cursor-help place-items-center rounded-full border border-border bg-surface-raised p-0 text-[8px] font-bold leading-none text-muted",
-  infoTipBubble:
-    "pointer-events-auto fixed z-[9999] box-border w-[min(280px,74vw)] max-w-[calc(100vw-32px)] whitespace-normal rounded-card border border-border bg-surface px-[11px] py-2.5 text-left text-xs font-normal leading-[1.45] text-text-soft opacity-100 shadow-panel [overflow-wrap:anywhere] [word-break:keep-all]",
   chip: "action-chip action-chip-responsive grid w-full min-w-0 grid-cols-[16px_minmax(0,1fr)] items-center gap-2 max-mobile:grid-cols-[12px_minmax(0,1fr)] max-mobile:gap-1.5",
   chipDot:
     "inline-block aspect-square size-4 flex-none rounded-full shadow-[0_0_0_3px_rgba(255,255,255,0.18)] max-mobile:size-3 max-mobile:shadow-none",
@@ -151,115 +130,6 @@ function KitChip({
         <span className={classes.chipCount}>{countLabel}</span>
       </span>
     </span>
-  );
-}
-
-function InfoTip({ label, children }: { label: string; children: ReactNode }) {
-  const { t } = useI18n();
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const bubbleRef = useRef<HTMLSpanElement>(null);
-  const tooltipId = useId();
-  const [lockedOpen, setLockedOpen] = useState(false);
-  const [open, setOpen] = useState(false);
-  const [position, setPosition] = useState({ left: 16, top: 16 });
-
-  const updatePosition = useCallback(() => {
-    const triggerRect = buttonRef.current?.getBoundingClientRect();
-    if (!triggerRect) return;
-    const viewportPadding = 16;
-    const gap = 9;
-    const bubbleRect = bubbleRef.current?.getBoundingClientRect();
-    const bubbleWidth =
-      bubbleRect?.width ??
-      Math.min(280, Math.max(0, window.innerWidth - viewportPadding * 2), window.innerWidth * 0.74);
-    const bubbleHeight = bubbleRect?.height ?? 96;
-    const preferredLeft = triggerRect.right - bubbleWidth;
-    const maxLeft = Math.max(viewportPadding, window.innerWidth - viewportPadding - bubbleWidth);
-    const left = Math.min(
-      maxLeft,
-      Math.max(
-        viewportPadding,
-        preferredLeft >= viewportPadding ? preferredLeft : triggerRect.left,
-      ),
-    );
-    const above = triggerRect.top - gap - bubbleHeight;
-    const below = triggerRect.bottom + gap;
-    const maxTop = Math.max(viewportPadding, window.innerHeight - viewportPadding - bubbleHeight);
-    const top = Math.min(
-      maxTop,
-      Math.max(viewportPadding, above >= viewportPadding ? above : below),
-    );
-    setPosition({ left, top });
-  }, []);
-
-  const showTip = () => {
-    updatePosition();
-    setOpen(true);
-  };
-
-  const hideTip = () => {
-    if (!lockedOpen) setOpen(false);
-  };
-
-  useDismissableLayer({
-    escapeEnabled: open,
-    outsideEnabled: lockedOpen,
-    containsTarget: (target) =>
-      target instanceof Node && Boolean(buttonRef.current?.contains(target)),
-    onDismiss: () => {
-      setLockedOpen(false);
-      setOpen(false);
-      buttonRef.current?.focus();
-    },
-  });
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    updatePosition();
-    window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", updatePosition, true);
-    return () => {
-      window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", updatePosition, true);
-    };
-  }, [open, updatePosition]);
-
-  return (
-    <button
-      ref={buttonRef}
-      className={classes.infoTip}
-      type="button"
-      aria-describedby={open ? tooltipId : undefined}
-      aria-expanded={open}
-      aria-label={t("common.description", { label })}
-      onBlur={hideTip}
-      onClick={(event) => {
-        event.stopPropagation();
-        updatePosition();
-        const next = !lockedOpen;
-        setLockedOpen(next);
-        setOpen(next);
-      }}
-      onFocus={showTip}
-      onPointerEnter={showTip}
-      onPointerLeave={hideTip}
-    >
-      i
-      {open
-        ? createPortal(
-            <span
-              ref={bubbleRef}
-              id={tooltipId}
-              role="tooltip"
-              className={classes.infoTipBubble}
-              style={{ left: position.left, top: position.top }}
-            >
-              {children}
-            </span>,
-            document.body,
-          )
-        : null}
-    </button>
   );
 }
 
@@ -401,62 +271,6 @@ function CandidateReason({
           )
         : null}
     </button>
-  );
-}
-
-function DetailMetricGrid({ view, loading, showWaiting }: {
-  view: DetailView; loading: boolean; showWaiting: boolean;
-}) {
-  const { t } = useI18n();
-  const probabilityLabel = t("detail.sr15Probability");
-  return (
-    <div className={showWaiting ? classes.metricGrid.replace("grid-cols-2", "grid-cols-3") : classes.metricGrid}>
-      <div className={`${classes.metric} ${classes.metricHighlight}`}>
-        <span
-          className={`${classes.metricLabel} ${classes.metricLabelHighlight}`}
-          style={{ color: "var(--green-dark)" }}
-        >
-          <span>{probabilityLabel}</span>
-          <InfoTip label={probabilityLabel}>{t("detail.sr15ProbabilityHelp")}</InfoTip>
-        </span>
-        <strong
-          className={`${classes.metricValue} ${classes.metricValueHighlight}`}
-          style={{ color: "var(--green-dark)" }}
-        >
-          {view.type === "metrics" ? view.successProbability : t("detail.notApplicable")}
-        </strong>
-      </div>
-      <div className={classes.metric}>
-        <span className={classes.metricText}>{t("detail.segmentSuperSuccess")}</span>
-        <strong className={classes.metricValue}>
-          {(view.type === "metrics" ? view.greatSuccessProbability : null) ?? t("detail.notApplicable")}
-        </strong>
-      </div>
-      {showWaiting && <WaitingMetric view={view} loading={loading} help={
-        adaptiveShell && !view.previewEvidence?.legacyD0 &&
-          <InfoTip label={t("detail.recommendedWaitAt")}>{t("detail.waitHorizonHelp")}</InfoTip>
-      } />}
-    </div>
-  );
-}
-
-export function PreviewDetailPanel({ view, showSolverBackend, showWaiting=true }: {
-  view: DetailView; showSolverBackend: boolean; showWaiting?:boolean;
-}) {
-  const { t } = useI18n();
-  const titleId = useId();
-  return (
-    <section className={classes.panel} aria-labelledby={titleId}>
-      <div className={classes.heading}>
-        <h2 id={titleId}>{t("detail.title")}</h2>
-        {showSolverBackend && view.type === "metrics" && <span className={classes.solverBadge}>Solver · {view.solverLabel}</span>}
-      </div>
-      <div id="detailBox" className={classes.detailBody}>
-        <div className={classes.resultContent}>
-          <DetailMetricGrid view={view} loading={false} showWaiting={showWaiting} />
-        </div>
-      </div>
-    </section>
   );
 }
 

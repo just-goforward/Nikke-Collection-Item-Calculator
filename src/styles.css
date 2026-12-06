@@ -337,6 +337,12 @@ body {
   overflow-wrap: break-word;
 }
 
+@supports (min-height: 100dvh) {
+  body {
+    min-height: 100dvh;
+  }
+}
+
 html.theme-commit *,
 html.theme-commit *::before,
 html.theme-commit *::after {
@@ -397,19 +403,13 @@ html.theme-view-transitioning *::after {
   }
 }
 
-@property --outcome-ring-angle {
-  syntax: "<angle>";
-  inherits: false;
-  initial-value: 0deg;
-}
-
 @keyframes outcome-ring-sweep {
   from {
-    --outcome-ring-angle: 0deg;
+    transform: translate(-50%, -50%) rotate(0turn);
   }
 
   to {
-    --outcome-ring-angle: 360deg;
+    transform: translate(-50%, -50%) rotate(1turn);
   }
 }
 
@@ -417,26 +417,15 @@ html.theme-view-transitioning *::after {
   position: relative;
 }
 
-.outcome-ring::after {
-  content: "";
-  pointer-events: none;
+.outcome-ring-track {
   position: absolute;
   inset: -4px;
   z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
   border-radius: calc(var(--radius-card, 8px) + 4px);
   padding: 4px;
-  opacity: 1;
-  background: conic-gradient(
-    from var(--outcome-ring-angle),
-    color-mix(in srgb, var(--yellow) 86%, white 14%) 0turn,
-    color-mix(in srgb, var(--yellow) 45%, transparent) 0.18turn,
-    color-mix(in srgb, var(--yellow) 86%, white 14%) 0.36turn,
-    color-mix(in srgb, var(--yellow) 45%, transparent) 0.54turn,
-    color-mix(in srgb, var(--yellow) 86%, white 14%) 0.72turn,
-    color-mix(in srgb, var(--yellow) 45%, transparent) 0.9turn,
-    color-mix(in srgb, var(--yellow) 86%, white 14%) 1turn
-  );
-  filter: drop-shadow(0 0 7px color-mix(in srgb, var(--yellow) 78%, transparent));
+  container-type: size;
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);
@@ -445,13 +434,39 @@ html.theme-view-transitioning *::after {
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);
   mask-composite: exclude;
+}
+
+/* A rotated square covering the track's outer diagonal; only its transform animates, on the compositor. */
+.outcome-ring-track::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(max(142cqw, 142cqh) + 12px);
+  height: calc(max(142cqw, 142cqh) + 12px);
+  transform: translate(-50%, -50%);
+  background: conic-gradient(
+    from 0deg,
+    color-mix(in srgb, var(--yellow) 86%, white 14%) 0turn,
+    color-mix(in srgb, var(--yellow) 45%, transparent) 0.18turn,
+    color-mix(in srgb, var(--yellow) 86%, white 14%) 0.36turn,
+    color-mix(in srgb, var(--yellow) 45%, transparent) 0.54turn,
+    color-mix(in srgb, var(--yellow) 86%, white 14%) 0.72turn,
+    color-mix(in srgb, var(--yellow) 45%, transparent) 0.9turn,
+    color-mix(in srgb, var(--yellow) 86%, white 14%) 1turn
+  );
+  will-change: transform;
   animation: outcome-ring-sweep 3.8s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .outcome-ring::after {
-    animation: none;
+  .outcome-ring-track {
     opacity: 0;
+  }
+
+  .outcome-ring-track::before {
+    animation: none;
+    will-change: auto;
   }
 }
 
@@ -1125,6 +1140,17 @@ html[data-locale="ko"] .outcome-action-group {
   /* --- shell padding adjusted for sticky bottom bar (action + tabs) --- */
   .app-shell {
     padding-bottom: calc(var(--mobile-bottom-height, 116px) + 12px);
+  }
+
+  .mobile-bottom-bar {
+    transform: translate3d(0, var(--mobile-bottom-offset, 0px), 0);
+    will-change: transform;
+  }
+
+  .mobile-bottom-bar[data-scroll-hidden="true"] {
+    opacity: 0;
+    box-shadow: none;
+    pointer-events: none;
   }
 
   .app-shell:not([data-mobile-tab="stats"]) .privacy-footer {

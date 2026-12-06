@@ -79,6 +79,47 @@ function outcomeLayoutMeasurementKey(panelWidth: number) {
   return `${Math.round(panelWidth * 2) / 2}:${root.getAttribute("data-locale")}:${root.getAttribute("data-locale-font-ready")}`;
 }
 
+/** `force` re-measures unchanged widths after content changes; hidden panels are never measured. */
+export function createOutcomeLayoutUpdater(panel: HTMLElement) {
+  let measurementKey = "";
+  return (force = false) => {
+    const panelWidth = panel.getBoundingClientRect().width;
+    if (panelWidth === 0) {
+      measurementKey = "";
+      return;
+    }
+    const nextMeasurementKey = outcomeLayoutMeasurementKey(panelWidth);
+    if (!force && nextMeasurementKey === measurementKey) return;
+    measurementKey = nextMeasurementKey;
+    panel.setAttribute("data-layout", "inline");
+
+    const copy = panel.querySelector<HTMLElement>(".outcome-copy");
+    const actions = panel.querySelector<HTMLElement>(".outcome-action-group");
+    if (!copy || !actions) return;
+
+    const panelBounds = panel.getBoundingClientRect();
+    const copyBounds = copy.getBoundingClientRect();
+    const actionBounds = actions.getBoundingClientRect();
+    const panelStyle = getComputedStyle(panel);
+    const contentLeft =
+      panelBounds.left +
+      Number.parseFloat(panelStyle.borderLeftWidth) +
+      Number.parseFloat(panelStyle.paddingLeft);
+    const contentRight =
+      panelBounds.right -
+      Number.parseFloat(panelStyle.borderRightWidth) -
+      Number.parseFloat(panelStyle.paddingRight);
+    const childOverflows =
+      copyBounds.left < contentLeft - 1 || actionBounds.right > contentRight + 1;
+    const copyOverflows = copy.scrollWidth > copy.clientWidth + 1;
+    const actionsOverflow = actions.scrollWidth > actions.clientWidth + 1;
+    panel.setAttribute(
+      "data-layout",
+      childOverflows || copyOverflows || actionsOverflow ? "stacked" : "inline",
+    );
+  };
+}
+
 function observeLocaleLayoutChanges(updateLayout: () => void) {
   const observer = new MutationObserver(updateLayout);
   observer.observe(document.documentElement, {
@@ -195,6 +236,7 @@ function RecommendationBlock({
   onTransitionComplete?: (transitionId: number) => void;
 }) {
   const outcomePanelRef = useRef<HTMLDivElement | null>(null);
+  const updateLayoutRef = useRef<((force?: boolean) => void) | null>(null);
   const receiptRef = useDecisionReceipt(kit === "convert" ? "conversion" : "current");
 
   useEffect(() => {
@@ -210,50 +252,21 @@ function RecommendationBlock({
   useLayoutEffect(() => {
     const panel = outcomePanelRef.current;
     if (!panel) return;
-
-    let measurementKey = "";
-    const updateLayout = () => {
-      const panelWidth = panel.getBoundingClientRect().width;
-      const nextMeasurementKey = outcomeLayoutMeasurementKey(panelWidth);
-      if (nextMeasurementKey === measurementKey) return;
-      measurementKey = nextMeasurementKey;
-      panel.setAttribute("data-layout", "inline");
-
-      const copy = panel.querySelector<HTMLElement>(".outcome-copy");
-      const actions = panel.querySelector<HTMLElement>(".outcome-action-group");
-      if (!copy || !actions) return;
-
-      const panelBounds = panel.getBoundingClientRect();
-      const copyBounds = copy.getBoundingClientRect();
-      const actionBounds = actions.getBoundingClientRect();
-      const panelStyle = getComputedStyle(panel);
-      const contentLeft =
-        panelBounds.left +
-        Number.parseFloat(panelStyle.borderLeftWidth) +
-        Number.parseFloat(panelStyle.paddingLeft);
-      const contentRight =
-        panelBounds.right -
-        Number.parseFloat(panelStyle.borderRightWidth) -
-        Number.parseFloat(panelStyle.paddingRight);
-      const childOverflows =
-        copyBounds.left < contentLeft - 1 || actionBounds.right > contentRight + 1;
-      const copyOverflows = copy.scrollWidth > copy.clientWidth + 1;
-      const actionsOverflow = actions.scrollWidth > actions.clientWidth + 1;
-      panel.setAttribute(
-        "data-layout",
-        childOverflows || copyOverflows || actionsOverflow ? "stacked" : "inline",
-      );
-    };
-
-    updateLayout();
+    const updateLayout = createOutcomeLayoutUpdater(panel);
+    updateLayoutRef.current = updateLayout;
     if (typeof ResizeObserver !== "function") return;
-    const observer = new ResizeObserver(updateLayout);
+    const onLayoutChange = () => updateLayout();
+    const observer = new ResizeObserver(onLayoutChange);
     observer.observe(panel);
-    const localeObserver = observeLocaleLayoutChanges(updateLayout);
+    const localeObserver = observeLocaleLayoutChanges(onLayoutChange);
     return () => {
       observer.disconnect();
       localeObserver.disconnect();
     };
+  }, []);
+
+  useLayoutEffect(() => {
+    updateLayoutRef.current?.(true);
   });
 
   return (
@@ -273,6 +286,7 @@ function RecommendationBlock({
           {children}
         </div>
         {actionContent}
+        {outcomeRing ? <span className="outcome-ring-track" aria-hidden="true" /> : null}
       </div>
     </div>
   );

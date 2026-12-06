@@ -1,3 +1,4 @@
+import { adaptiveShell } from "../lib/rootCandidate";
 import { lazy, Suspense, useState } from "react";
 import { useDecisionReceipt } from "../analytics/DecisionPresentation";
 
@@ -42,6 +43,27 @@ const classes = {
     "size-7 animate-spin rounded-full border-[3px] border-primary-soft border-t-primary",
   loadingTitle: "text-[14px] font-bold leading-tight text-text-strong",
   loadingText: "m-0 text-[12.5px] font-semibold leading-[1.45] text-muted",
+  actionLoadingWrap:
+    "recommendation grid items-stretch gap-3 [container-type:inline-size] max-mobile:gap-2.5",
+  actionLoadingCard:
+    "next-action relative grid min-h-[120px] overflow-hidden rounded-card bg-action p-[18px] text-center text-ice [perspective:900px] max-mobile:min-h-24 max-mobile:p-3",
+  actionLoadingCardInner: "next-action-card grid min-h-full w-full place-items-center",
+  actionLoadingInner: "min-w-0 w-full",
+  actionLoadingLabel:
+    "action-label text-[12px] font-bold text-action-label max-mobile:text-[10.5px]",
+  actionLoadingStrong:
+    "mt-[7px] block text-[clamp(24px,3vw,38px)] font-extrabold leading-[1.05] [overflow-wrap:break-word] [word-break:keep-all]",
+  actionLoadingChip:
+    "action-chip action-chip-large inline-flex max-w-full flex-nowrap items-center justify-center gap-2.5 max-mobile:w-auto max-mobile:gap-2",
+  actionLoadingChipText:
+    "action-chip-text inline-flex min-w-0 items-baseline gap-0 whitespace-nowrap text-[clamp(23px,2.7vw,34px)] max-mobile:flex max-mobile:flex-wrap max-mobile:justify-center max-mobile:whitespace-normal max-mobile:text-[clamp(18px,5vw,24px)]",
+  actionLoadingChipName: "action-chip-name inline min-w-0 leading-[1.16]",
+  loadingOverlay:
+    "pointer-events-auto absolute inset-0 z-[4] grid place-items-center rounded-b-card bg-[rgba(15,23,34,0.34)] pt-[28px] backdrop-blur-[1px] max-mobile:pt-[24px] [body.theme-dark_&]:bg-[rgba(10,12,14,0.58)]",
+  loadingOverlayBadge:
+    "inline-flex items-center justify-center gap-2 rounded-pill border border-border bg-surface/95 px-3.5 py-1.5 text-[13px] font-bold leading-none text-text-strong shadow-[0_8px_20px_rgba(10,18,30,0.22)] max-mobile:gap-1.5 max-mobile:px-3 max-mobile:py-1.5 max-mobile:text-[12px] [body.theme-dark_&]:border-[rgba(255,255,255,0.14)] [body.theme-dark_&]:bg-[rgba(22,27,34,0.92)] [body.theme-dark_&]:shadow-[0_8px_22px_rgba(0,0,0,0.45)]",
+  loadingOverlaySpinner:
+    "inline-block size-[13px] shrink-0 rounded-full border-2 border-[color-mix(in_srgb,currentColor_26%,transparent)] border-t-current motion-safe:animate-spin max-mobile:size-[12px]",
   resultContent:
     "result-content grid gap-3 p-[18px] max-mobile:gap-2.5 max-mobile:px-3.5 max-mobile:py-3",
   resultBody: "relative min-h-0 overflow-hidden rounded-b-card",
@@ -71,6 +93,7 @@ const classes = {
 } as const;
 
 type ResultPanelProps = {
+  calculating?: boolean;
   needsStockEdit: boolean;
   isStale: boolean;
   staleSource: "state" | "stock" | null;
@@ -199,6 +222,54 @@ function createRecommendation() {
 function resetRecommendation() {
   recommendationLoad = null;
 }
+
+export function preloadRecommendation() {
+  // The browser shares the import; only the lazy factory owns retry state.
+  if (!recommendationLoad) void import("./RecommendationContent").catch(() => {});
+}
+
+function UnifiedActionPlaceholder({ showLoadingOverlay = false }: { showLoadingOverlay?: boolean }) {
+  const { t } = useI18n();
+  return (
+    <div
+      className={`${classes.actionLoadingWrap} ${showLoadingOverlay ? "relative overflow-hidden rounded-card" : ""}`}
+      data-testid="unified-action-placeholder"
+    >
+      {showLoadingOverlay ? (
+        <div
+          className={classes.loadingOverlay.replace("rounded-b-card", "rounded-card")}
+          data-testid="unified-recommendation-fallback-overlay"
+        >
+          <span
+            className={classes.loadingOverlayBadge}
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+          >
+            <span className={classes.loadingOverlaySpinner} aria-hidden="true" />
+            <span>{t("common.calculating")}</span>
+          </span>
+        </div>
+      ) : null}
+      <div className={classes.actionLoadingCard} inert={showLoadingOverlay || undefined}>
+        <div className={classes.actionLoadingCardInner}>
+          <div className={classes.actionLoadingInner}>
+            <span className={classes.actionLoadingLabel}>{t("result.recommendedAction")}</span>
+            <strong className={classes.actionLoadingStrong}>
+              <span className={classes.actionLoadingChip}>
+                <span className={classes.actionLoadingChipText}>
+                  <span className={classes.actionLoadingChipName} aria-hidden="true">
+                    {"\u00a0"}
+                  </span>
+                </span>
+              </span>
+            </strong>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 function recommendationFallbackKey(reloadFailed: boolean) {
   if (reloadFailed) return "error.reloadInputsUnavailable" as const;
   if (recommendationRetryUrl) return "error.sectionDetail" as const;
@@ -231,9 +302,13 @@ function LazyRecommendation(props: RecommendationProps) {
     >
       <Suspense
         fallback={
-          <div className={classes.loadingResult} role="status" aria-live="polite">
-            {t("result.preparing")}
-          </div>
+          adaptiveShell ? (
+            <UnifiedActionPlaceholder showLoadingOverlay />
+          ) : (
+            <div className={classes.loadingResult} role="status" aria-live="polite">
+              {t("result.preparing")}
+            </div>
+          )
         }
       >
         <Recommendation {...props} />
@@ -248,6 +323,7 @@ function ObservedCallout({ message, currentPreservation }: { message: string; cu
 }
 
 function ResultViewContent({
+  unifiedLoading,
   onActionTransitionComplete,
   onConvert,
   onOutcome,
@@ -268,12 +344,19 @@ function ResultViewContent({
   | "pendingOutcome"
   | "loading"
   | "view"
->) {
+> & { unifiedLoading: boolean }) {
   const { formatInteger, t, text } = useI18n();
   const describeState = (state: CollectionState) => {
     const phase = `${state.grade} ${t("common.phase", { phase: state.level })}`;
     return state.exp > 0 ? `${phase} · EXP ${formatInteger(state.exp)}` : phase;
   };
+  if (unifiedLoading) {
+    return (
+      <div className={classes.resultContent}>
+        <UnifiedActionPlaceholder />
+      </div>
+    );
+  }
   if (view.type === "loading" && !view.previousAction) {
     return (
       <div className={classes.loadingResult} role="status" aria-live="polite" aria-atomic="true">
@@ -372,6 +455,7 @@ function staleOverlayMessage(
 }
 
 export default function ResultPanel({
+  calculating = false,
   feedback,
   isStale,
   loading,
@@ -389,9 +473,12 @@ export default function ResultPanel({
   onPendingOutcomeChange,
 }: ResultPanelProps) {
   const { locale, t, text } = useI18n();
-  const followUp = view.type === "loading" && !!view.previousAction;
+  const unifiedLoading = adaptiveShell && (calculating || loading.active || view.type === "loading");
+  const followUp = !adaptiveShell && view.type === "loading" && !!view.previousAction;
   const showStaleOverlay =
-    view.type !== "loading" && (needsStockEdit || (isStale && view.type !== "empty"));
+    !unifiedLoading &&
+    view.type !== "loading" &&
+    (needsStockEdit || (isStale && view.type !== "empty"));
   const staleMessage = staleOverlayMessage(needsStockEdit, stockEditNotice, staleSource, {
     locale,
     t,
@@ -399,13 +486,28 @@ export default function ResultPanel({
   });
 
   return (
-    <section className={classes.panel} aria-busy={(view.type === "loading" && !followUp) || undefined}>
+    <section
+      className={classes.panel}
+      aria-busy={(unifiedLoading || (view.type === "loading" && !followUp)) || undefined}
+    >
       <div className={classes.heading}>
         <h2>{t("result.title")}</h2>
         <CurrentStateStrip feedback={feedback} state={state} />
       </div>
       <div className={classes.resultBody}>
-        {showStaleOverlay ? (
+        {unifiedLoading ? (
+          <div className={classes.loadingOverlay} data-testid="unified-result-loading-overlay">
+            <span
+              className={classes.loadingOverlayBadge}
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              <span className={classes.loadingOverlaySpinner} aria-hidden="true" />
+              <span>{t("common.calculating")}</span>
+            </span>
+          </div>
+        ) : showStaleOverlay ? (
           <div className={classes.staleOverlay} role="status" aria-live="polite">
             <span className={classes.staleNotice}>{staleMessage}</span>
           </div>
@@ -413,10 +515,11 @@ export default function ResultPanel({
         <div
           id="resultBox"
           aria-busy={followUp || undefined}
-          className={view.type === "empty" ? classes.emptyResult : ""}
-          inert={showStaleOverlay || undefined}
+          className={!unifiedLoading && view.type === "empty" ? classes.emptyResult : ""}
+          inert={unifiedLoading || showStaleOverlay || undefined}
         >
           <ResultViewContent
+            unifiedLoading={unifiedLoading}
             view={view}
             onActionTransitionComplete={onActionTransitionComplete}
             onConvert={onConvert}

@@ -18,8 +18,15 @@ export function previewStopMessage(stop: string | undefined, followUp = false) {
   return message(stop === "worker" ? "result.solverError" : "result.previewInterrupted");
 }
 
+const RECOMMENDED_WAIT_KEYS = [
+  "recommendedWaitDays", "recommendedWaitAt", "waitingLabel", "focusRequestedSummary",
+  "previewTimedSupply", "previewEvidence",
+] as const;
+
 export function withoutRecommendedWait(view: DetailView): DetailView {
   if (view.type === "loading") return view;
+  const hasComparison = !rootCandidate && Boolean(view.previewComparisonContext);
+  if (!hasComparison && !RECOMMENDED_WAIT_KEYS.some(key => key in view)) return view;
   if (!rootCandidate && view.previewComparisonContext) {
     const { previewComparisonContext: _comparison, ...rest } = view;
     view = rest;

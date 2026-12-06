@@ -5,6 +5,7 @@ import {
   lazy,
   type ReactNode,
   Suspense,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -13,23 +14,24 @@ import {
 import { LazySectionErrorBoundary } from "./components/LazySectionErrorBoundary";
 import LazySuccessAttemptModal from "./components/LazySuccessAttemptModal";
 import {
+  isMobileOutcomePanelVisible,
   MobileActionBar,
   MobileStatusStrip,
   type MobileTab,
   MobileTabs,
 } from "./components/MobileChrome";
 import PrivacyFooter from "./components/PrivacyFooter";
-import ResultPanel from "./components/ResultPanel";
+import ResultPanel, { preloadRecommendation } from "./components/ResultPanel";
 import StatePanel from "./components/StatePanel";
 import StatsPanel from "./components/StatsPanel";
 import StockPanel from "./components/StockPanel";
 import TopBar, { type TopViewTab } from "./components/TopBar";
 import WaitingMetric from "./components/WaitingMetric";
-import { PreviewDetailPanel } from "./components/DetailPanel";
+import { PreviewDetailPanel } from "./components/PreviewDetailPanel";
 import PreviewSupply, { PreviewRunEvidence } from "./components/PreviewSupply";
-import PreviewPolicyComparison from "./components/PreviewPolicyComparison";
 import CollectedCalendar from "./components/CollectedCalendar";
 import type { CalculatorAppModel } from "./hooks/calculatorAppModel";
+import { useMobileBottomBarScroll } from "./hooks/useMobileBottomBarScroll";
 import { useMobileLayout } from "./hooks/useMobileLayout";
 import { useI18n } from "./i18n/locale";
 import { useLazyWithRetry } from "./lib/lazyWithRetry";
@@ -58,6 +60,10 @@ function loadDetailPanel() {
 }
 
 export function preloadDetailPanel() {
+  if (adaptiveShell) {
+    preloadRecommendation();
+    return;
+  }
   void loadDetailPanel().catch(() => {
     detailPanelLoad = null;
   });
@@ -66,6 +72,12 @@ export function preloadDetailPanel() {
 function createDetailPanel() {
   return lazy(loadDetailPanel);
 }
+
+declare const __PRODUCTION_ROOT_SITE__: boolean;
+const PreviewPolicyComparison =
+  (typeof __PRODUCTION_ROOT_SITE__ !== "undefined" && __PRODUCTION_ROOT_SITE__) || rootCandidate
+    ? null
+    : lazy(() => import("./components/PreviewPolicyComparison"));
 
 const classes = {
   shell:
@@ -101,7 +113,7 @@ const classes = {
     "stats-column-layout min-w-0 min-[661px]:col-span-full max-mobile:grid max-mobile:gap-2.5",
   gridCellHidden: "max-mobile:hidden",
   mobileBottom:
-    "mobile-bottom-bar hidden max-mobile:fixed max-mobile:inset-x-0 max-mobile:bottom-0 max-mobile:z-30 max-mobile:block max-mobile:border-t max-mobile:border-border max-mobile:bg-surface max-mobile:shadow-[0_-6px_20px_rgba(15,30,45,0.08)] max-mobile:[padding-bottom:env(safe-area-inset-bottom,0px)]",
+    "mobile-bottom-bar hidden max-mobile:fixed max-mobile:isolate max-mobile:inset-x-0 max-mobile:bottom-0 max-mobile:z-30 max-mobile:block max-mobile:border-t max-mobile:border-border max-mobile:bg-surface max-mobile:shadow-[0_-6px_20px_rgba(15,30,45,0.08)] max-mobile:[padding-bottom:env(safe-area-inset-bottom,0px)]",
   resetToast:
     "fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-pill bg-action px-4 py-2.5 text-[13px] font-semibold text-ice shadow-[0_14px_32px_rgba(10,18,30,0.35)] max-mobile:bottom-[calc(64px+env(safe-area-inset-bottom,0px))] max-mobile:max-w-[calc(100%-24px)] max-mobile:text-[12.5px]",
   resetToastButton:
@@ -359,15 +371,31 @@ export function DetailPanelRegion({
   const loading = calculator.resultView.type === "loading" || detailView.type === "loading";
   const preview = adaptiveShell;
   if (preview) {
-    const retained = calculator.resultView.type === "loading" ? calculator.resultView.previousFinalDetail : undefined;
-    const visible = retained ?? detailView;
-    if (!visible.previewEvidence || (!retained && !calculator.stockPanel.history && (loading || calculator.inputLocked ||
-        calculator.loading.active || calculator.stockPanel.isStale))) return null;
+    const calculating = loading || calculator.inputLocked || calculator.loading.active;
+    if (calculating) {
+      return (
+        <PreviewDetailPanel
+          view={detailView}
+          loading
+          showSolverBackend={showSolverBackend}
+          showWaiting
+        />
+      );
+    }
+    const visible = detailView;
+    if (!visible.previewEvidence || (!calculator.stockPanel.history && calculator.stockPanel.isStale))
+      return null;
     return <>
-      <PreviewDetailPanel view={visible} showSolverBackend={showSolverBackend} showWaiting />
+      <PreviewDetailPanel view={visible} loading={false} showSolverBackend={showSolverBackend} showWaiting />
       <PreviewRunEvidence evidence={visible.previewEvidence} />
       {!rootCandidate && visible.previewTimedSupply !== undefined && <PreviewSupply supply={!rootCandidate && visible.previewTimedSupply} />}
-      {preview && !rootCandidate && visible.previewComparisonContext && <PreviewPolicyComparison context={visible.previewComparisonContext} />}
+      {preview && !rootCandidate && PreviewPolicyComparison && visible.previewComparisonContext && (
+        <LazySectionErrorBoundary name="PreviewPolicyComparison" onRetry={() => {}} fallback={() => null}>
+          <Suspense fallback={null}>
+            <PreviewPolicyComparison context={visible.previewComparisonContext} />
+          </Suspense>
+        </LazySectionErrorBoundary>
+      )}
     </>;
   }
   const waiting = <WaitingMetric view={detailView} loading={loading} fallback />;
@@ -460,6 +488,7 @@ function MobileBottomBar({
   hasResult,
   mobileTab,
   needsStockEdit,
+  outcomePanelVisible,
   onTabChange,
   onHeightChange,
 }: {
@@ -467,28 +496,44 @@ function MobileBottomBar({
   hasResult: boolean;
   mobileTab: MobileTab;
   needsStockEdit: boolean;
+  outcomePanelVisible: boolean;
   onTabChange: (tab: MobileTab) => void;
   onHeightChange: (height: number) => void;
 }) {
   const bottomBarRef = useRef<HTMLDivElement>(null);
+  const isMobile = useMobileLayout();
+  const showActions = mobileTab !== "stats" || outcomePanelVisible;
+  const { reveal, setMaxOffset } = useMobileBottomBarScroll({
+    barRef: bottomBarRef,
+    enabled: isMobile && !outcomePanelVisible,
+    resetKey: mobileTab,
+  });
 
   useLayoutEffect(() => {
     const bottomBar = bottomBarRef.current;
     if (!bottomBar) return undefined;
-    const updateHeight = () => {
+    // The observer's initial notification measures after layout, so mount forces no synchronous layout.
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
       const hasActionBar = Boolean(bottomBar.querySelector(".mobile-action-bar"));
-      if (hasActionBar !== (mobileTab !== "stats")) return;
-      onHeightChange(Math.ceil(bottomBar.getBoundingClientRect().height));
-    };
-    updateHeight();
-    const observer = new ResizeObserver(updateHeight);
-    observer.observe(bottomBar);
+      if (hasActionBar !== showActions) return;
+      const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height;
+      const roundedHeight = Math.ceil(height);
+      setMaxOffset(roundedHeight);
+      onHeightChange(roundedHeight);
+    });
+    observer.observe(bottomBar, { box: "border-box" });
     return () => observer.disconnect();
-  }, [mobileTab, onHeightChange]);
+  }, [onHeightChange, setMaxOffset, showActions]);
 
   return (
-    <div className={classes.mobileBottom} ref={bottomBarRef}>
-      {mobileTab === "stats" ? null : actions}
+    <div
+      className={classes.mobileBottom}
+      data-outcome-panel={outcomePanelVisible ? "visible" : "hidden"}
+      onFocusCapture={reveal}
+      ref={bottomBarRef}
+    >
+      {showActions ? actions : null}
       <MobileTabs
         active={mobileTab}
         hasResult={hasResult}
@@ -510,6 +555,7 @@ type AppShellProps = {
   inputPanels: AppShellInputPanels;
   /** Mobile action toolbar; must render an element with the `mobile-action-bar` class. */
   mobileActions: ReactNode;
+  mobileOutcomePanelVisible?: boolean;
   mobileTab: MobileTab;
   modal: SuccessAttemptModalState;
   onSubmitSuccessAttempt: (successAttempt: number | null, confirmUnknown?: boolean) => void;
@@ -525,6 +571,8 @@ type AppShellProps = {
   viewTab: TopViewTab;
 };
 
+const INITIAL_SHELL_STYLE = { "--mobile-bottom-height": "116px" } as CSSProperties;
+
 /** Engine-neutral calculator frame: top bar, panels, navigation, footer, reset undo and modal. */
 export function AppShell({
   accountControl,
@@ -533,6 +581,7 @@ export function AppShell({
   hasResult,
   inputPanels,
   mobileActions,
+  mobileOutcomePanelVisible = false,
   mobileTab,
   modal,
   onSubmitSuccessAttempt,
@@ -547,14 +596,18 @@ export function AppShell({
   themeMode,
   viewTab,
 }: AppShellProps) {
-  const [mobileBottomHeight, setMobileBottomHeight] = useState(116);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const setMobileBottomHeight = useCallback((height: number) => {
+    shellRef.current?.style.setProperty("--mobile-bottom-height", `${height}px`);
+  }, []);
 
   return (
     <>
       <div
         className={classes.shell}
         data-mobile-tab={mobileTab}
-        style={{ "--mobile-bottom-height": `${mobileBottomHeight}px` } as CSSProperties}
+        ref={shellRef}
+        style={INITIAL_SHELL_STYLE}
       >
         <main className={classes.content} data-engine-profile={engineProfile}>
           {banner}
@@ -582,6 +635,7 @@ export function AppShell({
         hasResult={hasResult}
         mobileTab={mobileTab}
         needsStockEdit={inputPanels.stock.needsStockEdit}
+        outcomePanelVisible={mobileOutcomePanelVisible}
         onTabChange={onTabChange}
         onHeightChange={setMobileBottomHeight}
       />
@@ -619,6 +673,12 @@ export function AppLayout({
   const { actions } = calculator;
   const { t, text } = useI18n();
   const history = calculator.stockPanel.history;
+  const outcomePanelVisible = isMobileOutcomePanelVisible({
+    view: calculator.resultView,
+    loading: calculator.loading,
+    isStale: calculator.stockPanel.isStale,
+    needsStockEdit: calculator.stockPanel.needsStockEdit,
+  });
 
   return (
     <AppShell
@@ -665,6 +725,7 @@ export function AppLayout({
           onPendingOutcomeChange={onPendingOutcomeChange}
         />
       }
+      mobileOutcomePanelVisible={outcomePanelVisible}
       mobileTab={mobileTab}
       modal={calculator.modal}
       onSubmitSuccessAttempt={actions.submitSuccessAttempt}
@@ -693,6 +754,7 @@ export function AppLayout({
             )}
           </div>}
           <ResultPanel
+            calculating={calculator.inputLocked}
             feedback={calculator.stateFeedback}
             needsStockEdit={calculator.stockPanel.needsStockEdit}
             isStale={calculator.stockPanel.isStale && !history}
