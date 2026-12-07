@@ -54,6 +54,42 @@ function alertPayload(env: StatsObserverEnv, alert: ObserverAlertRow) {
   };
 }
 
+export type DailyReportEmbed = {
+  title?: string;
+  description?: string;
+  color: number;
+  fields?: Array<{ name: string; value: string; inline?: boolean }>;
+  footer?: { text: string };
+  timestamp: string;
+};
+
+export async function deliverDailyReport(
+  env: StatsObserverEnv,
+  embed: DailyReportEmbed,
+  nonce: string,
+  fetchImpl: typeof fetch = fetch,
+) {
+  const channelId = (env.DISCORD_DAILY_REPORT_CHANNEL_ID ?? "").trim();
+  if (!/^\d{6,24}$/.test(channelId)) {
+    throw new DiscordObserverError("discord_daily_report_channel_invalid", false);
+  }
+  if (!env.DISCORD_BOT_TOKEN) {
+    throw new DiscordObserverError("discord_bot_token_missing", false);
+  }
+  return postDiscordMessage(
+    `${DISCORD_API}/channels/${channelId}/messages`,
+    "POST",
+    env.DISCORD_BOT_TOKEN,
+    {
+      allowed_mentions: { parse: [] as string[] },
+      nonce: nonce.slice(0, 25),
+      enforce_nonce: true,
+      embeds: [embed],
+    },
+    fetchImpl,
+  );
+}
+
 export async function deliverAlert(
   env: StatsObserverEnv,
   alert: ObserverAlertRow,
@@ -82,13 +118,22 @@ export async function deliverAlert(
     payload["nonce"] = alertNonce(alert);
     payload["enforce_nonce"] = true;
   }
+  return postDiscordMessage(url, method, env.DISCORD_BOT_TOKEN, payload, fetchImpl);
+}
 
+async function postDiscordMessage(
+  url: string,
+  method: "POST" | "PATCH",
+  botToken: string,
+  payload: Record<string, unknown>,
+  fetchImpl: typeof fetch,
+) {
   let response: Response;
   try {
     response = await fetchImpl(url, {
       method,
       headers: {
-        authorization: `Bot ${env.DISCORD_BOT_TOKEN}`,
+        authorization: `Bot ${botToken}`,
         "content-type": "application/json",
         "user-agent":
           "DiscordBot (https://github.com/just-goforward/Nikke-Collection-Item-Calculator, 1.0)",

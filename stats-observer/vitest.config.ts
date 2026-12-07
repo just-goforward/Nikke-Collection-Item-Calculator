@@ -14,7 +14,7 @@ export default defineConfig({
           DISCORD_BOT_TOKEN: "test-discord-token",
           DISCORD_ALERT_CHANNEL_ID: "123456789012345678",
         },
-        d1Databases: ["STATS_DB", "OBSERVER_DB", "GUARD_DB"],
+        d1Databases: ["STATS_DB", "OBSERVER_DB", "GUARD_DB", "FORECAST_DB"],
       },
     }),
   ],
