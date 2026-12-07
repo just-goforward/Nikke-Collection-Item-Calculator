@@ -17,7 +17,7 @@ const read = name => readFileSync(join(root, name));
 const currentForecast = 'site-worker/production-forecast.proposed.json';
 const conditionalTarget = 'scripts/root-conditional-target.json';
 const policy = 'adaptive-next-batch-balanced-v1';
-const candidateModule = 'd7f25cdfeba9a0b682e11c6bab539a31526c150164fed4904d2acfb00e14d332';
+const candidateModule = 'e31314c2020f140501125ae8aa2cc5fcaf7b658ae92a1ad8ce1711a2ca1d081a';
 
 // These are the live FROM targets, not v1's pre-B Site version or its inert incident deployment.
 const recovery = {
@@ -25,10 +25,10 @@ const recovery = {
   receiver: { version: 'aa8a110e-05ac-48c6-811e-fad5f510c307', deployment: '77b3e5ef-95c4-4608-bb9d-85ef266de958' },
 };
 const supported = ['670227ca951c6390ec4bfc94705f645378720de51edab254bafa3e5ec3a5f951',
-  '3d68c5d282b0ebeebd088a388043dbef6c8a73d62df6fd9c19ee368065b59a2a'];
+  'd7116029fef79b8059e8518dcde013394a9d9923b34350156feb1719d02fd439'];
 const native = {
   nativeSourceHash: '77cb3aa74845b709286b0472a08e326834d7bd10db369ce99d79ad54ffe27b87',
-  nativeWasmSha256: '1f15578cdfc8c0773080a19e837e076c642203f47d00135315f36e0e364536ef',
+  nativeWasmSha256: '1fa8a07f9fee6523c12449b920ff3579e02181c22f01b89f9bceba3781355365',
 };
 
 export function checkEnrollment(enrollment, oldBytes, identity) {

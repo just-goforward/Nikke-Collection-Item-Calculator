@@ -167,9 +167,9 @@
     }
   ],
   "wasm": {
-    "sha256": "1f15578cdfc8c0773080a19e837e076c642203f47d00135315f36e0e364536ef",
-    "byteLength": 1417314,
-    "assetPath": "/wasm/service-fused-h14-1f15578cdfc8c0773080a19e837e076c642203f47d00135315f36e0e364536ef.wasm"
+    "sha256": "1fa8a07f9fee6523c12449b920ff3579e02181c22f01b89f9bceba3781355365",
+    "byteLength": 1417243,
+    "assetPath": "/wasm/service-fused-h14-1fa8a07f9fee6523c12449b920ff3579e02181c22f01b89f9bceba3781355365.wasm"
   },
   "toolchain": {
     "rust": "1.100.1",

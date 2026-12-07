@@ -3,9 +3,9 @@ export const SERVICE_H14_BUILD = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "3d68c5d282b0ebeebd088a388043dbef6c8a73d62df6fd9c19ee368065b59a2a",
+  "codeHash": "d7116029fef79b8059e8518dcde013394a9d9923b34350156feb1719d02fd439",
   "nativeSourceHash": "77cb3aa74845b709286b0472a08e326834d7bd10db369ce99d79ad54ffe27b87",
-  "exactWasmHash": "1f15578cdfc8c0773080a19e837e076c642203f47d00135315f36e0e364536ef",
+  "exactWasmHash": "1fa8a07f9fee6523c12449b920ff3579e02181c22f01b89f9bceba3781355365",
   "sourceManifest": [
     {
       "path": "forecast-collector/fixtures/official-solo-history/1950871.json",
@@ -248,8 +248,8 @@ export const SERVICE_H14_BUILD = {
       "sha256": "4392c1e92f2946bdb6bbd85520a5d46abd5a086b725041c94a0b5e11aeaa5413"
     },
     {
-      "path": "public/wasm/service-fused-h14-1f15578cdfc8c0773080a19e837e076c642203f47d00135315f36e0e364536ef.wasm",
-      "sha256": "1f15578cdfc8c0773080a19e837e076c642203f47d00135315f36e0e364536ef"
+      "path": "public/wasm/service-fused-h14-1fa8a07f9fee6523c12449b920ff3579e02181c22f01b89f9bceba3781355365.wasm",
+      "sha256": "1fa8a07f9fee6523c12449b920ff3579e02181c22f01b89f9bceba3781355365"
     },
     {
       "path": "rust/certified/Cargo.lock",
@@ -1481,7 +1481,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/serviceH14/generated/native.json",
-      "sha256": "4a77f49b19073541269ced691da3c9173f06d2d8af949ba13abf46e84081cf25"
+      "sha256": "c6057bad937df5279ce12cd89eeef309c5234c0f85ea4f9fac89688986125c55"
     },
     {
       "path": "src/serviceH14/generated/portableTollPin.ts",
