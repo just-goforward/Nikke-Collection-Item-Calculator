@@ -34,8 +34,10 @@ if(stats){
   // The successor consumes a reviewed source tree. Do not refresh a stale checkout
   // while labelling its generated JS/WASM with a clean commit's identity.
   identity=await (await import('./service-h14-integrity.ts')).assertServiceH14Build(root);
-  assert.equal(identity.nativeSourceHash,enrollment.nativeSourceHash);
-  assert.equal(identity.exactWasmHash,enrollment.nativeWasmSha256);
+  const {checkEnrollment}=await import('./ci/stats-successor-source.mjs');
+  const contract=JSON.parse(await readFile(join(root,'site-worker/production-b-stats-successor-v2.json'),'utf8'));
+  const predecessor=await readFile(join(root,'site-worker/production-root-release-v1.json'));
+  checkEnrollment(contract,predecessor,identity);
 }else{
   for(const [label,args] of [['core',['scripts/service-h14-build.ts','--core']],['native',['scripts/service-h14-native-build.ts']],['service',['scripts/service-h14-build.ts','--identity']]])await writeFile(join(run,label+'.json'),invoke(label,...args));
   identity=JSON.parse(await readFile(join(run,'service.json')));

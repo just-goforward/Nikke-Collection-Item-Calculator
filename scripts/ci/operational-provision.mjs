@@ -64,7 +64,7 @@ export async function download(item, { fetchImpl = fetch, signal } = {}) {
 export function validateProvision(a, lock) {
   validateFootprint(a);
   const plan = a.provision;
-  if (plan.schemaVersion !== 2 || plan.storeFormat !== 'pnpm-12.21.0-tarball-v1' ||
+  if (plan.schemaVersion !== 2 || plan.storeFormat !== 'pnpm-12.26.0-tarball-v1' ||
       lock?.schemaVersion !== 1 || !lock.manager || lock.digest !== a.lockDigest ||
       !Array.isArray(plan.artifacts) || !plan.artifacts.length ||
       plan.artifacts.length > 3000 || !Array.isArray(plan.lifecycles)) fail();
@@ -143,7 +143,7 @@ export function verifyPnpmPackage(pkg) {
       JSON.stringify(pkg.os) !== '["linux"]' || JSON.stringify(pkg.cpu) !== '["x64"]' ||
       JSON.stringify(pkg.libc) !== '["glibc"]') fail();
 }
-// pnpm 12.21.0 mirror.rs accepts this two-line NDJSON layout. Retain the full
+// pnpm 12.26.0 mirror.rs accepts this two-line NDJSON layout. Retain the full
 // registry document, including publish times and trust evidence; never create
 // a lockfile-verification cache or bypass pnpm's supply-chain policy.
 export function registryMetadataEntries(bytes, artifact, lock) {

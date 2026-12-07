@@ -12,7 +12,7 @@ import legacy from '../site-worker/production-forecast.proposed.json' with {type
 // This command has no deployment capability. It imports only public trust bytes.
 const root = fileURLToPath(new URL('../', import.meta.url));
 assert.equal(resolve(process.cwd()), resolve(root));
-assert.equal(process.version, 'v26.13.1');
+assert.equal(process.version, 'v26.14.0');
 const stats = process.argv[3] === '--staging-stats';
 assert.equal(process.argv.length, stats ? 4 : 3, 'Usage: build-preview-only.mjs <candidate identity receipt> [--staging-stats]');
 const expected=JSON.parse(await readFile(process.argv[2],'utf8'));

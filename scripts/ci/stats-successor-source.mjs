@@ -17,7 +17,7 @@ const read = name => readFileSync(join(root, name));
 const currentForecast = 'site-worker/production-forecast.proposed.json';
 const conditionalTarget = 'scripts/root-conditional-target.json';
 const policy = 'adaptive-next-batch-balanced-v1';
-const candidateModule = '5d0ece139cc401abff4ef5d807c377f409628b00a8458b934c124a08976fa493';
+const candidateModule = 'd7f25cdfeba9a0b682e11c6bab539a31526c150164fed4904d2acfb00e14d332';
 
 // These are the live FROM targets, not v1's pre-B Site version or its inert incident deployment.
 const recovery = {
@@ -25,7 +25,11 @@ const recovery = {
   receiver: { version: 'aa8a110e-05ac-48c6-811e-fad5f510c307', deployment: '77b3e5ef-95c4-4608-bb9d-85ef266de958' },
 };
 const supported = ['670227ca951c6390ec4bfc94705f645378720de51edab254bafa3e5ec3a5f951',
-  '4632bb9312f83b39b10cea7cbd3e1bf60ce9a8094c1f9377e5878d6a0509379a'];
+  '3d68c5d282b0ebeebd088a388043dbef6c8a73d62df6fd9c19ee368065b59a2a'];
+const native = {
+  nativeSourceHash: '77cb3aa74845b709286b0472a08e326834d7bd10db369ce99d79ad54ffe27b87',
+  nativeWasmSha256: '1f15578cdfc8c0773080a19e837e076c642203f47d00135315f36e0e364536ef',
+};
 
 export function checkEnrollment(enrollment, oldBytes, identity) {
   assert.deepEqual([deployedBuild, candidateBuild], supported, 'unexpected receiver compatibility window');
@@ -43,15 +47,15 @@ export function checkEnrollment(enrollment, oldBytes, identity) {
     historicalSource: '3d5786ff93ac1a56d3a650019f84ef64a41018f9',
     historicalEnrollmentSha256: undoU.contract,
     recovery, receiverBuilds: supported, receiverModuleSha256: candidateModule,
-    nativeSourceHash: old.nativeSourceHash, nativeWasmSha256: old.nativeWasmSha256,
+    ...native,
     currentForecastSha256: sha(read(currentForecast)), conditionalTargetSha256: sha(read(conditionalTarget)),
     operationalSourceSetSha256: 'd279b63be17ffbd6fad3709bc3ef067069282df11311607b7395aaa9189437db',
     publicationApproved: false,
   });
   assert.equal(identity.policy, policy);
   assert.equal(identity.codeHash, supported[1], 'successor service code differs');
-  assert.equal(identity.nativeSourceHash, old.nativeSourceHash, 'native sources differ');
-  assert.equal(identity.exactWasmHash, old.nativeWasmSha256, 'native WASM differs');
+  assert.equal(identity.nativeSourceHash, native.nativeSourceHash, 'successor native sources differ');
+  assert.equal(identity.exactWasmHash, native.nativeWasmSha256, 'successor native WASM differs');
 }
 
 // The formal v1 approval inventory applies only to the historical checkout. Bind the actual

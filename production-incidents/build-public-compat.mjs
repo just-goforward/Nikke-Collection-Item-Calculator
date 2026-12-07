@@ -8,7 +8,7 @@ import {build, version} from 'esbuild';
 
 const [out, ...extra] = process.argv.slice(2);
 assert(out && !extra.length && basename(out) === 'worker.js', 'expected one output path ending in worker.js');
-assert.equal(process.versions.node, '26.13.1', 'wrong Node version');
+assert.equal(process.versions.node, '26.14.0', 'wrong Node version');
 assert.equal(version, '0.28.2', 'wrong esbuild version');
 assert(!process.env.ESBUILD_BINARY_PATH, 'esbuild binary override is not permitted');
 

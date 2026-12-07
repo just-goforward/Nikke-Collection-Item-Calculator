@@ -154,7 +154,7 @@ export async function spendOnce(slot, scope, submit, validateVersion, verifyUnch
 
 async function main([mode, file, runId, end, ...extra]) {
   assert(['preflight','upload'].includes(mode) && basename(file) === 'worker.js' && numeric.test(runId) && /^\d{10}$/.test(end) && !extra.length && !process.env.CI && !process.env.GITHUB_ACTIONS && !process.stdin.isTTY);
-  assert.equal(process.versions.node,'26.13.1'); assert.equal(realpathSync(process.cwd()),checkout);
+  assert.equal(process.versions.node,'26.14.0'); assert.equal(realpathSync(process.cwd()),checkout);
   const until = Number(end); oneHour(until);
   const slot = join(userInfo().homedir, '.incident-public-compat-upload-'+original.workerId);
   assert.equal(lstatSync(slot,{throwIfNoEntry:false}), undefined, 'one-shot already consumed');
