@@ -96,7 +96,7 @@ export async function buildServiceH14Native(): Promise<void> {
   const native: ServiceH14Native = {
     schemaVersion: 1, profileId: 'service-fused-h14-v1', abi: { base: 1, fused: 3, joint: 2, currentBatch: 2 },
     sourceHash: serviceH14Sha256(JSON.stringify(sources)), sources, wasm,
-    toolchain: { rust: SERVICE_H14_RUST_TOOLCHAIN, node: '26.13.1', target: 'wasm32-unknown-unknown', profile: 'release', offline: true, locked: true },
+    toolchain: { rust: SERVICE_H14_RUST_TOOLCHAIN, node: '26.14.0', target: 'wasm32-unknown-unknown', profile: 'release', offline: true, locked: true },
   };
   const metadata = serviceH14Path(root, SERVICE_H14_NATIVE_FILE);
   serviceH14Directory(root, dirname(metadata));

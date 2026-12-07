@@ -7,23 +7,23 @@
     "joint": 2,
     "currentBatch": 2
   },
-  "sourceHash": "651588d202e08846b9abe98aa4c3a36a1bbf81d7e5a714f08584b4ab938a008d",
+  "sourceHash": "55db89125d8148c37783b81c8c9810f9609a26823ac8188a678134c0b5fafcff",
   "sources": [
     {
       "path": "package.json",
-      "sha256": "86dce2c3c51a12fd95cf80e18f55ae3e78cfbf711ec51900bd063e06ecab6544"
+      "sha256": "a2c55d7e410a7fd6f044dd6191315f0bc1fb4b1a8d2d9249ac50d6d82cffa753"
     },
     {
       "path": "pnpm-lock.yaml",
-      "sha256": "de984716653404f7a2cd949837946cc0e870390875daa963a423b77c454a594a"
+      "sha256": "ea76f0a3f8aa7f77940c6fc894dfd284a9dc145309dedadac964c61fdd19eff3"
     },
     {
       "path": "pnpm-workspace.yaml",
-      "sha256": "c02b71c35ac9b77f779294b20fe9d1f79d0318ce9cc6cd92adf0708ad9e47c70"
+      "sha256": "186d35cb9328469c4c7e108c40e849d40aa52c8b85b87c20313d1aa85de6776d"
     },
     {
       "path": "rust/service-h14/Cargo.lock",
-      "sha256": "1b6bbeeeb794f067514bb55d207cb6fce3b81ec784bed0c676de50572d9538f2"
+      "sha256": "5c020b609dcf9a34b94974b12035e6b0829669c13c8bf95900385705b94b48b7"
     },
     {
       "path": "rust/service-h14/Cargo.toml",
@@ -183,15 +183,15 @@
     },
     {
       "path": "scripts/service-h14-native-build.ts",
-      "sha256": "fc4678939b1b61c712735d8f83eeb41c215c92991718de78952132db466beddb"
+      "sha256": "9e9996c996451436b22e16bee7c9c5ad8d3454b70d28413a7b9b7005478041f2"
     },
     {
       "path": "scripts/service-h14-native-integrity.ts",
-      "sha256": "3e1a84635a009d4979977cc4be2f2ee24aba7c444c50e21f56da04c9c902a3b8"
+      "sha256": "7ac67d13c8f179352a75d0141446b8118ab4209f7369f95288cc0ff13a6efbf9"
     },
     {
       "path": "scripts/service-h14-paths.ts",
-      "sha256": "677714e8f74eb9a5618218cab5e12e2d74318f99d460d20122e14dc8a48ac6cc"
+      "sha256": "393f18762a542ea2ac72dc7928e24b75d6904fcf90aadd87e888edd5087b86bd"
     },
     {
       "path": "src/serviceH14/fusedModule.ts",
@@ -199,13 +199,13 @@
     }
   ],
   "wasm": {
-    "sha256": "4a0383039233c18fd09426e4f783b7fa09e87737e9e859faf4111e1b8979b4c0",
-    "byteLength": 1779337,
-    "assetPath": "/wasm/service-fused-h14-4a0383039233c18fd09426e4f783b7fa09e87737e9e859faf4111e1b8979b4c0.wasm"
+    "sha256": "21633faad7efb6d42af2b7a637b4d97c75d2efbf6adfd1951952bd2a14cb8603",
+    "byteLength": 1779332,
+    "assetPath": "/wasm/service-fused-h14-21633faad7efb6d42af2b7a637b4d97c75d2efbf6adfd1951952bd2a14cb8603.wasm"
   },
   "toolchain": {
     "rust": "1.100.1",
-    "node": "26.13.1",
+    "node": "26.14.0",
     "target": "wasm32-unknown-unknown",
     "profile": "release",
     "offline": true,

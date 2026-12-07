@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-export const PNPM_VERSION = '12.21.0';
+export const PNPM_VERSION = '12.26.0';
 export const PNPM_LOCKFILE = 'pnpm-lock.yaml';
 const reject = () => { throw new Error('Invalid pnpm lock provenance'); };
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -183,7 +183,7 @@ export function parsePnpmLock(input) {
   if (managers.length) {
     manager = normalizeDocument(managers[0], true);
     const targets = ['android-arm64', 'android-x64', 'darwin-arm64', 'darwin-x64', 'freebsd-x64',
-      'linux-arm64-musl', 'linux-arm64', 'linux-ppc64', 'linux-riscv64', 'linux-s390x',
+      'linux-arm64-musl', 'linux-arm64', 'linux-loong64', 'linux-ppc64', 'linux-riscv64', 'linux-s390x',
       'linux-x64-musl', 'linux-x64', 'netbsd-x64', 'win32-arm64', 'win32-x64'];
     const expected = ['pnpm', ...targets.map(target => `@pnpm/exe.${target}`)].map(name => `${name}@${PNPM_VERSION}`).sort();
     if (Object.keys(manager.importers).join() !== '.' ||
@@ -192,9 +192,9 @@ export function parsePnpmLock(input) {
         Object.keys(manager.packages).sort().join() !== expected.join() ||
         Object.keys(manager.snapshots).sort().join() !== expected.join() ||
         manager.packages[`pnpm@${PNPM_VERSION}`].integrity !==
-          'sha512-Zv2CeO4ok1zpUXktNDZ/869cQyonVkRYIwKVM4NbjaUpu+C+UTCv1W7QcT+4eJ5Hutgtk71a4v5UsVVi1idu8A==' ||
+          'sha512-W05eCOcD3LyL/gkedH0c9ws0Sdlto5E3sFDLSQTz6qTOPPnkX7CaMpCmTwPY6LNw+VuQ75qTf9APs5+DNINFqQ==' ||
         manager.packages[`@pnpm/exe.linux-x64@${PNPM_VERSION}`].integrity !==
-          'sha512-8eufCjHXspKbNS/kh8q4Q0gqJoOuvC4Q5pgos6XS8By/nAMtP+jf8F1Cw9er840kfAX+PJ/ts+A9qnLE91rvXQ==') reject();
+          'sha512-MZiMSTkC8buH3EGfkDootc2WvE/5tUzXhrM6hVcCgDWS7WbU7AefjLAp7hEjBw74E88JXglp7d+A0BSbRt91yA==') reject();
   }
   return { ...app, digest: createHash('sha256').update(bytes).digest('hex'), manager };
 }
@@ -215,7 +215,7 @@ export function importerDependency(lock, importer, name) {
   return lockedPackage(lock, name, records[0].version);
 }
 
-// pnpm v12.21.0: crates/deps-path/src/dep_path_to_filename.rs and
+// pnpm v12.26.0: crates/deps-path/src/dep_path_to_filename.rs and
 // crates/crypto-hash/src/lib.rs. Only registry snapshots admitted above apply.
 export function virtualStorePackages(lock, { maxLength = process.platform === 'win32' ? 60 : 120 } = {}) {
   if (!Number.isSafeInteger(maxLength) || maxLength < 34 || maxLength > 255) reject();
