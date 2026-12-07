@@ -34,21 +34,16 @@ export const classes = {
   meta: "stats-row-meta m-0 text-[11px] font-normal leading-[1.4] text-muted [font-variant-numeric:tabular-nums]",
   chart: "stats-chart relative h-4 w-full",
   chartTrack: "absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-border",
-  chartCenter: "stats-chart-center absolute left-1/2 top-0 h-full w-px -translate-x-1/2 bg-muted",
+  chartCenter: "stats-chart-center absolute left-1/2 top-0 z-[2] h-full w-px -translate-x-1/2 bg-muted",
   chartWhisker:
-    "stats-chart-whisker absolute top-1/2 h-2 -translate-y-1/2 border-x border-muted transition-[left,width] duration-[240ms] ease-[ease] motion-reduce:transition-none",
-  chartWhiskerLine: "absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-muted",
+    "stats-chart-whisker absolute top-1/2 z-[1] h-2.5 min-w-[6px] -translate-y-1/2 rounded-pill border border-[color-mix(in_srgb,var(--grade-active)_42%,transparent)] bg-[color-mix(in_srgb,var(--grade-active-soft)_72%,transparent)] transition-[left,width] duration-[240ms] ease-[ease] motion-reduce:transition-none",
   chartDot:
-    "stats-chart-dot absolute top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-current text-text-strong ring-2 ring-surface-raised transition-[left] duration-[240ms] ease-[ease] motion-reduce:transition-none",
+    "stats-chart-dot absolute top-1/2 z-[3] size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-current text-text-strong ring-2 ring-surface-raised transition-[left] duration-[240ms] ease-[ease] motion-reduce:transition-none",
   axis: "stats-axis grid grid-cols-3 text-[10.5px] font-medium leading-none text-muted [font-variant-numeric:tabular-nums]",
   axisStart: "text-left",
   axisCenter: "text-center",
   axisEnd: "text-right",
   note: "stats-note m-0 min-w-0 text-[11.5px] font-normal leading-[1.45] text-muted [overflow-wrap:anywhere] [word-break:keep-all]",
-  help: "stats-help grid min-w-0 gap-1.5 text-[11.5px] leading-[1.45] text-muted [word-break:keep-all]",
-  helpSummary:
-    "w-fit cursor-pointer rounded-control font-semibold text-text-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grade-active focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
-  helpText: "m-0",
   empty: "stats-empty m-0 text-[12px] font-normal leading-[1.45] text-muted",
   usageTrigger:
     "stats-usage-trigger inline-flex min-h-6 items-center gap-1 rounded-control border-0 bg-transparent p-0 text-[11.5px] font-medium leading-[1.4] text-muted hover:text-text-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grade-active focus-visible:ring-offset-2 focus-visible:ring-offset-surface",

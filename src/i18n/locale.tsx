@@ -72,7 +72,7 @@ const UNIT_LABELS: Record<AppLocale, Record<CountUnit, readonly [string, string]
     input: ["input", "inputs"],
     person: ["Commander", "Commanders"],
     piece: ["piece", "pieces"],
-    report: ["report", "reports"],
+    report: ["record", "records"],
     state: ["state", "states"],
     superSuccess: ["Super Success", "Super Successes"],
     use: ["use", "uses"],

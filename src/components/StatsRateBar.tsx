@@ -13,9 +13,7 @@ export function RateBar({ comparison, scale }: { comparison: RateComparison; sca
       <span
         className={classes.chartWhisker}
         style={{ left: `${geometry.whiskerLeft}%`, width: `${geometry.whiskerWidth}%` }}
-      >
-        <span className={classes.chartWhiskerLine} />
-      </span>
+      />
       <span className={classes.chartDot} style={{ left: `${geometry.dotPercent}%` }} />
     </div>
   );

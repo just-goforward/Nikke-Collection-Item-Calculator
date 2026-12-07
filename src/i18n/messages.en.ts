@@ -307,15 +307,9 @@ export const enMessages = {
   "stats.sampleData": "Sample data",
   "stats.overallRate": "Overall Super Success Rate",
   "stats.overallCounts": "{reports} · {attempts} · {successes}",
-  "stats.reportedExpected": "Reported {reported} · Expected {expected}",
-  "stats.noReports": "No reports yet",
+  "stats.reportedExpected": "Recorded {reported} · Expected {expected}",
+  "stats.noReports": "No records yet",
   "stats.rowMeta": "95% range {low}–{high} · {attempts}",
-  "stats.reportedOnly": "Only reported results count. Unreported Super Successes are not included.",
-  "stats.howToRead": "How to read these numbers",
-  "stats.howToReadExpected":
-    "Expected: the average game chance for the reported levels and kits, not the chance of your next roll.",
-  "stats.howToReadRange":
-    "95% range: how much luck alone could move the result. It narrows as attempts add up.",
   "stats.axisMinus": "-{value} pp",
   "stats.axisPlus": "+{value} pp",
   "stats.cumulativeUnavailable":
@@ -328,7 +322,7 @@ export const enMessages = {
   "stats.byKitToggle": "{pieces} · By kit",
   "stats.byKitUsage": "Usage by kit",
   "stats.refreshFailed": "Couldn't refresh. Showing the last loaded stats.",
-  "stats.receipt": "Report received. It may take a moment to show up in the stats.",
+  "stats.receipt": "Record saved. It may take a moment to show up in the stats.",
   "stats.dismissReceipt": "Dismiss",
   "modal.preparing": "Loading remaining kit choices.",
   "footer.nav": "Site information",

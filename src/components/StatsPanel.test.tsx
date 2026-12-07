@@ -2,7 +2,6 @@ import { createElement, type ReactElement } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n/locale";
-import { enMessages } from "../i18n/messages.en";
 import { koMessages } from "../i18n/messages.ko";
 import type { Kit } from "../types";
 import type { KitStat, SegmentStat, StatsPanelModel, StatsSummary, StatsView } from "../ui-types";
@@ -78,9 +77,9 @@ function body(view: StatsView, path?: string) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Stats panel", () => {
-  it("leads rows with reported then expected rates and marks unreported rows", () => {
+  it("leads rows with recorded then expected rates and marks unrecorded rows", () => {
     const html = body({ type: "stats", stats: model() });
-    expect(html).toContain("제보 50.0% · 기대 50.0%");
+    expect(html).toContain("기록 50.0% · 기대 50.0%");
     expect(html).toContain("95% 범위 23.7%~76.3% · 시도 10회");
     expect(html).toContain(koMessages["stats.noReports"]);
   });
@@ -93,18 +92,10 @@ describe("Stats panel", () => {
 
   it("shows overall counts once with English singular and plural units", () => {
     const single = body({ type: "stats", stats: model(summary(1, 1, 1)) }, "/preview/en/");
-    expect(single.split("1 report · 1 attempt · 1 Super Success").length - 1).toBe(1);
+    expect(single.split("1 record · 1 attempt · 1 Super Success").length - 1).toBe(1);
     const plural = body({ type: "stats", stats: model(summary(2, 2, 2)) }, "/preview/en/");
-    expect(plural).toContain("2 reports · 2 attempts · 2 Super Successes");
+    expect(plural).toContain("2 records · 2 attempts · 2 Super Successes");
     expect(plural).toContain("100 pieces used");
-  });
-
-  it("keeps the plain-language guidance visible with a collapsible explanation", () => {
-    const html = body({ type: "stats", stats: model() }, "/preview/en/");
-    expect(html).toContain(enMessages["stats.reportedOnly"]);
-    expect(html).toMatch(/<details[^>]*><summary[^>]*>How to read these numbers<\/summary>/);
-    expect(html).toContain(enMessages["stats.howToReadExpected"]);
-    expect(html).toContain(enMessages["stats.howToReadRange"]);
   });
 
   it("offers a kit breakdown disclosure only for segments with kit usage", () => {
@@ -119,7 +110,7 @@ describe("Stats panel", () => {
     const html = body({ type: "stats", stats: model(), refreshFailed: true });
     expect(html).toContain(koMessages["stats.refreshFailed"]);
     expect(html).toContain(koMessages["stats.retry"]);
-    expect(html).toContain("제보 50.0% · 기대 50.0%");
+    expect(html).toContain("기록 50.0% · 기대 50.0%");
   });
 
   it("badges sample data and shows the session receipt apart from the totals", () => {

@@ -51,12 +51,6 @@ export function OverallStats({ scale, stats }: { scale: number; stats: StatsPane
       ) : (
         <p className={classes.note}>{t("stats.cumulativeUnavailable")}</p>
       )}
-      <p className={classes.note}>{t("stats.reportedOnly")}</p>
-      <details className={classes.help}>
-        <summary className={classes.helpSummary}>{t("stats.howToRead")}</summary>
-        <p className={classes.helpText}>{t("stats.howToReadExpected")}</p>
-        <p className={classes.helpText}>{t("stats.howToReadRange")}</p>
-      </details>
     </section>
   );
 }
