@@ -55,10 +55,10 @@ function alertPayload(env: StatsObserverEnv, alert: ObserverAlertRow) {
 }
 
 export type DailyReportEmbed = {
-  title: string;
+  title?: string;
   description?: string;
   color: number;
-  fields: Array<{ name: string; value: string; inline?: boolean }>;
+  fields?: Array<{ name: string; value: string; inline?: boolean }>;
   footer?: { text: string };
   timestamp: string;
 };

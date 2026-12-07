@@ -267,24 +267,23 @@ export function buildDailyOpsReportEmbed(summary: DailyOpsSummary): DailyReportE
   const color =
     severity === "critical" ? COLOR_CRITICAL : severity === "warning" ? COLOR_WARNING : COLOR_OK;
 
+  const issues = collectIssues(summary);
+  const header = [
+    `## 운영 일일 보고 · ${statusLabel}`,
+    `-# ${summary.reportDateKst} KST · 전일 게임일 ${shortGameDay(summary.targetGameDay)} 기준`,
+  ].join("\n");
+
+  const sections = [
+    header,
+    formatIssueCallout(issues, summary.observer),
+    formatGuardSection(summary.guard),
+    formatStatsSection(summary.stats, summary.targetGameDay, issues.length > 0),
+    formatForecastSection(summary.forecast),
+  ];
+
   return {
-    title: `운영 일일 보고 (${summary.reportDateKst} KST) · ${statusLabel}`,
+    description: sections.join("\n\n"),
     color,
-    fields: [
-      { name: "1. Cloudflare 할당량 · Guard", value: formatGuardSection(summary.guard) },
-      {
-        name: `2. 통계 기록 (${summary.targetGameDay} 게임일)`,
-        value: formatStatsSection(summary.stats),
-      },
-      {
-        name: "3. 오류 · 경고 · 런타임",
-        value: formatIssuesSection(summary.observer, summary.stats, summary.guard),
-      },
-      { name: "4. 공지 수집기 (Forecast)", value: formatForecastSection(summary.forecast) },
-    ],
-    footer: {
-      text: `환경: ${summary.environment} · 게임일 기준 05:00 KST · 24h·월간 기준 병기`,
-    },
     timestamp: summary.generatedAt,
   };
 }
@@ -630,83 +629,242 @@ async function readForecastSection(
   }
 }
 
+function collectIssues(summary: DailyOpsSummary): string[][] {
+  const issues: string[][] = [];
+  const { guard, stats, observer, forecast } = summary;
+
+  if (!guard.ok) issues.push([`• Guard 조회 실패 (\`${guard.errorCode}\`)`]);
+  if (!observer.ok) issues.push([`• Observer 조회 실패 (\`${observer.errorCode}\`)`]);
+  if (!stats.ok) issues.push([`• 통계 DB 조회 실패 (\`${stats.errorCode}\`)`]);
+  if (!forecast.ok) issues.push([`• 공지 수집기 DB 조회 실패 (\`${forecast.errorCode}\`)`]);
+
+  if (guard.ok) {
+    if (!guard.runtime.ok) {
+      issues.push([`• Worker 런타임 증거 확인 불가 (\`${guard.runtime.errorCode}\`)`]);
+    } else if (guard.runtime.errors > 0 || guard.runtime.exceededCpu > 0) {
+      const runtimeParts: string[] = [];
+      if (guard.runtime.errors > 0) {
+        runtimeParts.push(`오류 **${fmtInt(guard.runtime.errors)}건**`);
+      }
+      if (guard.runtime.exceededCpu > 0) {
+        runtimeParts.push(`CPU 초과 **${fmtInt(guard.runtime.exceededCpu)}건**`);
+      }
+      const windowLabel = formatRuntimeWindow(guard.runtime.startedAt, guard.runtime.endedAt);
+      const entry = [`• Worker 런타임 ${runtimeParts.join(" · ")} (${windowLabel})`];
+      if (guard.runtime.affectedWorkers.length > 0) {
+        entry.push(
+          `\u00A0\u00A0${guard.runtime.affectedWorkers.map((worker) => `\`${worker}\``).join(" · ")}`,
+        );
+      }
+      issues.push(entry);
+    }
+  }
+
+  const alertParts: string[] = [];
+  if (observer.ok) {
+    const openTotal = observer.openCritical + observer.openWarning;
+    if (openTotal > 0) {
+      if (observer.openCritical > 0 && observer.openWarning > 0) {
+        alertParts.push(
+          `Observer **${fmtInt(openTotal)}건** (오류 ${fmtInt(observer.openCritical)} · 경고 ${fmtInt(observer.openWarning)})`,
+        );
+      } else if (observer.openCritical > 0) {
+        alertParts.push(`Observer **${fmtInt(observer.openCritical)}건**`);
+      } else {
+        alertParts.push(`Observer 경고 **${fmtInt(observer.openWarning)}건**`);
+      }
+    }
+  }
+  if (forecast.ok && forecast.connected && !forecast.blockedByGuard && forecast.openAlerts > 0) {
+    alertParts.push(`공지 수집기 **${fmtInt(forecast.openAlerts)}건**`);
+  }
+  if (alertParts.length > 0) {
+    issues.push([`• 미해결 운영 알림 — ${alertParts.join(" · ")}`]);
+  }
+
+  if (stats.ok && !stats.blockedByGuard) {
+    const statIssues = formatStatIssueParts(stats);
+    if (statIssues.length > 0) {
+      issues.push([`• 전일 통계 이슈 — ${statIssues.join(" · ")}`]);
+    }
+  }
+
+  if (guard.ok && (guard.action !== "normal" || guard.runsFailed24h > 0)) {
+    if (guard.action !== "normal") {
+      const details: string[] = [];
+      if (guard.action !== guard.storedAction) {
+        details.push(`저장값 ${guard.storedAction} · 근거 지연`);
+      }
+      if (guard.runsFailed24h > 0) {
+        details.push(`24h 실행 실패 ${fmtInt(guard.runsFailed24h)}건`);
+      }
+      const suffix = details.length > 0 ? ` (${details.join(" · ")})` : "";
+      issues.push([`• Guard 상태 \`${guard.action}\`${suffix}`]);
+    } else {
+      issues.push([`• Guard 24h 실행 실패 **${fmtInt(guard.runsFailed24h)}건**`]);
+    }
+  }
+
+  if (observer.ok && observer.runsFailed24h > 0) {
+    issues.push([`• Observer 24h 실행 실패 **${fmtInt(observer.runsFailed24h)}건**`]);
+  }
+
+  if (forecast.ok && forecast.connected && !forecast.blockedByGuard) {
+    if (forecast.runsCompleted24h === 0) {
+      const details: string[] = [];
+      if (forecast.runsFailed24h > 0) details.push(`실패 ${fmtInt(forecast.runsFailed24h)}건`);
+      if (forecast.runsHeld24h > 0) details.push(`보류 ${fmtInt(forecast.runsHeld24h)}건`);
+      const suffix = details.length > 0 ? ` (${details.join(" · ")})` : "";
+      issues.push([`• 공지 수집기 24h 완료 없음${suffix}`]);
+    } else if (forecast.runsFailed24h > 0) {
+      issues.push([`• 공지 수집기 24h 실행 실패 **${fmtInt(forecast.runsFailed24h)}건**`]);
+    }
+    if (forecast.pendingDecisions > 0) {
+      issues.push([`• 공지 수집기 승인 대기 **${fmtInt(forecast.pendingDecisions)}건**`]);
+    }
+  }
+
+  return issues;
+}
+
+function formatIssueCallout(issues: string[][], observer: ObserverSectionSummary): string {
+  if (issues.length === 0) {
+    if (observer.ok && observer.resolved24h > 0) {
+      return `> **특이사항 없음** — 미해결 오류·경고 0건 · 24h 복구 ${fmtInt(observer.resolved24h)}건`;
+    }
+    return "> **특이사항 없음** — 오류 · 경고 · 지연 0건";
+  }
+  const lines = [`> **확인 필요 ${fmtInt(issues.length)}건**`];
+  for (const entry of issues) {
+    for (const line of entry) {
+      lines.push(`> ${line}`);
+    }
+  }
+  return lines.join("\n");
+}
+
 function formatGuardSection(guard: GuardSectionSummary): string {
-  if (!guard.ok) return `조회 실패 (\`${guard.errorCode}\`)`;
+  const lines = ["### Cloudflare 할당량"];
+  if (!guard.ok) {
+    lines.push(`조회 실패 (\`${guard.errorCode}\`)`);
+    return lines.join("\n");
+  }
   const metric = METRIC_LABELS[guard.governingMetric] ?? guard.governingMetric;
   const escalation =
     guard.action !== guard.storedAction
       ? ` (저장값 ${guard.storedAction} · 근거 지연)`
       : "";
-  return [
-    `상태: **${guard.action}**${escalation} · 월간 현재 ${guard.currentPercent.toFixed(2)}% / 월말 예상 ${guard.projectedPercent.toFixed(2)}% (${metric})`,
-    `실행 24h: 성공 ${fmtInt(guard.runsCompleted24h)} / 실패 ${fmtInt(guard.runsFailed24h)} · 기준 ${kstShort(guard.observedAt)}`,
-  ].join("\n");
+  lines.push(`월간 사용률 **${guard.currentPercent.toFixed(2)}%**`);
+  lines.push(`월말 예상 **${guard.projectedPercent.toFixed(2)}%** \`${metric}\``);
+  lines.push(`-# Guard ${guard.action}${escalation} · ${kstShort(guard.observedAt)} 갱신`);
+  return lines.join("\n");
 }
 
-function formatStatsSection(stats: StatsSectionSummary): string {
-  if (!stats.ok) return `조회 실패 (\`${stats.errorCode}\`)`;
-  if (stats.blockedByGuard) return `조회 생략 (Guard \`${stats.guardAction}\` 차단)`;
+function formatStatsSection(
+  stats: StatsSectionSummary,
+  targetGameDay: string,
+  hasAnyIssues: boolean,
+): string {
+  const lines = ["### 통계 기록"];
+  if (!stats.ok) {
+    lines.push(`조회 실패 (\`${stats.errorCode}\`)`);
+    return lines.join("\n");
+  }
+  if (stats.blockedByGuard) {
+    lines.push(`조회 생략 (Guard \`${stats.guardAction}\` 차단)`);
+    return lines.join("\n");
+  }
   const dayRate = fmtRate(stats.gameDayGreatSuccesses, stats.gameDayAttempts);
   const totalRate = fmtRate(stats.totalGreatSuccesses, stats.totalAttempts);
-  return [
-    `전일: 기록 ${fmtInt(stats.gameDayEvents)}건 · 시도 ${fmtInt(stats.gameDayAttempts)}회 · 대성공 ${fmtInt(stats.gameDayGreatSuccesses)}회 (${dayRate})`,
-    `누적: 기록 ${fmtInt(stats.totalEvents)}건 · 시도 ${fmtInt(stats.totalAttempts)}회 · 대성공 ${fmtInt(stats.totalGreatSuccesses)}회 (${totalRate})`,
-  ].join("\n");
-}
+  lines.push(`**전일 (${shortGameDay(targetGameDay)})**`);
+  lines.push(
+    `기록 **${fmtInt(stats.gameDayEvents)}건** · 시도 ${fmtInt(stats.gameDayAttempts)}회 · 대성공 **${fmtInt(stats.gameDayGreatSuccesses)}회** \`${dayRate}\``,
+  );
+  lines.push("");
+  lines.push("**누적**");
+  lines.push(
+    `기록 **${fmtInt(stats.totalEvents)}건** · 시도 ${fmtInt(stats.totalAttempts)}회 · 대성공 **${fmtInt(stats.totalGreatSuccesses)}회** \`${totalRate}\``,
+  );
 
-function formatIssuesSection(
-  observer: ObserverSectionSummary,
-  stats: StatsSectionSummary,
-  guard: GuardSectionSummary,
-): string {
-  const lines: string[] = [];
-  if (!observer.ok) {
-    lines.push(`Observer: 조회 실패 (\`${observer.errorCode}\`)`);
-  } else {
-    const openTotal = observer.openCritical + observer.openWarning;
-    lines.push(
-      `미해결 알림: ${fmtInt(openTotal)}건 (오류 ${fmtInt(observer.openCritical)} · 경고 ${fmtInt(observer.openWarning)}) · 24h 복구 ${fmtInt(observer.resolved24h)}건`,
-    );
-    lines.push(
-      `Observer 24h: 성공 ${fmtInt(observer.runsCompleted24h)} / 실패 ${fmtInt(observer.runsFailed24h)}`,
-    );
-  }
-  if (!stats.ok) {
-    lines.push(`전일 통계 이슈: 조회 실패 (\`${stats.errorCode}\`)`);
-  } else if (stats.blockedByGuard) {
-    lines.push(`전일 통계 이슈: 조회 생략 (Guard \`${stats.guardAction}\` 차단)`);
-  } else {
-    lines.push(
-      `전일 통계 이슈: Solver 실패 ${fmtInt(stats.solverFailures)} · 제출 거부 ${fmtInt(stats.submissionRejections)} · 전달 지연·실패 ${fmtInt(stats.deliveryIssues)}`,
-    );
-  }
-  if (!guard.ok) {
-    lines.push(`Worker 런타임: 확인 불가 (\`${guard.errorCode}\`)`);
-  } else if (!guard.runtime.ok) {
-    lines.push(`Worker 런타임: 증거 확인 불가 (\`${guard.runtime.errorCode}\`)`);
-  } else {
-    const windowLabel = formatRuntimeWindow(guard.runtime.startedAt, guard.runtime.endedAt);
-    const suffix =
-      guard.runtime.affectedWorkers.length > 0
-        ? ` (${guard.runtime.affectedWorkers.join(", ")})`
-        : "";
-    lines.push(
-      `Worker 런타임(${windowLabel}): 오류 ${fmtInt(guard.runtime.errors)} · CPU 초과 ${fmtInt(guard.runtime.exceededCpu)}${suffix}`,
-    );
+  const issueParts = formatStatIssueParts(stats, false);
+  if (issueParts.length > 0) {
+    lines.push(`-# 전일 이슈: ${issueParts.join(" · ")}`);
+  } else if (hasAnyIssues) {
+    lines.push("-# Solver 실패 · 제출 거부 · 전달 지연 모두 0건");
   }
   return lines.join("\n");
 }
 
+function formatStatIssueParts(
+  stats: Extract<StatsSectionSummary, { ok: true; blockedByGuard: false }>,
+  bold = true,
+): string[] {
+  const count = (n: number) => (bold ? `**${fmtInt(n)}건**` : `${fmtInt(n)}건`);
+  const parts: string[] = [];
+  if (stats.solverFailures > 0) parts.push(`Solver 실패 ${count(stats.solverFailures)}`);
+  if (stats.submissionRejections > 0) {
+    parts.push(`제출 거부 ${count(stats.submissionRejections)}`);
+  }
+  if (stats.deliveryIssues > 0) parts.push(`전달 지연·실패 ${count(stats.deliveryIssues)}`);
+  return parts;
+}
+
 function formatForecastSection(forecast: ForecastSectionSummary): string {
-  if (!forecast.ok) return `조회 실패 (\`${forecast.errorCode}\`)`;
-  if (!forecast.connected) return "미연결";
-  if (forecast.blockedByGuard) return `조회 생략 (Guard \`${forecast.guardAction}\` 차단)`;
-  const lastText = forecast.lastCompletedAt ? kstShort(forecast.lastCompletedAt) : "24h 내 없음";
-  const heldPart = forecast.runsHeld24h > 0 ? ` / 보류 ${fmtInt(forecast.runsHeld24h)}` : "";
-  return [
-    `수집 24h: 성공 ${fmtInt(forecast.runsCompleted24h)} / 실패 ${fmtInt(forecast.runsFailed24h)}${heldPart} · 최근 완료 ${lastText}`,
-    `수집 공지 24h: ${fmtInt(forecast.newPosts24h)}건 · 승인 대기: ${fmtInt(forecast.pendingDecisions)}건 · 미해결 알림: ${fmtInt(forecast.openAlerts)}건`,
-  ].join("\n");
+  const lines = ["### 공지 수집기"];
+  if (!forecast.ok) {
+    lines.push(`조회 실패 (\`${forecast.errorCode}\`)`);
+    return lines.join("\n");
+  }
+  if (!forecast.connected) {
+    lines.push("미연결");
+    return lines.join("\n");
+  }
+  if (forecast.blockedByGuard) {
+    lines.push(`조회 생략 (Guard \`${forecast.guardAction}\` 차단)`);
+    return lines.join("\n");
+  }
+
+  let statusText = "정상 가동 중";
+  if (forecast.runsCompleted24h === 0) {
+    if (forecast.runsFailed24h > 0) {
+      statusText = `수집 실패 (24h 완료 없음 · 실패 ${fmtInt(forecast.runsFailed24h)}건)`;
+    } else if (forecast.runsHeld24h > 0) {
+      statusText = `수집 보류 중 (24h 완료 없음 · 보류 ${fmtInt(forecast.runsHeld24h)}건)`;
+    } else {
+      statusText = "24h 내 수집 완료 없음";
+    }
+  } else if (forecast.runsFailed24h > 0) {
+    statusText = `가동 중 (24h 실패 ${fmtInt(forecast.runsFailed24h)}건)`;
+  }
+
+  const postsText = forecast.newPosts24h > 0 ? `**${fmtInt(forecast.newPosts24h)}건**` : "**없음**";
+  lines.push(`${statusText} · 24h 신규 공지 ${postsText}`);
+
+  const activeParts: string[] = [];
+  if (forecast.openAlerts > 0) activeParts.push(`미해결 알림 **${fmtInt(forecast.openAlerts)}건**`);
+  if (forecast.pendingDecisions > 0) {
+    activeParts.push(`승인 대기 **${fmtInt(forecast.pendingDecisions)}건**`);
+  }
+  if (activeParts.length > 0) {
+    lines.push(activeParts.join(" · "));
+  }
+
+  const subParts = [
+    forecast.lastCompletedAt
+      ? `최근 수집 완료 ${kstShort(forecast.lastCompletedAt)}`
+      : "최근 완료 24h 내 없음",
+  ];
+  if (forecast.pendingDecisions === 0) {
+    subParts.push("승인 대기 없음");
+  } else if (forecast.runsHeld24h > 0 && forecast.runsCompleted24h > 0) {
+    subParts.push(`보류 ${fmtInt(forecast.runsHeld24h)}건`);
+  }
+  lines.push(`-# ${subParts.join(" · ")}`);
+  return lines.join("\n");
+}
+
+function shortGameDay(dateKey: string): string {
+  return /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey.slice(5) : dateKey;
 }
 
 function formatRuntimeWindow(startedAt: string, endedAt: string): string {

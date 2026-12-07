@@ -248,30 +248,30 @@ describe("daily ops report D1 integration", () => {
       nonce: string;
       enforce_nonce: boolean;
       embeds: Array<{
-        title: string;
+        description: string;
         color: number;
-        fields: Array<{ name: string; value: string }>;
       }>;
     };
     expect(payload.allowed_mentions).toEqual({ parse: [] });
     expect(payload.nonce).toBe("daily-ops-2026-12-07");
     expect(payload.enforce_nonce).toBe(true);
     const embed = payload.embeds[0];
-    expect(embed?.title).toBe("운영 일일 보고 (2026-12-07 KST) · 정상");
     expect(embed?.color).toBe(0x2ecc71);
-    expect(embed?.fields).toHaveLength(4);
-    expect(embed?.fields[0]?.value).toContain("상태: **normal**");
-    expect(embed?.fields[0]?.value).toContain("월간 현재 1.63% / 월말 예상 10.39% (D1 쓰기)");
-    expect(embed?.fields[0]?.value).toContain("성공 95 / 실패 0");
-    expect(embed?.fields[1]?.name).toContain("2026-12-06 게임일");
-    expect(embed?.fields[1]?.value).toContain("전일: 기록 12건 · 시도 30회 · 대성공 6회 (20.0%)");
-    expect(embed?.fields[1]?.value).toContain("누적: 기록 1,500건 · 시도 4,000회 · 대성공 800회 (20.0%)");
-    expect(embed?.fields[2]?.value).toContain("미해결 알림: 0건 (오류 0 · 경고 0) · 24h 복구 1건");
-    expect(embed?.fields[2]?.value).toContain("Observer 24h: 성공 1 / 실패 0");
-    expect(embed?.fields[2]?.value).toContain("전달 지연·실패 0");
-    expect(embed?.fields[2]?.value).toContain("Worker 런타임(최근 8h): 오류 0 · CPU 초과 0");
-    expect(embed?.fields[3]?.value).toContain("수집 24h: 성공 1 / 실패 0");
-    expect(embed?.fields[3]?.value).toContain("수집 공지 24h: 1건 · 승인 대기: 0건 · 미해결 알림: 0건");
+    const desc = embed?.description ?? "";
+    expect(desc).toContain("## 운영 일일 보고 · 정상");
+    expect(desc).toContain("-# 2026-12-07 KST · 전일 게임일 12-06 기준");
+    expect(desc).toContain("> **특이사항 없음** — 미해결 오류·경고 0건 · 24h 복구 1건");
+    expect(desc).toContain("### Cloudflare 할당량\n월간 사용률 **1.63%**\n월말 예상 **10.39%** `D1 쓰기`");
+    expect(desc).toContain("-# Guard normal · 12/7 08:55 갱신");
+    expect(desc).toContain(
+      "### 통계 기록\n**전일 (12-06)**\n기록 **12건** · 시도 30회 · 대성공 **6회** `20.0%`\n\n**누적**\n기록 **1,500건** · 시도 4,000회 · 대성공 **800회** `20.0%`",
+    );
+    expect(desc).toContain("### 공지 수집기\n정상 가동 중 · 24h 신규 공지 **1건**");
+    expect(desc).toContain("-# 최근 수집 완료 12/7 08:51 · 승인 대기 없음");
+    // Healthy run omits cron run-count noise and zero-issue enumerations
+    expect(desc).not.toContain("Observer 24h:");
+    expect(desc).not.toContain("성공 95");
+    expect(desc).not.toContain("Solver 실패");
 
     // Duplicate invocation on the same KST day across redeploys must not double-send
     const duplicate = await runDailyOpsReport(
@@ -337,15 +337,17 @@ describe("daily ops report D1 integration", () => {
     });
 
     const payload = JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body)) as {
-      embeds: Array<{ title: string; color: number; fields: Array<{ value: string }> }>;
+      embeds: Array<{ description: string; color: number }>;
     };
     const embed = payload.embeds[0];
-    expect(embed?.title).toBe("운영 일일 보고 (2026-12-07 KST) · 점검 필요");
     expect(embed?.color).toBe(0xe74c3c);
-    expect(embed?.fields[0]?.value).toContain("상태: **hard_stop** (저장값 normal · 근거 지연)");
-    expect(embed?.fields[1]?.value).toBe("조회 생략 (Guard `hard_stop` 차단)");
-    expect(embed?.fields[2]?.value).toContain("전일 통계 이슈: 조회 생략 (Guard `hard_stop` 차단)");
-    expect(embed?.fields[3]?.value).toBe("조회 생략 (Guard `hard_stop` 차단)");
+    const desc = embed?.description ?? "";
+    expect(desc).toContain("## 운영 일일 보고 · 점검 필요");
+    expect(desc).toContain("> **확인 필요 1건**");
+    expect(desc).toContain("> • Guard 상태 `hard_stop` (저장값 normal · 근거 지연)");
+    expect(desc).toContain("-# Guard hard_stop (저장값 normal · 근거 지연)");
+    expect(desc).toContain("### 통계 기록\n조회 생략 (Guard `hard_stop` 차단)");
+    expect(desc).toContain("### 공지 수집기\n조회 생략 (Guard `hard_stop` 차단)");
   });
 
   it("distinguishes corrupt guard evidence and dropped delivery events from clean zero counts", async () => {
@@ -374,14 +376,16 @@ describe("daily ops report D1 integration", () => {
     });
 
     const payload = JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body)) as {
-      embeds: Array<{ title: string; fields: Array<{ value: string }> }>;
+      embeds: Array<{ description: string }>;
     };
-    const embed = payload.embeds[0];
-    expect(embed?.title).toContain("점검 필요");
-    expect(embed?.fields[1]?.value).toContain("전일: 기록 0건 · 시도 0회 · 대성공 0회 (0.0%)");
-    expect(embed?.fields[2]?.value).toContain("전달 지연·실패 3");
-    expect(embed?.fields[2]?.value).toContain("Worker 런타임: 증거 확인 불가");
-    expect(embed?.fields[3]?.value).toBe("미연결");
+    const desc = payload.embeds[0]?.description ?? "";
+    expect(desc).toContain("## 운영 일일 보고 · 점검 필요");
+    expect(desc).toContain("> **확인 필요 2건**");
+    expect(desc).toContain("> • Worker 런타임 증거 확인 불가 (`usage_guard_evidence_missing`)");
+    expect(desc).toContain("> • 전일 통계 이슈 — 전달 지연·실패 **3건**");
+    expect(desc).toContain("기록 **0건** · 시도 0회 · 대성공 **0회** `0.0%`");
+    expect(desc).toContain("-# 전일 이슈: 전달 지연·실패 3건");
+    expect(desc).toContain("### 공지 수집기\n미연결");
   });
 
   it("rejects worker runtime evidence when evidence_json timestamps disagree with usage_guard_state", async () => {
@@ -405,10 +409,11 @@ describe("daily ops report D1 integration", () => {
     });
 
     const payload = JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body)) as {
-      embeds: Array<{ title: string; fields: Array<{ value: string }> }>;
+      embeds: Array<{ description: string }>;
     };
-    expect(payload.embeds[0]?.title).toContain("점검 필요");
-    expect(payload.embeds[0]?.fields[2]?.value).toContain("Worker 런타임: 증거 확인 불가");
+    const desc = payload.embeds[0]?.description ?? "";
+    expect(desc).toContain("## 운영 일일 보고 · 점검 필요");
+    expect(desc).toContain("> • Worker 런타임 증거 확인 불가 (`usage_guard_evidence_missing`)");
   });
 
   it("flags warning when connected Forecast collector has zero completed runs in 24h", () => {
@@ -471,10 +476,84 @@ describe("daily ops report D1 integration", () => {
       },
     });
 
-    expect(embed.title).toContain("주의");
     expect(embed.color).toBe(0xf1c40f);
-    expect(embed.fields[3]?.value).toContain("보류 12");
-    expect(embed.fields[3]?.value).toContain("최근 완료 24h 내 없음");
+    expect(embed.description).toContain("## 운영 일일 보고 · 주의");
+    expect(embed.description).toContain("> • 공지 수집기 24h 완료 없음 (보류 12건)");
+    expect(embed.description).toContain("수집 보류 중 (24h 완료 없음 · 보류 12건)");
+    expect(embed.description).toContain("-# 최근 완료 24h 내 없음 · 승인 대기 없음");
+  });
+
+  it("highlights active worker, observer, forecast, and guard issues in the top briefing callout", () => {
+    const embed = buildDailyOpsReportEmbed({
+      environment: "production",
+      reportDateKst: "2026-12-07",
+      targetGameDay: "2026-12-06",
+      generatedAt: iso(REPORT_SCHEDULED_MS),
+      guard: {
+        ok: true,
+        action: "warning",
+        storedAction: "warning",
+        currentPercent: 1.6318,
+        projectedPercent: 10.3416,
+        governingMetric: "workerCpuMs",
+        observedAt: "2026-12-07T08:18:39.553Z",
+        runsCompleted24h: 95,
+        runsFailed24h: 1,
+        runtime: {
+          ok: true,
+          startedAt: "2026-12-07T00:18:39.553Z",
+          endedAt: "2026-12-07T08:18:39.553Z",
+          errors: 8,
+          exceededCpu: 0,
+          affectedWorkers: ["collection-kit-forecast-collector-staging"],
+        },
+      },
+      stats: {
+        ok: true,
+        blockedByGuard: false,
+        gameDayEvents: 32,
+        gameDayAttempts: 128,
+        gameDayGreatSuccesses: 15,
+        totalEvents: 10540,
+        totalAttempts: 23062,
+        totalGreatSuccesses: 1480,
+        solverFailures: 0,
+        submissionRejections: 0,
+        deliveryIssues: 0,
+      },
+      observer: {
+        ok: true,
+        openCritical: 1,
+        openWarning: 0,
+        resolved24h: 0,
+        runsCompleted24h: 54,
+        runsFailed24h: 0,
+      },
+      forecast: {
+        ok: true,
+        connected: true,
+        blockedByGuard: false,
+        runsCompleted24h: 220,
+        runsFailed24h: 0,
+        runsHeld24h: 0,
+        lastCompletedAt: "2026-12-07T08:18:35.000Z",
+        newPosts24h: 0,
+        pendingDecisions: 0,
+        openAlerts: 1,
+      },
+    });
+
+    expect(embed.color).toBe(0xe74c3c);
+    const desc = embed.description ?? "";
+    expect(desc).toContain("## 운영 일일 보고 · 점검 필요");
+    expect(desc).toContain("> **확인 필요 3건**");
+    expect(desc).toContain(
+      "> • Worker 런타임 오류 **8건** (최근 8h)\n> \u00A0\u00A0`collection-kit-forecast-collector-staging`",
+    );
+    expect(desc).toContain("> • 미해결 운영 알림 — Observer **1건** · 공지 수집기 **1건**");
+    expect(desc).toContain("> • Guard 상태 `warning` (24h 실행 실패 1건)");
+    expect(desc).toContain("-# Solver 실패 · 제출 거부 · 전달 지연 모두 0건");
+    expect(desc).toContain("정상 가동 중 · 24h 신규 공지 **없음**\n미해결 알림 **1건**");
   });
 
   it("retries once with the same nonce on transient Discord failure and records persistent failures", async () => {
