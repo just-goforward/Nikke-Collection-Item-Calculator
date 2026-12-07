@@ -43,7 +43,7 @@ function approved() {
     files.push({ path, classification, size: 0, mode: '100644', sha256: sha256('') });
   const a = { schemaVersion: 2, candidateSha: commit, parents: [parent], tree, event: 'workflow_dispatch',
     executionAuthorized: true, image: `docker.io/library/node@sha256:${hex}`, platform: 'linux/amd64',
-    node: '26.13.1', pnpm: '12.21.0', stageIds: Object.keys(STAGES),
+    node: '26.14.0', pnpm: '12.26.0', stageIds: Object.keys(STAGES),
     source: { schemaVersion: 1, generatedDirectories: [...GENERATED], files },
     inventoryDigest: sha256(''), nodeInventoryDigest: sha256(''), lockDigest: sha256(''), workspaceDigest: sha256(''),
     reviewedBackendDigest: sha256(JSON.stringify(['scripts/ci/operational-main.mjs',
@@ -56,7 +56,7 @@ function approved() {
       shmBytes: 268435456, backend: 'named-tmpfs-pair-v1',
       footprint: { sourceBytes: 0, sourceAllocatedBytes: 32768, provisionExpandedBytes: 0,
         pnpmStoreBytes: 0, buildReserveBytes: 1048576, metadataReserveBytes: 65536 } },
-    provision: { schemaVersion: 2, storeFormat: 'pnpm-12.21.0-tarball-v1', artifacts: [], lifecycles: [] },
+    provision: { schemaVersion: 2, storeFormat: 'pnpm-12.26.0-tarball-v1', artifacts: [], lifecycles: [] },
     runtime: { profile: 'moby-28.0.4-containerd-1.7.27-runc-1.2.6-private-pid-v1',
       kernelVersion: '7.0.0-1017-azure',
       commits: { engine: 'a'.repeat(7), containerd: 'b'.repeat(40), runc: 'c'.repeat(40) },

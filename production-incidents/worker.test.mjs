@@ -2,9 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
+import {SERVICE_H14_BUILD_META} from '../src/serviceH14/generated/build.ts';
+import {acceptsDeliveryBuild, acceptsPublicBuild, deployedBuild} from './public-compat-builds.ts';
 import worker from './worker.ts';
 globalThis.INCIDENT_OUTBOUND_REDIRECT='manual'; // public sender build definition
 globalThis.INCIDENT_ATTEMPT_LIMIT=4;
+test('the recertified and previously deployed B-1 builds remain public-only', () => {
+  for (const build of [
+    SERVICE_H14_BUILD_META.codeHash,
+    '07a86e4a0b9ad125448e45424adc89e2a33644fe31761382c182b7b6c36b847d',
+  ]) {
+    assert.equal(acceptsPublicBuild(deployedBuild, build), true);
+    assert.equal(acceptsDeliveryBuild(deployedBuild, {build, reason:'capacity', stage:'outcome'}), true);
+    assert.equal(acceptsDeliveryBuild(deployedBuild, {build, reason:'canary', stage:'outcome'}), false);
+    assert.equal(acceptsDeliveryBuild(deployedBuild, {build, reason:'capacity', stage:'private'}), false);
+  }
+});
 const origin='https://nikkecollection.com';
 function fixture(){
   const db=new DatabaseSync(':memory:'); db.exec(readFileSync(new URL('schema.sql',import.meta.url),'utf8'));

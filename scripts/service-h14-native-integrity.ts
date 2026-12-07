@@ -8,7 +8,7 @@ export type ServiceH14Native = {
   abi: { base: 1; fused: 3; joint: 2; currentBatch: 2 };
   sourceHash: string; sources: ServiceH14Source[];
   wasm: { sha256: string; byteLength: number; assetPath: string };
-  toolchain: { rust: '1.100.1'; node: '26.13.1'; target: 'wasm32-unknown-unknown'; profile: 'release'; offline: true; locked: true };
+  toolchain: { rust: '1.100.1'; node: '26.14.0'; target: 'wasm32-unknown-unknown'; profile: 'release'; offline: true; locked: true };
 };
 
 export function serviceH14Sources(root: string, paths: Iterable<string>): ServiceH14Source[] {
@@ -55,7 +55,7 @@ export function readServiceH14Native(root: string): ServiceH14Native {
       !/^[a-f0-9]{64}$/.test(value.wasm?.sha256) ||
       value.wasm.assetPath !== `/wasm/service-fused-h14-${value.wasm.sha256}.wasm` ||
       !Number.isSafeInteger(value.wasm.byteLength) || value.wasm.byteLength <= 0 || value.wasm.byteLength > 32 * 1024 * 1024 ||
-      JSON.stringify(value.toolchain) !== JSON.stringify({ rust: '1.100.1', node: '26.13.1', target: 'wasm32-unknown-unknown', profile: 'release', offline: true, locked: true }))
+      JSON.stringify(value.toolchain) !== JSON.stringify({ rust: '1.100.1', node: '26.14.0', target: 'wasm32-unknown-unknown', profile: 'release', offline: true, locked: true }))
     throw new Error('service_h14_native_metadata_invalid');
   return value;
 }
