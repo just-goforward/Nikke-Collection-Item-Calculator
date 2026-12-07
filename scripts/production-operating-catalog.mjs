@@ -17,7 +17,7 @@ const base = (name, date, cpu) => ({
 const guardBinding = () => db("USAGE_GUARD_DB", "guard");
 export const tokenRoles = [
   ["상시1 운영 배포", "Editor", "명시적으로 지정한 기존 7 Worker만", "부트스트랩 완료 후; 승인된 수동 배포 때만", "GitHub 보호 환경 Secret1 CLOUDFLARE_API_TOKEN", "Static Assets/Custom Domain 및 Wrangler4.151.3 조합 미검증; 자동 권한 확대 금지"],
-  ["상시2 기존 Guard 분석", "Account Analytics Read + D1 Read", "자격 증명 범위: 승인된 Account", "승인 작업: 기존 */15 Guard 분석·D1 목록 확인", "Guard Secret CLOUDFLARE_D1_ANALYTICS_TOKEN", "D1 Read는 목록 조회뿐 아니라 DB query 권한도 포함한다. 코드의 좁은 사용 범위와 토큰 권한을 혼동하지 않음"],
+  ["상시2 기존 Guard 분석", "Account Analytics Read + D1 Read", "자격 증명 범위: 승인된 Account", "승인 작업: 기존 15분 주기(3,18,33,48) Guard 분석·D1 목록 확인", "Guard Secret CLOUDFLARE_D1_ANALYTICS_TOKEN", "D1 Read는 목록 조회뿐 아니라 DB query 권한도 포함한다. 코드의 좁은 사용 범위와 토큰 권한을 혼동하지 않음"],
   ["상시3 기존 Guard 청구", "Account Billing Read", "자격 증명 범위: 동일 Account", "승인 작업: 기존 Guard 요금제/기간 확인", "Guard Secret CLOUDFLARE_BILLING_READ_TOKEN", "invoice·billing profile 등 청구 정보 읽기가 포함될 수 있음; 분석·배포 토큰과 분리"],
   ["상시4 독립 모니터", "Account Analytics Read + D1 Read + Account Billing Read", "자격 증명 범위: 별도 승인된 동일 Account", "향후 승인된 caller만; 현재 CLI/workflow caller는 CODEGAP", "독립 보관소 제안; GitHub 등록·연결 없음", "D1 query·청구 정보 읽기 포함; 앱 /health 인증 아님. 기존 보호 대체 미승인"],
   ["조건부 부트스트랩", "Workers 제품 범위 Admin", "자격 증명 범위: Account 내 Workers 제품 전체; 생성 전용 토큰 아님", "승인 작업 대상: 명시한 새 Worker 생성만; 완료 후 즉시 축소/폐기", "일시적 운영자 비밀 보관소; CI 상시 저장 금지", "실제 권한은 생성 외 기존 Worker 변경·삭제 등에도 미친다. 작업 allowlist가 자격 증명 격리를 제공하지 않음; 없는 Worker에 per-Worker 범위 선부여 불가"],
@@ -167,11 +167,11 @@ workers.push(
     config: {
       name: "collection-kit-usage-guard", main: "src/worker.ts", compatibility_date: "2026-09-02",
       upload_source_maps: false, compatibility_flags: ["nodejs_compat"], workers_dev: true,
-      limits: { cpu_ms: 25 }, "observability.logs": logs, triggers: { crons: ["*/15 * * * *"] },
+      limits: { cpu_ms: 25 }, "observability.logs": logs, triggers: { crons: ["3,18,33,48 * * * *"] },
       d1_databases: [db("GUARD_DB", "guard")],
       vars: { ENVIRONMENT: "production", DEPLOY_SHA: "local",
         CLOUDFLARE_ACCOUNT_ID: "15be33fd20ea78eb3d60b719be831148",
-        DISCORD_ALERT_CHANNEL_ID: "1544139171667513354" },
+        DISCORD_ALERT_CHANNEL_ID: "1561376052209778769" },
       secrets: { required: ["CLOUDFLARE_D1_ANALYTICS_TOKEN", "CLOUDFLARE_BILLING_READ_TOKEN", "DISCORD_BOT_TOKEN", "ADMIN_TOKEN"] },
     },
   },

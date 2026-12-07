@@ -268,6 +268,7 @@ const REGISTERED_ERROR_CODES = [
   "cloudflare_d1_list_duplicate_database",
   "cloudflare_d1_list_total_mismatch",
   "cloudflare_d1_list_http",
+  "cloudflare_d1_list_timeout",
 
   // shared/cloudflarePaidUsage.ts, shared/cloudflareWorkerRuntimeWindow.ts
   "cloudflare_d1_database_missing",
@@ -286,6 +287,7 @@ const REGISTERED_ERROR_CODES = [
   "cloudflare_paid_account_mismatch",
   "cloudflare_paid_billing_period_changed",
   "cloudflare_subscription_http",
+  "cloudflare_subscription_timeout",
   "cloudflare_subscription_schema_invalid",
   "cloudflare_workers_paid_subscription_count",
   "cloudflare_workers_paid_subscription_missing",
@@ -293,6 +295,7 @@ const REGISTERED_ERROR_CODES = [
   "cloudflare_workers_paid_period_invalid",
   "cloudflare_paid_graphql",
   "cloudflare_paid_graphql_http",
+  "cloudflare_paid_graphql_timeout",
   "cloudflare_paid_graphql_error",
   "cloudflare_paid_graphql_account_count_invalid",
   "cloudflare_paid_graphql_account_missing",
