@@ -177,6 +177,7 @@ const REGISTERED_ERROR_CODES = [
   "observer_source_overflow",
   "observer_invalid_count",
   "discord_alert_channel_invalid",
+  "discord_daily_report_channel_invalid",
   "discord_bot_token_missing",
   "discord_message_id_missing",
   "discord_response_invalid",

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { deliverAlert } from "./discord";
+import { deliverAlert, deliverDailyReport } from "./discord";
 import type { ObserverAlertRow, StatsObserverEnv } from "./types";
 
 const NOW = Date.parse("2026-09-02T12:00:00.000Z");
@@ -104,5 +104,69 @@ describe("discord alert delivery fallbacks", () => {
     await expect(
       deliverAlert(env, alert({ context_json: "{}" }), fetchImpl, NOW),
     ).rejects.toMatchObject({ code: "discord_429", retryable: true, retryAfterMs: 65_000 });
+  });
+});
+
+describe("discord daily report delivery", () => {
+  it("trims the daily report channel ID and enforces nonce and empty allowed_mentions", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json({ id: "112233445566778899" }));
+    const dailyEnv = {
+      ...env,
+      ENVIRONMENT: "production",
+      DISCORD_DAILY_REPORT_CHANNEL_ID: " 1561375968441143306 ",
+    } as StatsObserverEnv;
+
+    const messageId = await deliverDailyReport(
+      dailyEnv,
+      {
+        title: "운영 일일 보고 (2026-12-07 KST) · 정상",
+        color: 0x2ecc71,
+        fields: [{ name: "1. 테스트", value: "정상" }],
+        timestamp: new Date(NOW).toISOString(),
+      },
+      "daily-ops-2026-12-07-extra-characters",
+      fetchImpl,
+    );
+
+    expect(messageId).toBe("112233445566778899");
+    const [url, init] = fetchImpl.mock.calls[0] ?? [];
+    expect(url).toBe("https://discord.com/api/v10/channels/1561375968441143306/messages");
+    const body = JSON.parse(String(init?.body)) as {
+      allowed_mentions: { parse: string[] };
+      nonce: string;
+      enforce_nonce: boolean;
+      embeds: Array<{ title: string }>;
+    };
+    expect(body.allowed_mentions).toEqual({ parse: [] });
+    expect(body.nonce).toBe("daily-ops-2026-12-07-extr");
+    expect(body.nonce.length).toBeLessThanOrEqual(25);
+    expect(body.enforce_nonce).toBe(true);
+    expect(body.embeds).toHaveLength(1);
+  });
+
+  it("rejects an invalid daily report channel ID without calling Discord", async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const badEnv = {
+      ...env,
+      ENVIRONMENT: "production",
+      DISCORD_DAILY_REPORT_CHANNEL_ID: "not-a-channel",
+    } as StatsObserverEnv;
+
+    await expect(
+      deliverDailyReport(
+        badEnv,
+        {
+          title: "test",
+          color: 0x2ecc71,
+          fields: [],
+          timestamp: new Date(NOW).toISOString(),
+        },
+        "daily-ops-2026-12-07",
+        fetchImpl,
+      ),
+    ).rejects.toMatchObject({ code: "discord_daily_report_channel_invalid", retryable: false });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

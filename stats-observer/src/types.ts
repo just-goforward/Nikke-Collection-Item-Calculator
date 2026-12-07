@@ -2,9 +2,14 @@
 
 type ObserverEnvironment = "staging" | "production";
 
-export type StatsObserverEnv = Omit<GeneratedStatsObserverEnv, "ENVIRONMENT"> & {
+export type StatsObserverEnv = Omit<
+  GeneratedStatsObserverEnv,
+  "ENVIRONMENT" | "FORECAST_DB" | "DISCORD_DAILY_REPORT_CHANNEL_ID"
+> & {
   DISCORD_BOT_TOKEN: string;
   ENVIRONMENT: ObserverEnvironment;
+  FORECAST_DB?: D1Database;
+  DISCORD_DAILY_REPORT_CHANNEL_ID?: string;
 };
 
 export type FailureAggregateRow = {
