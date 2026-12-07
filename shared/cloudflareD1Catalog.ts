@@ -64,10 +64,16 @@ export async function listCloudflareD1Databases(
     const url = new URL(`https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database`);
     url.searchParams.set("per_page", "100");
     url.searchParams.set("page", String(page));
-    const response = await fetchImpl(url, {
-      headers: { authorization: `Bearer ${token}`, accept: "application/json" },
-      signal: AbortSignal.timeout(API_TIMEOUT_MS),
-    });
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        headers: { authorization: `Bearer ${token}`, accept: "application/json" },
+        signal: AbortSignal.timeout(API_TIMEOUT_MS),
+      });
+    } catch (error) {
+      if (isTimeoutError(error)) throw new Error("cloudflare_d1_list_timeout");
+      throw error;
+    }
     if (!response.ok) throw new Error(`cloudflare_d1_list_http_${response.status}`);
     const body = await readBoundedJson(
       response,
@@ -97,4 +103,13 @@ function isNonNegativeInteger(value: unknown): value is number {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isTimeoutError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    (error.name === "TimeoutError" || error.name === "AbortError")
+  );
 }

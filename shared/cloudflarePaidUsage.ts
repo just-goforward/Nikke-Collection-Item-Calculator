@@ -18,6 +18,9 @@ import {
 const DAY_MS = 24 * 60 * 60 * 1_000;
 const API_RESPONSE_LIMIT_BYTES = 4 * 1024 * 1024;
 const API_TIMEOUT_MS = 20_000;
+const GRAPHQL_API_TIMEOUT_MS = 30_000;
+const GRAPHQL_MAX_ATTEMPTS = 2;
+const GRAPHQL_RETRY_DELAY_MS = 1_000;
 const GRAPHQL_GROUP_LIMIT = 10_000;
 const WORKER_RUNTIME_WINDOW_MS = 8 * 60 * 60 * 1_000;
 const readCloudflareJson = (response: Response) =>
@@ -109,6 +112,7 @@ type CloudflarePaidUsageInput = {
   runtimeStartedAt?: string;
   runtimeEndedAt?: string;
   fetchImpl?: typeof fetch;
+  graphqlRetryDelayMs?: number;
 };
 
 export async function fetchCloudflarePaidUsageSnapshot(
@@ -118,6 +122,7 @@ export async function fetchCloudflarePaidUsageSnapshot(
 
   const fetchImpl = input.fetchImpl ?? fetch;
   const nowMs = input.nowMs ?? Date.now();
+  const graphqlRetryDelayMs = input.graphqlRetryDelayMs ?? GRAPHQL_RETRY_DELAY_MS;
   const plan = await fetchPaidPlan(fetchImpl, input.accountId, input.billingToken, nowMs);
   const startDate = utcDate(Date.parse(plan.periodStart));
   const endDate = utcDate(nowMs);
@@ -140,6 +145,7 @@ export async function fetchCloudflarePaidUsageSnapshot(
       capturedAt,
       runtimeStartedAt,
       runtimeEndedAt,
+      graphqlRetryDelayMs,
     ),
   ]);
 
@@ -593,13 +599,19 @@ async function fetchPaidPlan(
   token: string,
   nowMs: number,
 ): Promise<CloudflarePaidPlan> {
-  const response = await fetchImpl(
-    `https://api.cloudflare.com/client/v4/accounts/${accountId}/subscriptions`,
-    {
-      headers: { authorization: `Bearer ${token}`, accept: "application/json" },
-      signal: AbortSignal.timeout(API_TIMEOUT_MS),
-    },
-  );
+  let response: Response;
+  try {
+    response = await fetchImpl(
+      `https://api.cloudflare.com/client/v4/accounts/${accountId}/subscriptions`,
+      {
+        headers: { authorization: `Bearer ${token}`, accept: "application/json" },
+        signal: AbortSignal.timeout(API_TIMEOUT_MS),
+      },
+    );
+  } catch (error) {
+    if (isTimeoutError(error)) throw new Error("cloudflare_subscription_timeout");
+    throw error;
+  }
   if (!response.ok) throw new Error(`cloudflare_subscription_http_${response.status}`);
   const body = await readCloudflareJson(response);
   if (!isRecord(body) || body["success"] !== true || !Array.isArray(body["result"])) {
@@ -657,29 +669,55 @@ async function queryAccountAnalytics(
   endTimestamp: string,
   runtimeStartTimestamp: string,
   runtimeEndTimestamp: string,
+  retryDelayMs: number,
 ) {
-  const response = await fetchImpl("https://api.cloudflare.com/client/v4/graphql", {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${token}`,
-      "content-type": "application/json",
-      accept: "application/json",
+  const requestBody = JSON.stringify({
+    query: CLOUDFLARE_PAID_USAGE_QUERY,
+    variables: {
+      accountTag: accountId,
+      startDate,
+      endDate,
+      startTimestamp,
+      endTimestamp,
+      runtimeStartTimestamp,
+      runtimeEndTimestamp,
     },
-    body: JSON.stringify({
-      query: CLOUDFLARE_PAID_USAGE_QUERY,
-      variables: {
-        accountTag: accountId,
-        startDate,
-        endDate,
-        startTimestamp,
-        endTimestamp,
-        runtimeStartTimestamp,
-        runtimeEndTimestamp,
-      },
-    }),
-    signal: AbortSignal.timeout(API_TIMEOUT_MS),
   });
-  if (!response.ok) throw new Error(`cloudflare_paid_graphql_http_${response.status}`);
+  let response: Response | null = null;
+  for (let attempt = 1; attempt <= GRAPHQL_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const candidate = await fetchImpl("https://api.cloudflare.com/client/v4/graphql", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          accept: "application/json",
+        },
+        body: requestBody,
+        signal: AbortSignal.timeout(GRAPHQL_API_TIMEOUT_MS),
+      });
+      if (!candidate.ok) {
+        if (attempt < GRAPHQL_MAX_ATTEMPTS && isRetryableHttpStatus(candidate.status)) {
+          await candidate.body?.cancel().catch(() => undefined);
+          await waitBeforeRetry(retryDelayMs);
+          continue;
+        }
+        throw new Error(`cloudflare_paid_graphql_http_${candidate.status}`);
+      }
+      response = candidate;
+      break;
+    } catch (error) {
+      if (isTimeoutError(error)) {
+        if (attempt < GRAPHQL_MAX_ATTEMPTS) {
+          await waitBeforeRetry(retryDelayMs);
+          continue;
+        }
+        throw new Error("cloudflare_paid_graphql_timeout");
+      }
+      throw error;
+    }
+  }
+  if (!response) throw new Error("cloudflare_paid_graphql_timeout");
   const body = await readCloudflareJson(response);
   if (!isRecord(body) || (Array.isArray(body["errors"]) && body["errors"].length > 0)) {
     throw new Error("cloudflare_paid_graphql_error");
@@ -887,4 +925,23 @@ function requiredCount(value: unknown) {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isTimeoutError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    (error.name === "TimeoutError" || error.name === "AbortError")
+  );
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 429 || (status >= 500 && status < 600);
+}
+
+async function waitBeforeRetry(delayMs: number) {
+  if (delayMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
 }
