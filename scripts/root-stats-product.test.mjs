@@ -13,7 +13,7 @@ test('stats config must be active in each locale; transport in a retained orphan
   t.after(() => rm(dir, { recursive: true, force: true }));
   for (const sub of ['assets', 'en', 'ja']) await mkdir(join(dir, sub));
   for (const path of ['index.html', 'en/index.html', 'ja/index.html']) await writeFile(join(dir, path), page);
-  const transport = '"/api/events";"/api/events?profile=b-outcome-v1";';
+  const transport = '"/api/events";';
   const rootJs = join(dir, 'assets/root.js');
   await writeFile(rootJs, transport + 'import(`./widget.js`);');
   await writeFile(join(dir, 'assets/widget.js'), '"https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";');
@@ -28,6 +28,9 @@ test('stats config must be active in each locale; transport in a retained orphan
   await assert.rejects(assertRootStatsAssets(dir, map, [orphan]), /missing root stats transport/);
   await writeFile(rootJs, transport + 'export * from "./widget.js";');
   await assertRootStatsAssets(dir, map, [orphan]);
+  await writeFile(rootJs, transport + '"/api/events?profile=b-outcome-v1";export * from "./widget.js";');
+  await assert.rejects(assertRootStatsAssets(dir, map, [orphan]), /retired root stats transport present/);
+  await writeFile(rootJs, transport + 'export * from "./widget.js";');
   for (const invalid of [page.replace('https://nikkecollection.com', 'https://other.invalid'), page.replace('<script>', '<script type="application/json">'), page + '<meta http-equiv="Content-Security-Policy" content="script-src none">']) {
     await writeFile(join(dir, 'ja/index.html'), invalid);
     await assert.rejects(assertRootStatsAssets(dir, map), /ja\/index\.html/);

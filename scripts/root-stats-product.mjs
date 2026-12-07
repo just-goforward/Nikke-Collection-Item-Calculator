@@ -76,13 +76,18 @@ export async function assertRootStatsAssets(dist, manifest, provenOrphans = []) 
   }
 
   // Validate the manifest closure, but only the actual emitted ESM import graph
-  // can prove inclusion of the event endpoint, profile and loader in the page.
-  const markers = ['/api/events', 'b-outcome-v1', 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'];
+  // can prove inclusion of the event endpoint and Turnstile loader, and absence
+  // of retired detailed-report profiles, in the page.
+  const markers = ['/api/events', 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'];
+  const retiredMarkers = ['b-outcome-v1'];
   const graph = new Map(), declared = new Set(['index.html']);
   for (const id of declared) {
     const chunk = manifest[id];
     assert(chunk && /^assets\/[\w-]+\.js$/.test(chunk.file), `invalid root chunk: ${id}`);
     const code = await readFile(join(dist, chunk.file), 'utf8');
+    for (const retired of retiredMarkers) {
+      assert(!code.includes(retired), `retired root stats transport present in ${chunk.file}: ${retired}`);
+    }
     const children = new Map();
     for (const [kind, deps] of [['static', chunk.imports], ['dynamic', chunk.dynamicImports]]) {
       for (const dep of deps ?? []) {
