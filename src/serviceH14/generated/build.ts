@@ -3,7 +3,7 @@ export const SERVICE_H14_BUILD_META = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "35adc8b98279774e8af546b4654b61d83b5e88cc8000eb2fae6123616941c2e4",
+  "codeHash": "07a86e4a0b9ad125448e45424adc89e2a33644fe31761382c182b7b6c36b847d",
   "nativeSourceHash": "651588d202e08846b9abe98aa4c3a36a1bbf81d7e5a714f08584b4ab938a008d",
   "exactWasmHash": "4a0383039233c18fd09426e4f783b7fa09e87737e9e859faf4111e1b8979b4c0"
 } as const;
@@ -11,7 +11,7 @@ export const SERVICE_H14_BUILD = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "35adc8b98279774e8af546b4654b61d83b5e88cc8000eb2fae6123616941c2e4",
+  "codeHash": "07a86e4a0b9ad125448e45424adc89e2a33644fe31761382c182b7b6c36b847d",
   "nativeSourceHash": "651588d202e08846b9abe98aa4c3a36a1bbf81d7e5a714f08584b4ab938a008d",
   "exactWasmHash": "4a0383039233c18fd09426e4f783b7fa09e87737e9e859faf4111e1b8979b4c0",
   "sourceManifest": [
@@ -1057,11 +1057,11 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/components/StatsPanelSections.tsx",
-      "sha256": "8cd740951266f3efd458a9c9e16e25f0ece531c41ac6cfbf8041894f3b8fde17"
+      "sha256": "882d6ba2681817560885712c76bf154823e2286fd670dfe0841a63b254ab3785"
     },
     {
       "path": "src/components/StatsRateBar.tsx",
-      "sha256": "cddea5ff893d86bc566c177ff2d2f448b5da929f6a40ebe2349298156e2b6211"
+      "sha256": "c9c36b261564a49fa43d3a29c6e9985f9fb1e10349a3144655955a6fb3654ee4"
     },
     {
       "path": "src/components/StockPanel.tsx",
@@ -1105,7 +1105,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/components/statsPanelStyles.ts",
-      "sha256": "ddaefdea0be31d14c8fc396751ceae3dae0818df2b1189b0f1afccc90dcf9e54"
+      "sha256": "0306a1be43ed3006e5762134e897b2769b3c6927042742ddccdb4d459f3e38de"
     },
     {
       "path": "src/components/useDialogFocusTrap.ts",
@@ -1305,19 +1305,19 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/i18n/locale.tsx",
-      "sha256": "b4b7ed473526c7ade6cc1463f301c5e62c1284c40410f09023fd2299144eef79"
+      "sha256": "79c1935b954ce6d98a7cc52c710bb278bb22b4e279618abdfce73fc42df4f1da"
     },
     {
       "path": "src/i18n/messages.en.ts",
-      "sha256": "43f6b1ba203f5950b3a12076dc78105fc31f2ce66a163e0d024a07847955a72e"
+      "sha256": "4b0c9bff2ca72f8e663749e56e538ac440f2b14d1f56857ea448e8c4c33fcec8"
     },
     {
       "path": "src/i18n/messages.ja.ts",
-      "sha256": "acb504a6b310a13904d13c3665897477bbe5cd372f652c5a04903b84cbf15d26"
+      "sha256": "902c6a90ec412f80023179088452c85ee47c2d77a781f023650ec655d3de0d04"
     },
     {
       "path": "src/i18n/messages.ko.ts",
-      "sha256": "623058ef0b431878fc1f8d4b8ce8ba5e2f9f85a6ebf6b79383dcce119f1c74de"
+      "sha256": "5d9b5cbc2e6b936c2a98db30d3f6bbfe5d43fbeb69c3df35724862724e6ca825"
     },
     {
       "path": "src/incidentTransport.ts",
