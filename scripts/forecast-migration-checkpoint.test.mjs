@@ -18,7 +18,7 @@ function fixture(t, migration = 5, before = initial) {
   const root = mkdtempSync(join(tmpdir(), "forecast-checkpoint-"));
   t.after(() => rmSync(root, { recursive: true }));
   const paths = [
-    "scripts/apply-forecast-d1-migrations.ts", "package-lock.json",
+    "scripts/apply-forecast-d1-migrations.ts", "pnpm-lock.yaml",
     "forecast-collector/wrangler.toml", "forecast-collector/schema.sql",
     "forecast-collector/preflight-0011.sql",
     ...readdirSync(join(sourceRoot, "forecast-collector/migrations"))

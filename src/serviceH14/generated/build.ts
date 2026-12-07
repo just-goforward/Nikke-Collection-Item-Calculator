@@ -3,17 +3,17 @@ export const SERVICE_H14_BUILD_META = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "1d0347a876164dd5db89e48356e35a93b65dd9e5e18f2363d50991920f7305f2",
-  "nativeSourceHash": "39eacb7d42aa5b09b83ba669fda4388513a7bcf90e4aa3ef6ebe943fa15324d3",
-  "exactWasmHash": "03a70bfa829fbda52cc11bc91486af1918d461938ffb018bdad4aae8e0b80810"
+  "codeHash": "ca437fb64b57a2c2d842a8f927e91a5609e17723811216f3a8ead049d86af103",
+  "nativeSourceHash": "e8932618a8e8b49ef7dc4e644ed7c099a3a75ead1670287a2fc4f7d70d464cf1",
+  "exactWasmHash": "8fa38eeb928629d220e9aa4fda266c9e88a23f0b1e46340d8d47628813225bc1"
 } as const;
 export const SERVICE_H14_BUILD = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "1d0347a876164dd5db89e48356e35a93b65dd9e5e18f2363d50991920f7305f2",
-  "nativeSourceHash": "39eacb7d42aa5b09b83ba669fda4388513a7bcf90e4aa3ef6ebe943fa15324d3",
-  "exactWasmHash": "03a70bfa829fbda52cc11bc91486af1918d461938ffb018bdad4aae8e0b80810",
+  "codeHash": "ca437fb64b57a2c2d842a8f927e91a5609e17723811216f3a8ead049d86af103",
+  "nativeSourceHash": "e8932618a8e8b49ef7dc4e644ed7c099a3a75ead1670287a2fc4f7d70d464cf1",
+  "exactWasmHash": "8fa38eeb928629d220e9aa4fda266c9e88a23f0b1e46340d8d47628813225bc1",
   "sourceManifest": [
     {
       "path": "forecast-collector/fixtures/official-solo-history/1950871.json",
@@ -225,15 +225,15 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "package.json",
-      "sha256": "ca435b33a284b638dbed60702f5803d01499556bf3068d35047d19ede3a28c52"
+      "sha256": "2c8bd8d79b055afd874d2c69484c127d3712eead6da45ee44f078629af8e3405"
     },
     {
       "path": "pnpm-lock.yaml",
-      "sha256": "83223ba924492e336ed59d3d985912cda4837cf730177874e2f17458c55b3ccc"
+      "sha256": "ea76f0a3f8aa7f77940c6fc894dfd284a9dc145309dedadac964c61fdd19eff3"
     },
     {
       "path": "pnpm-workspace.yaml",
-      "sha256": "ad328aba51a03c538ef2e87073025d875afe89700e08addd7764fc3d400a8897"
+      "sha256": "186d35cb9328469c4c7e108c40e849d40aa52c8b85b87c20313d1aa85de6776d"
     },
     {
       "path": "preview-gateway/trust.json",
@@ -241,7 +241,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "public/certified_solver.wasm",
-      "sha256": "70c24043c2a1c719402ab3c00896ac31b06ea69d51316d68a5e17c5ce27d4c99"
+      "sha256": "d38b2ea5f143a984f6f2dd0fadc404a1b5176171f1c98034e00de90dcd5bb2f2"
     },
     {
       "path": "public/proofs/r0-toll-105ebf3b1945693b4598fdda518bf9ba92e5290031d2f5d8b2bbd55e48eeec65.bin",
@@ -256,12 +256,12 @@ export const SERVICE_H14_BUILD = {
       "sha256": "4392c1e92f2946bdb6bbd85520a5d46abd5a086b725041c94a0b5e11aeaa5413"
     },
     {
-      "path": "public/wasm/service-fused-h14-03a70bfa829fbda52cc11bc91486af1918d461938ffb018bdad4aae8e0b80810.wasm",
-      "sha256": "03a70bfa829fbda52cc11bc91486af1918d461938ffb018bdad4aae8e0b80810"
+      "path": "public/wasm/service-fused-h14-8fa38eeb928629d220e9aa4fda266c9e88a23f0b1e46340d8d47628813225bc1.wasm",
+      "sha256": "8fa38eeb928629d220e9aa4fda266c9e88a23f0b1e46340d8d47628813225bc1"
     },
     {
       "path": "rust/certified/Cargo.lock",
-      "sha256": "1b6bbeeeb794f067514bb55d207cb6fce3b81ec784bed0c676de50572d9538f2"
+      "sha256": "5c020b609dcf9a34b94974b12035e6b0829669c13c8bf95900385705b94b48b7"
     },
     {
       "path": "rust/certified/Cargo.toml",
@@ -273,7 +273,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "rust/certified/rust-toolchain.toml",
-      "sha256": "d19e8c9f6e4f43b97b66cf8a97d35c97bc23434bc6d5a885a24dd056603c4af0"
+      "sha256": "9cfefec8915ed0719a69c9376432510bd885beefd46712ee4e9cb8639c5bf084"
     },
     {
       "path": "rust/certified/src/allocation.rs",
@@ -353,7 +353,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "rust/service-h14/Cargo.lock",
-      "sha256": "1b6bbeeeb794f067514bb55d207cb6fce3b81ec784bed0c676de50572d9538f2"
+      "sha256": "5c020b609dcf9a34b94974b12035e6b0829669c13c8bf95900385705b94b48b7"
     },
     {
       "path": "rust/service-h14/Cargo.toml",
@@ -597,7 +597,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "scripts/certified-wasm-build-inputs.ts",
-      "sha256": "a498e34f7c43ab6538172c93a1e321390a69ec28ccd44d487cda4e818f7a31f7"
+      "sha256": "4ceaa8c3749721b7848b6dbbe033e0b4a1af6ef6ee1436f02f0c105279f96f90"
     },
     {
       "path": "scripts/forecast-runtime-build.ts",
@@ -789,7 +789,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "shared/generated/certifiedEngineBuild.ts",
-      "sha256": "b459b8d12a976f2c01a01e2d5b24f6708cccf6d783cdf5820eb697a4dcbcef16"
+      "sha256": "2ce41c317536f267573ec422bf17d781f9d51f839ca7662fd237d01a2590d50e"
     },
     {
       "path": "shared/generated/certifiedForecastAuthority.ts",
@@ -801,7 +801,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "shared/generated/certifiedWasmBuild.ts",
-      "sha256": "17539fa5c04bd2386e5d9f56226c4b4dc4d6940b135f968887a4f4c158d28928"
+      "sha256": "09e434a07310309de8c2fc992e369b66780fccc4894133016476970092d8143b"
     },
     {
       "path": "shared/generated/supplyForecast.ts",
@@ -813,7 +813,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "shared/generated/wasmRuntimeAssets.ts",
-      "sha256": "5df8e8c7e49f01db82ad5c045ff11af2bd3e38737cc2eeed074fa48cd6794acf"
+      "sha256": "2f204c3846905798aa16ffb530944b29efd8b3e97f23dd3c44a5df4bb76588e5"
     },
     {
       "path": "shared/publicSupplyReference.ts",
@@ -1597,7 +1597,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/serviceH14/generated/native.json",
-      "sha256": "40620afccf67dbc91ffa2931c4407a54ddb7a47b97e2a75e63665c2a03a1565e"
+      "sha256": "8fe52abba424e8fbd5f413601ae16ff9acbe011cec8d5f489dcf0609319d7034"
     },
     {
       "path": "src/serviceH14/generated/portableTollPin.ts",

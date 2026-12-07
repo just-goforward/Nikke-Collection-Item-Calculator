@@ -262,7 +262,7 @@ function openCheckpoint(options: Options, root: string, migrations: Migration[])
     throw new Error("checkpoint_target_changed: local/remote or persist-to differs from the plan.");
   }
   const paths = [
-    "scripts/apply-forecast-d1-migrations.ts", "package-lock.json",
+    "scripts/apply-forecast-d1-migrations.ts", "pnpm-lock.yaml",
     "forecast-collector/wrangler.toml", "forecast-collector/schema.sql",
     "forecast-collector/preflight-0011.sql",
     ...migrations.map(({ file }) => relative(root, file).replaceAll("\\", "/")),

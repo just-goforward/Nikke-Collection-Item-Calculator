@@ -26,7 +26,7 @@ license published by its upstream project.
 - React and React DOM: MIT, <https://github.com/facebook/react>
 - Zod: MIT, <https://github.com/colinhacks/zod>
 
-`npm run build` also emits `dist/third-party-licenses.md` from Vite's resolved bundle graph. That
+`pnpm run build` also emits `dist/third-party-licenses.md` from Vite's resolved bundle graph. That
 generated inventory is the authoritative notice for the exact transitive code included in a
 particular frontend build.
 

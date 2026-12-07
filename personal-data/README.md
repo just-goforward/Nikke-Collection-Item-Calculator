@@ -217,19 +217,19 @@ existing project tooling, not a new direct prerelease selection.
 From the project root, with existing dependencies:
 
 ```powershell
-npm --prefix personal-data run test
-npm --prefix personal-data run typecheck
+pnpm --filter @collection-kit/personal-data run test
+pnpm --filter @collection-kit/personal-data run typecheck
 ```
 
 Local Wrangler migration commands (not remote):
 
 ```powershell
-npx --no-install wrangler d1 migrations apply PERSONAL_DB --local --config personal-data/wrangler.toml
-npx --no-install wrangler d1 migrations apply PRIVACY_CONTROL_DB --local --config personal-data/wrangler.toml
-npx --no-install wrangler d1 migrations apply PUBLIC_AGGREGATE_DB --local --config personal-data/wrangler.toml
+pnpm exec wrangler d1 migrations apply PERSONAL_DB --local --config personal-data/wrangler.toml
+pnpm exec wrangler d1 migrations apply PRIVACY_CONTROL_DB --local --config personal-data/wrangler.toml
+pnpm exec wrangler d1 migrations apply PUBLIC_AGGREGATE_DB --local --config personal-data/wrangler.toml
 ```
 
-M3 registers `personal-data` as a root npm workspace, adds `test:personal-data`
+M3 registers `personal-data` as a root pnpm workspace, adds `test:personal-data`
 to `test:workers` and adds its typecheck to the root typecheck chain. Its exact
 dependency and workspace records are in the root lockfile. No workflow changes.
 
@@ -638,7 +638,7 @@ authorization:
    environment, from the project root in PowerShell:
 
    ```powershell
-   npx --no-install wrangler deploy --config site-worker/personal-data-staging.wrangler.json --env staging --var "PUBLICATION_ENABLED:false" --var "PRIVACY_RECONCILE_QUIESCENT:true"
+   pnpm exec wrangler deploy --config site-worker/personal-data-staging.wrangler.json --env staging --var "PUBLICATION_ENABLED:false" --var "PRIVACY_RECONCILE_QUIESCENT:true"
    ```
 
    All personal-worker HTTP requests now refuse work (normally JSON 503;
@@ -687,8 +687,8 @@ authorization:
 5. After those post-restore invocations, verify on the exact environment:
 
    ```powershell
-   npx --no-install wrangler d1 execute PUBLIC_AGGREGATE_DB --remote --config site-worker/personal-data-staging.wrangler.json --env staging --command "SELECT intent_version, reconciliation_gate, pending_intents, blocked FROM privacy_fence WHERE singleton = 1;"
-   npx --no-install wrangler d1 execute PERSONAL_DB --remote --config site-worker/personal-data-staging.wrangler.json --env staging --command "SELECT intent_version, complete FROM restore_replay WHERE singleton = 1;"
+   pnpm exec wrangler d1 execute PUBLIC_AGGREGATE_DB --remote --config site-worker/personal-data-staging.wrangler.json --env staging --command "SELECT intent_version, reconciliation_gate, pending_intents, blocked FROM privacy_fence WHERE singleton = 1;"
+   pnpm exec wrangler d1 execute PERSONAL_DB --remote --config site-worker/personal-data-staging.wrangler.json --env staging --command "SELECT intent_version, complete FROM restore_replay WHERE singleton = 1;"
    ```
 
    Require a completed checkpoint (`complete=1`) matching PUBLIC `intent_version`,
@@ -700,7 +700,7 @@ authorization:
    to exit: keep maintenance on and wait for recovery/recheck. Then redeploy:
 
    ```powershell
-   npx --no-install wrangler deploy --config site-worker/personal-data-staging.wrangler.json --env staging --var "PUBLICATION_ENABLED:false" --var "PRIVACY_RECONCILE_QUIESCENT:false"
+   pnpm exec wrangler deploy --config site-worker/personal-data-staging.wrangler.json --env staging --var "PUBLICATION_ENABLED:false" --var "PRIVACY_RECONCILE_QUIESCENT:false"
    ```
 
    Verify the old session returns 401 and a fresh Google login receives a new
