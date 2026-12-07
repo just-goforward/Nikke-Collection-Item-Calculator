@@ -49,11 +49,20 @@ const report = {
   certification: { status: 'incomplete', hardFailures: [], warnings: [] },
 };
 
+const MOCK_FETCH_LOADER =
+  'data:text/javascript,' +
+  encodeURIComponent(
+    'globalThis.fetch = () => Promise.resolve(Response.json(JSON.parse(process.env.MOCK_CANARY_REPORT)));',
+  );
+
 function readReport(body) {
   const script = fileURLToPath(new URL('./check-forecast-canary.ts', import.meta.url));
-  const mock = `globalThis.fetch = () => Promise.resolve(Response.json(${JSON.stringify(body)}));`;
-  const result = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(mock)}`, script], {
-    env: { FORECAST_COLLECTOR_URL: 'https://collector.invalid', FORECAST_COLLECTOR_ADMIN_TOKEN: 'fixture-token' },
+  const result = spawnSync(process.execPath, ['--import', MOCK_FETCH_LOADER, script], {
+    env: {
+      FORECAST_COLLECTOR_URL: 'https://collector.invalid',
+      FORECAST_COLLECTOR_ADMIN_TOKEN: 'fixture-token',
+      MOCK_CANARY_REPORT: JSON.stringify(body),
+    },
     encoding: 'utf8',
   });
   assert.ifError(result.error);
