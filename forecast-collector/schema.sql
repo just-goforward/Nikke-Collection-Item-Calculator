@@ -82,10 +82,10 @@ CREATE TABLE IF NOT EXISTS source_queue (
   official INTEGER NOT NULL CHECK (official IN (0, 1)),
   status TEXT NOT NULL CHECK (status IN ('pending', 'processed', 'ignored', 'manual_review')),
   attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-  review_generation INTEGER NOT NULL DEFAULT 0 CHECK (review_generation >= 0),
   error_code TEXT,
   first_seen_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  review_generation INTEGER NOT NULL DEFAULT 0 CHECK (review_generation >= 0),
   PRIMARY KEY (source, item_id)
 );
 
