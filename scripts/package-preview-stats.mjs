@@ -64,7 +64,7 @@ function htmlScripts(bytes) {
 
 const [former, content, enrolled] = process.argv.slice(2);
 assert(process.argv.length === 5, 'pass private prior preview-assets.json, content/v2 multipart, and enrolled preview-assets.json');
-assert.equal(process.version, 'v26.13.1');
+assert.equal(process.version, 'v26.14.0');
 const source = cleanStatsSource(root);
 const previousBytes = await readRegular(former, 2 ** 20);
 assert.equal(sha(previousBytes), manifestSha, 'not the frozen 584-file November 22 preview closure');

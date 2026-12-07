@@ -12,9 +12,9 @@
     "priceVersion": "stock-plus-recurring-day-v1",
     "solverVersion": "certified-exact-rust-wasm-v1",
     "lawVersion": "documented-physical-supply-v2",
-    "wasmHash": "88553a72d8503d2c7c78366e3d85bbee0cd9dfd738ac94d588fb09bd9d5942ae",
-    "codeHash": "568670b65876be54937f847db5a5592769b23742477a0a0531c8d42ef0644f19",
-    "cacheNamespace": "certified-staging-v4:568670b65876be54937f847db5a5592769b23742477a0a0531c8d42ef0644f19",
+    "wasmHash": "c1616d1de370bded1901299901feb60cbe2387cc412edaf4ef7099dcc63a5632",
+    "codeHash": "f2327fa9f8e399628974556de0f56ec50acea1fe8154d0e0a601ff1ec367bcd0",
+    "cacheNamespace": "certified-staging-v4:f2327fa9f8e399628974556de0f56ec50acea1fe8154d0e0a601ff1ec367bcd0",
     "sessionNamespace": "collection-certified-staging-v4",
     "diagnosticsEnvironment": "staging",
     "recoveryEnvironment": "staging"

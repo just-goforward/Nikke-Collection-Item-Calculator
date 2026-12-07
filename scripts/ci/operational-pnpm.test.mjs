@@ -20,8 +20,8 @@ const hex = 'a'.repeat(64);
 function fixtureApproval() {
   const lock = parsePnpmLock(readFileSync(new URL('../../pnpm-lock.yaml', import.meta.url)));
   const artifacts = [{ kind: 'pnpm', url: PNPM_URL, integrity: PNPM_SRI },
-    { kind: 'manager-package', ...lock.manager.packages['pnpm@12.21.0'],
-      packageId: 'pnpm@12.21.0', url: lock.manager.packages['pnpm@12.21.0'].resolved },
+    { kind: 'manager-package', ...lock.manager.packages['pnpm@12.26.0'],
+      packageId: 'pnpm@12.26.0', url: lock.manager.packages['pnpm@12.26.0'].resolved },
     ...Object.values(lock.packages).filter(linuxPackage).map(pkg =>
       ({ kind: 'package', packageId: pkg.id, integrity: pkg.integrity, url: pkg.resolved })),
     ...[...new Set([...Object.values(lock.packages), ...Object.values(lock.manager.packages)]
@@ -39,7 +39,7 @@ function fixtureApproval() {
       frameworkBytes: 67108864, tmpBytes: 268435456, shmBytes: 268435456,
       footprint: { sourceBytes: 0, sourceAllocatedBytes: 0, provisionExpandedBytes: artifacts.length * 4096,
         pnpmStoreBytes: artifacts.length * 4096, buildReserveBytes: 1048576, metadataReserveBytes: 65536 } },
-    provision: { schemaVersion: 2, storeFormat: 'pnpm-12.21.0-tarball-v1', artifacts, lifecycles } };
+    provision: { schemaVersion: 2, storeFormat: 'pnpm-12.26.0-tarball-v1', artifacts, lifecycles } };
   a.provisionDigest = sha256(JSON.stringify(a.provision));
   return { a, lock };
 }
@@ -80,7 +80,7 @@ test('package bytes and native executable metadata must match approved integrity
   verifyArtifact(bytes, artifact);
   assert.throws(() => verifyArtifact(Buffer.from('changed'), artifact), /ADMISSION_BLOCKED/);
   assert.throws(() => verifyArtifact(bytes, { ...artifact, integrity: PNPM_SRI }), /ADMISSION_BLOCKED/);
-  const pkg = { name: '@pnpm/exe.linux-x64', version: '12.21.0', os: ['linux'], cpu: ['x64'], libc: ['glibc'] };
+  const pkg = { name: '@pnpm/exe.linux-x64', version: '12.26.0', os: ['linux'], cpu: ['x64'], libc: ['glibc'] };
   verifyPnpmPackage(pkg);
   assert.throws(() => verifyPnpmPackage({ ...pkg, version: '12.17.0' }), /ADMISSION_BLOCKED/);
   assert.throws(() => verifyPnpmPackage({ ...pkg, cpu: ['arm64'] }), /ADMISSION_BLOCKED/);
@@ -116,7 +116,7 @@ test('lifecycle receipts reject substituted scripts, package versions, snapshots
   assert.throws(() => validateLifecyclePackage(item, record, Buffer.from('other script'), pkg), /ADMISSION_BLOCKED/);
   assert.throws(() => validateLifecyclePackage(item, record, Buffer.from('approved script'),
     { ...pkg, scripts: { postinstall: 'node unexpected.js' } }), /ADMISSION_BLOCKED/);
-  const receipt = { schemaVersion: 2, pnpm: '12.21.0', lockDigest: a.lockDigest,
+  const receipt = { schemaVersion: 2, pnpm: '12.26.0', lockDigest: a.lockDigest,
     provisionDigest: a.provisionDigest, lifecycles: records };
   validateLifecycleReceipt(a, lock, receipt);
   for (const mutate of [r => { r.lifecycles.pop(); }, r => { r.provisionDigest = hex; },
@@ -138,7 +138,7 @@ function tarFile(name, content) {
 }
 
 test('native pnpm imports a tarball then installs frozen offline without running package hooks', {
-  skip: process.env.OPERATIONAL_PNPM_FIXTURE_BINARY ? false : 'Set OPERATIONAL_PNPM_FIXTURE_BINARY to an independently provisioned pnpm 12.21.0 native executable',
+  skip: process.env.OPERATIONAL_PNPM_FIXTURE_BINARY ? false : 'Set OPERATIONAL_PNPM_FIXTURE_BINARY to an independently provisioned pnpm 12.26.0 native executable',
 }, async t => {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'pnpm-offline-contract-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -162,7 +162,7 @@ test('native pnpm imports a tarball then installs frozen offline without running
     else assert.notEqual(result.status, 0, result.stdout + result.stderr);
     return result.stdout + result.stderr;
   };
-  assert.equal(run(['--version']).trim(), '12.21.0');
+  assert.equal(run(['--version']).trim(), '12.26.0');
   const pkg = { name: 'offline-contract-fixture', version: '1.0.0',
     scripts: { postinstall: 'node -e "process.exit(97)"' } };
   const tgz = gzipSync(Buffer.concat([tarFile('package/package.json', JSON.stringify(pkg)),

@@ -34,7 +34,7 @@ console.log(JSON.stringify({
   runtime: { node: process.version, sqlite: process.versions.sqlite, execPath: process.execPath },
   checksums: Object.fromEntries([
     "scripts/apply-forecast-d1-migrations.ts", "forecast-collector/schema.sql",
-    "forecast-collector/preflight-0011.sql", "package-lock.json",
+    "forecast-collector/preflight-0011.sql", "pnpm-lock.yaml",
     ...migrations.map((m) => m.file),
   ].map((path) => [path, h(readFileSync(resolve(root, path)))])),
 }));

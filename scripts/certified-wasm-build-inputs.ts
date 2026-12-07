@@ -32,6 +32,6 @@ export function assertCertifiedWasmBuild(root: URL) {
     throw new Error("certified_wasm_hash_stale");
   const inputs = certifiedWasmBuildInputs(root);
   if (!generated.includes(`CERTIFIED_WASM_SOURCE_HASH = "${inputs.hash}"`))
-    throw new Error("certified_wasm_source_stale: run npm run rebuild:certified-wasm");
+    throw new Error("certified_wasm_source_stale: run pnpm run rebuild:certified-wasm");
   return { bytes: bytes.length, hash, inputs };
 }

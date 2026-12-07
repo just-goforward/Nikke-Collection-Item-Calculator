@@ -66,6 +66,9 @@ it.each([
     abort() {
       throw new Error("unused");
     },
+    mapVirtualHost() {
+      throw new Error("unused");
+    },
     passThroughOnException() {
       throw new Error("unused");
     },

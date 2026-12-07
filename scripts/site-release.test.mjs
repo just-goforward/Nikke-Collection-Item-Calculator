@@ -177,8 +177,8 @@ test("scoped pnpm packages seal and verify with source-derived virtual-store pat
   const f = fixture(t);
   const lock = readFileSync(resolve(import.meta.dirname, "../pnpm-lock.yaml"));
   const record = virtualStorePackages(parsePnpmLock(lock))
-    .find(pkg => pkg.name === "@axe-core/playwright");
-  assert.ok(record.packagePath.includes("@axe-core+playwright@"));
+    .find(pkg => pkg.name === "@playwright/test");
+  assert.ok(record.packagePath.includes("@playwright+test@"));
   f.put(f.root, "pnpm-lock.yaml", lock);
   f.put(f.root, `${record.packagePath}/package.json`,
     JSON.stringify({ name: record.name, version: record.version }));

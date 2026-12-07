@@ -203,9 +203,10 @@ export async function buildForecastCandidate(
   const sourceHash = await sha256Hex(identity);
   const certifiedSnapshot = buildScheduleForecastSnapshot({
     ...options,
-    grants: grants.map(({ claimUntil, ...grant }) => ({
+    grants: grants.map(({ claimUntil, scheduledAt, ...grant }) => ({
       ...grant,
       ...(claimUntil === undefined ? {} : { claimUntil }),
+      ...(scheduledAt === undefined ? {} : { scheduledAt }),
     })),
     asOf: generatedAt,
     revision: sourceHash,
