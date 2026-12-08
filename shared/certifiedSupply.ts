@@ -50,7 +50,7 @@ import {
 } from "./certifiedSupplyValidation.ts";
 import { certifiedVersionPolicy } from "./certifiedVersionPolicy.ts";
 import { gameDayKey, gameDayStartMs } from "./gameDay.ts";
-import { soloRaidWaitingOffset } from "./soloRaidCadence.ts";
+import { ageSoloRaidStart, nextMedianSoloStart } from "./soloRaidCadence.ts";
 
 export const CERTIFIED_SUPPLY_VERSION = SUPPLY_VERSION;
 export const DEFAULT_PERSONAL_COHORT_WEIGHTS = DEFAULT_COHORT_WEIGHTS;
@@ -243,16 +243,20 @@ function ageMedianSnapshot(
   );
   const segment = first?.segments?.[0];
   if (!first || !segment) return snapshot;
-  const start = timestamp(segment.effectiveFrom) - snapshot.delayState.offsetDays * DAY_MS;
-  const offsetDays = soloRaidWaitingOffset(start, now);
-  const delta = (offsetDays - snapshot.delayState.offsetDays) * DAY_MS;
-  const shift = (time: string) => iso(timestamp(time) + delta);
+  const blackouts = snapshot.soloBlackoutPeriods;
+  const previousStart = timestamp(segment.effectiveFrom);
+  const duration = timestamp(segment.effectiveUntil) - previousStart;
+  const start = previousStart - snapshot.delayState.offsetDays * DAY_MS;
+  const nextStart = ageSoloRaidStart(start, now, duration, blackouts);
+  const offsetDays = (nextStart - start) / DAY_MS;
+  const delta = nextStart - previousStart;
   const sourceIds = first.sourceIds.map((id, index) => {
     if (index === 2) return offsetDays ? "공지 대기" : "prediction";
-    if (id.startsWith("predicted-notice:")) return id.slice(0, 17) + shift(id.slice(17));
+    if (id.startsWith("predicted-notice:"))
+      return id.slice(0, 17) + iso(timestamp(id.slice(17)) + delta);
     if (id.startsWith("predicted-alternative:")) {
       const original = timestamp(first.sourceIds[index + 1]?.slice(27) ?? "");
-      return id.slice(0, 22) + iso(original + soloRaidWaitingOffset(original, now) * DAY_MS);
+      return id.slice(0, 22) + iso(ageSoloRaidStart(original, now, duration, blackouts));
     }
     return id;
   });
@@ -264,31 +268,50 @@ function ageMedianSnapshot(
   const entries = reusable ? agedMedianSnapshots.get(snapshot) : undefined;
   const reused = entries?.get(key);
   if (reused) return reused;
-  const shiftedDate = (date: string) => gameDayKey(dateStart(date) + delta);
+  const roundShifts = new Map<number, number>();
+  if (blackouts?.length) {
+    let projected = nextStart;
+    const estimates = snapshot.soloRounds.filter((round) => round.status === "estimated");
+    for (const round of estimates.sort((a, b) => a.round - b.round)) {
+      roundShifts.set(round.round, dateStart(gameDayKey(projected)) - dateStart(round.startGameDate));
+      projected = nextMedianSoloStart(projected, snapshot.cadence.medianDays!, duration, blackouts);
+    }
+  }
   // These are the closed JSON wire fields of predicted rounds, segments and events.
   // Transform only selected predictions; confirmed records and the frozen input stay intact.
-  const shifted = <T>(entry: T): T =>
+  const shifted = <T>(entry: T, shift: number): T =>
     cloneJsonWith(entry, (key, value) => {
       if (key === "sourceIds") return sourceIds;
       if (typeof value !== "string") return value;
-      if (/^(at|effectiveFrom|effectiveUntil|expiresAt)$/.test(key)) return shift(value);
+      if (/^(at|effectiveFrom|effectiveUntil|expiresAt)$/.test(key))
+        return iso(timestamp(value) + shift);
       if (/^(gameDate|(start|end|rewardFrom|rewardUntil)GameDate)$/.test(key))
-        return shiftedDate(value);
+        return gameDayKey(dateStart(value) + shift);
       return value;
     }) as T;
   const aged: CertifiedSupplySnapshot = {
     ...snapshot,
     delayState: { ...snapshot.delayState, offsetDays },
     soloRounds: snapshot.soloRounds.map((round) =>
-      round.status === "estimated" ? shifted({ ...round, segments: round.segments ?? [] }) : round,
+      round.status === "estimated"
+        ? shifted({ ...round, segments: round.segments ?? [] }, roundShifts.get(round.round) ?? delta)
+        : round,
     ),
     events: snapshot.events.flatMap((event) => {
       if (event.kind !== "solo" || event.status !== "estimated") return [event];
-      const next = shifted({ ...event, expiresAt: event.expiresAt ?? null });
+      const next = shifted(
+        { ...event, expiresAt: event.expiresAt ?? null },
+        roundShifts.get(event.round!) ?? delta,
+      );
       const at = timestamp(next.at);
-      return at >= timestamp(snapshot.coverage.from) && at < timestamp(snapshot.coverage.until)
-        ? [next]
-        : [];
+      if (at < timestamp(snapshot.coverage.from) || at >= timestamp(snapshot.coverage.until)) return [];
+      if (blackouts?.length && next.gameDate !== event.gameDate) {
+        const rule = ruleAt(snapshot.rules, dateStart(next.gameDate));
+        const refs = rule?.soloDays[next.dayNumber! - 1];
+        if (!rule || !refs) throw new Error("certified_solo_segment_reward_rule_missing");
+        return [{ ...next, refs, ruleId: rule.id }];
+      }
+      return [next];
     }),
   };
   if (!reusable) return aged;

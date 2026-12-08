@@ -8,8 +8,18 @@ export async function inputSignature(
   events: ScheduleEvent[],
   grants: SupplyForecastGrant[],
   history?: unknown,
+  blackouts?: readonly unknown[],
 ) {
-  return `v2:${await sha256Hex(stableJson({ deploymentSha: env.DEPLOY_SHA, gameDay, events, grants, history }))}`;
+  return `v2:${await sha256Hex(
+    stableJson({
+      deploymentSha: env.DEPLOY_SHA,
+      gameDay,
+      events,
+      grants,
+      history,
+      ...(blackouts?.length ? { blackouts } : {}),
+    }),
+  )}`;
 }
 
 export async function cachedInput(db: D1Database, signature: string) {

@@ -10,6 +10,7 @@ import { gameDayKey, gameDayStartMs } from "./gameDay.ts";
 import {
   type ExactSoloRaidCadence,
   estimateCertifiedSoloRounds,
+  type SoloRaidBlackoutPeriod,
   type SoloRaidRound,
 } from "./soloRaidCadence.ts";
 export const CERTIFIED_SUPPLY_VERSION = CURRENT_CERTIFIED_SNAPSHOT_VERSION;
@@ -108,6 +109,7 @@ export type CertifiedSupplySnapshot = {
   laws: readonly CertifiedSupplyLaw[];
   events: readonly CertifiedSupplyEvent[];
   soloRounds: readonly CertifiedSoloRound[];
+  soloBlackoutPeriods?: readonly SoloRaidBlackoutPeriod[];
   cadence: ExactSoloRaidCadence;
   delayState: CertifiedSoloDelayState;
   coverage: {
@@ -141,6 +143,7 @@ export type CertifiedSupplyBuildInput = {
   }[];
   collaborationPeriods: readonly { effectiveFrom: string; effectiveUntil: string }[];
   confirmedRounds?: readonly SoloRaidRound[];
+  soloBlackoutPeriods?: readonly SoloRaidBlackoutPeriod[];
   historyCoverage?: CertifiedHistoryCoverage;
   sourceStatus?: CertifiedSourceStatus;
   sourceAuthority?: ForecastSourceAuthority;
@@ -283,6 +286,7 @@ export function transitionCertifiedSoloDelay(input: {
   asOf: string;
   sourceStatus: CertifiedSourceStatus;
   delayState?: CertifiedSoloDelayState;
+  blackoutPeriods?: readonly SoloRaidBlackoutPeriod[];
 }): CertifiedSoloDelayState {
   const previous = input.delayState;
   let offsetDays =
@@ -292,18 +296,23 @@ export function transitionCertifiedSoloDelay(input: {
       : 0;
   if (!Number.isSafeInteger(offsetDays) || offsetDays < 0 || offsetDays % 7 !== 0)
     throw new Error("certified_solo_delay_invalid");
-  // The estimator uses Array.from with this validated count, so the result is a singleton.
-  const [first] = estimateCertifiedSoloRounds({
-    anchor: input.anchor,
-    cadence: input.cadence,
-    count: 1,
-    offsetDays,
-  }) as [ReturnType<typeof estimateCertifiedSoloRounds>[number]];
+  const firstStart = (offsetDays: number) => {
+    const [first] = estimateCertifiedSoloRounds({
+      anchor: input.anchor,
+      cadence: input.cadence,
+      count: 1,
+      offsetDays,
+      ...(input.blackoutPeriods?.length ? { blackoutPeriods: input.blackoutPeriods } : {}),
+    });
+    return dateStart(first!.startGameDate);
+  };
+  const scheduled = firstStart(offsetDays);
   const now = timestamp(input.asOf);
-  if (input.sourceStatus === "healthy" && dateStart(first.startGameDate) <= now) {
+  if (input.sourceStatus === "healthy" && scheduled <= now) {
     let future = gameDayStartMs(now);
     while (future <= now || new Date(future + 9 * 3_600_000).getUTCDay() !== 4) future += DAY_MS;
-    offsetDays += (future - dateStart(first.startGameDate)) / DAY_MS;
+    const base = offsetDays === 0 ? scheduled : firstStart(0);
+    offsetDays = (future - base) / DAY_MS;
   }
   return {
     anchorRound: input.anchor.round,

@@ -144,7 +144,10 @@ export async function buildForecastCandidate(
   nowMs: number,
   revision: number,
   grants: readonly SupplyForecastGrant[] = [],
-  options: Pick<CertifiedSupplyBuildInput, "version" | "cadenceVersion" | "confirmedRounds"> = {},
+  options: Pick<
+    CertifiedSupplyBuildInput,
+    "version" | "cadenceVersion" | "confirmedRounds" | "soloBlackoutPeriods"
+  > = {},
 ): Promise<CandidateBuildResult> {
   const gameDayStart = gameDayStartMs(nowMs);
   const generatedAt = new Date(gameDayStart).toISOString();
@@ -187,6 +190,9 @@ export async function buildForecastCandidate(
     );
   const identity = stableJson({
     ...(options.confirmedRounds ? { confirmedRounds: options.confirmedRounds } : {}),
+    ...(options.soloBlackoutPeriods?.length
+      ? { soloBlackoutPeriods: options.soloBlackoutPeriods }
+      : {}),
     grants,
     forecastDate,
     schedule: {

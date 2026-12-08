@@ -1,5 +1,10 @@
 import { CERTIFIED_SUPPLY_HISTORY_DAYS } from "../../../../shared/certifiedSupplyModel";
-import { gameDayStartMs } from "../../../../shared/gameDay";
+import { gameDayKey, gameDayStartMs } from "../../../../shared/gameDay";
+import {
+  activeSoloRaidBlackoutPeriods,
+  OFFICIAL_SOLO_RAID_BLACKOUT_PERIODS,
+  type SoloRaidBlackoutPeriod,
+} from "../../../../shared/soloRaidCadence";
 import type { SupplyForecastGrant } from "../../../../shared/supplyForecastCandidate";
 import { SUPPLY_PROFILE_HORIZON_DAYS } from "../../../../shared/supplyForecastProjection";
 import { processSourceQueue } from "../../candidate-persistence";
@@ -81,11 +86,24 @@ async function readCandidateHeads(
   ).results;
 }
 
+function relevantBlackoutPeriods(
+  blackouts: readonly SoloRaidBlackoutPeriod[],
+  now: number,
+): readonly SoloRaidBlackoutPeriod[] {
+  const today = gameDayStartMs(now);
+  const fromGameDate = gameDayKey(today - CERTIFIED_SUPPLY_HISTORY_DAYS * 86400000);
+  const untilGameDate = gameDayKey(today + (SUPPLY_PROFILE_HORIZON_DAYS + 42) * 86400000);
+  return activeSoloRaidBlackoutPeriods(blackouts, now).filter(
+    (period) => period.untilGameDate >= fromGameDate && period.fromGameDate <= untilGameDate,
+  );
+}
+
 export async function runV2CandidateUnit(
   env: CollectorEnv,
   now: number,
+  options?: { soloBlackoutPeriods?: readonly SoloRaidBlackoutPeriod[] },
 ): Promise<CandidateOutcome> {
-  return candidateOutcome(env, now, await buildUnit(env, now));
+  return candidateOutcome(env, now, await buildUnit(env, now, options));
 }
 
 async function readCandidateGrants(db: D1Database, now: number, until: string) {
@@ -104,7 +122,11 @@ async function readCandidateGrants(db: D1Database, now: number, until: string) {
   return rows.map(grantInput);
 }
 
-async function buildUnit(env: CollectorEnv, now: number): Promise<CandidateOutcome> {
+async function buildUnit(
+  env: CollectorEnv,
+  now: number,
+  options?: { soloBlackoutPeriods?: readonly SoloRaidBlackoutPeriod[] },
+): Promise<CandidateOutcome> {
   const held = (reason: string): CandidateOutcome => ({ outcome: "held", reason });
   if (env.FORECAST_V2_MODE !== "on") return held("v2_disabled");
   const db = env.FORECAST_DB;
@@ -162,8 +184,12 @@ async function buildUnit(env: CollectorEnv, now: number): Promise<CandidateOutco
   const anchor = solo.at(-1);
   if (!anchor) return held("solo_anchor_missing");
   const grants = await readCandidateGrants(db, now, until);
+  const blackouts = relevantBlackoutPeriods(
+    options?.soloBlackoutPeriods ?? OFFICIAL_SOLO_RAID_BLACKOUT_PERIODS,
+    now,
+  );
   const gameDay = new Date(gameDayStartMs(now) + 9 * 3600000).toISOString().slice(0, 10);
-  const signature = await inputSignature(env, gameDay, events, grants, history);
+  const signature = await inputSignature(env, gameDay, events, grants, history, blackouts);
   if (await cachedInput(db, signature)) return { outcome: "unchanged" };
   const revision = await nextForecastRevision(db, gameDay);
   const candidate = await buildConstructedForecastCandidate(
@@ -180,7 +206,11 @@ async function buildUnit(env: CollectorEnv, now: number): Promise<CandidateOutco
     now,
     revision,
     grants,
-    { cadenceVersion: "observed-median-v2", confirmedRounds: history },
+    {
+      cadenceVersion: "observed-median-v2",
+      confirmedRounds: history,
+      ...(blackouts.length ? { soloBlackoutPeriods: blackouts } : {}),
+    },
   );
   const existing = await db
     .prepare("SELECT candidate_id,payload_hash FROM forecast_candidates WHERE candidate_id=?")

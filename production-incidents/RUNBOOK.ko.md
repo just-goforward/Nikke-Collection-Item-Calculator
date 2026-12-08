@@ -270,7 +270,7 @@ node scripts/ci/incident-owner-activate.mjs activate "$until_epoch" "$intended_p
 |---|---|
 | 기존 운영 Site | 버전 `35859c4b-e095-4612-a84e-aa8c34dab53d`, 보고 빌드 `670227ca951c6390ec4bfc94705f645378720de51edab254bafa3e5ec3a5f951` |
 | 기존 운영 수신기 | 버전 `aa8a110e-05ac-48c6-811e-fad5f510c307`, `worker.js` SHA-256 `924bc0aa4ddb4c37351b4551c2d55696c5d0c50e14bef355d605a4af4109ed17`. 기존 빌드만 받는다. |
-| 후속 수신기 | 추가로 허용하는 유일한 빌드 `d7116029fef79b8059e8518dcde013394a9d9923b34350156feb1719d02fd439`. 보고서의 원래 빌드를 `incidents`와 `notifications`에 보존한다. 비공개 canary 대상은 늘리지 않는다. |
+| 후속 수신기 | 추가로 허용하는 유일한 빌드 `26de34c490c779b4fdcd866b3f367754f2e0d66e80891505124e6cee794201a2`. 보고서의 원래 빌드를 `incidents`와 `notifications`에 보존한다. 비공개 canary 대상은 늘리지 않는다. |
 
 **준비:** GitHub의 `Reproduce sealed B and Undo recovery contracts`는 과거 서명 소스 자체를 검증한다. 현재 소스의 두 빌드 허용·D1·발송·복구 시험과 `worker.js` 바이트 대조도 각각 통과해야 한다. PR의 격리 증거 및 `receiver-module-<run>-<attempt>`는 운영 승인이나 배포 영수증이 아니다. 구 Undo U/A 장부를 수정하거나 재사용하지 않는다.
 

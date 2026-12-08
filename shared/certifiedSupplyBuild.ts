@@ -28,6 +28,7 @@ import {
   deriveExactSoloRaidCadence,
   type ExactSoloRaidCadence,
   estimateCertifiedSoloRounds,
+  nextMedianSoloStart,
   predictMedianSoloRaid,
   SOLO_RAID_ROUND_HISTORY,
   type SoloRaidRound,
@@ -101,6 +102,12 @@ function announcementRound(
   if (exact) return exact.round;
   const offsetDays =
     input.delayState?.anchorRound === state.anchor.round ? input.delayState.offsetDays : 0;
+  // Only suspension days before a confirmed opening can have delayed its round.
+  const blackoutPeriods = input.soloBlackoutPeriods?.flatMap((blackout) => {
+    if (blackout.fromGameDate >= date) return [];
+    if (blackout.untilGameDate < date) return [blackout];
+    return [{ ...blackout, untilGameDate: gameDayKey(dateStart(date) - DAY_MS) }];
+  });
   const candidates = [
     ...state.known,
     ...estimateCertifiedSoloRounds({
@@ -108,6 +115,7 @@ function announcementRound(
       cadence: state.cadence,
       count: 12,
       offsetDays,
+      ...(blackoutPeriods?.length ? { blackoutPeriods } : {}),
     }),
   ];
   return linkCertifiedSoloAnnouncement(candidates, date);
@@ -194,6 +202,9 @@ function soloLedger(input: CertifiedSupplyBuildInput, window: BuildWindow, state
     asOf: input.asOf,
     sourceStatus: window.sourceStatus,
     ...(input.delayState ? { delayState: input.delayState } : {}),
+    ...(input.soloBlackoutPeriods?.length
+      ? { blackoutPeriods: input.soloBlackoutPeriods }
+      : {}),
   });
   const previousOffset =
     input.delayState?.anchorRound === anchor.round ? input.delayState.offsetDays : 0;
@@ -214,6 +225,9 @@ function soloLedger(input: CertifiedSupplyBuildInput, window: BuildWindow, state
     cadence,
     count,
     offsetDays: delayState.offsetDays,
+    ...(input.soloBlackoutPeriods?.length
+      ? { blackoutPeriods: input.soloBlackoutPeriods }
+      : {}),
   });
   const soloRounds = state.known.map((entry) => confirmedLedgerRound(entry, state.associations));
   for (const estimate of estimates) {
@@ -243,6 +257,9 @@ function medianSoloLedger(
     previousStart: period.effectiveFrom,
     previousEnd: period.segments?.[0]?.effectiveUntil ?? period.effectiveUntil,
     asOf: input.asOf,
+    ...(input.soloBlackoutPeriods?.length
+      ? { blackoutPeriods: input.soloBlackoutPeriods }
+      : {}),
   });
   const { primary, secondary } = prediction;
   state.cadence = {
@@ -251,11 +268,14 @@ function medianSoloLedger(
     medianDays: primary.intervalDays,
   };
   const soloRounds = state.known.map((entry) => confirmedLedgerRound(entry, state.associations));
+  const duration = timestamp(primary.end) - timestamp(primary.start);
+  let nextStart = timestamp(primary.start);
   for (let index = 0; ; index += 1) {
-    const shift = index * primary.intervalDays * DAY_MS;
-    const start = timestamp(primary.start) + shift;
+    if (index > 0)
+      nextStart = nextMedianSoloStart(nextStart, primary.intervalDays, duration, input.soloBlackoutPeriods);
+    const start = nextStart;
     if (start >= window.until) break;
-    const end = timestamp(primary.end) + shift;
+    const end = start + duration;
     const startGameDate = gameDayKey(start);
     const endGameDate = gameDayKey(gameDayStartCeilMs(end));
     const sourceIds = [
@@ -574,6 +594,9 @@ export function buildSnapshot(
     laws: JSON.parse(JSON.stringify(input.laws ?? CERTIFIED_SUPPLY_LAWS)) as CertifiedSupplyLaw[],
     events,
     soloRounds,
+    ...(state.cadence.version === "observed-median-v2" && input.soloBlackoutPeriods?.length
+      ? { soloBlackoutPeriods: input.soloBlackoutPeriods.map((period) => ({ ...period })) }
+      : {}),
     cadence: state.cadence,
     delayState,
     coverage: {

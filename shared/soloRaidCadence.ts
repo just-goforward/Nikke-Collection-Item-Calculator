@@ -14,6 +14,43 @@ export type SoloRaidRound = {
   sourceFeedId: number;
 };
 
+export type SoloRaidBlackoutPeriod = {
+  id: string;
+  /** Inclusive first KST game date when regular Solo Raid is suspended (YYYY-MM-DD). */
+  fromGameDate: string;
+  /** Inclusive last KST game date when regular Solo Raid is suspended (YYYY-MM-DD). */
+  untilGameDate: string;
+  sourceFeedId?: number;
+  /** ISO-8601 timestamp when the official suspension notice was published. */
+  announcedAt?: string;
+};
+
+// Official developer note 8499185 (2026-11-23 11:01:04 KST): Raid Rush suspends regular Solo Raid from 2026-12-31 through 2027-01-27.
+export const OFFICIAL_SOLO_RAID_BLACKOUT_PERIODS = /* @__PURE__ */ (() =>
+  [
+    {
+      id: "raid-rush-2026-12",
+      fromGameDate: "2026-12-31",
+      untilGameDate: "2027-01-27",
+      sourceFeedId: 8499185,
+      announcedAt: "2026-11-23T02:01:04.000Z",
+    },
+  ] as const satisfies readonly SoloRaidBlackoutPeriod[])();
+
+export function activeSoloRaidBlackoutPeriods(
+  periods: readonly SoloRaidBlackoutPeriod[],
+  asOf: string | number,
+): SoloRaidBlackoutPeriod[] {
+  const now = typeof asOf === "number" ? asOf : Date.parse(asOf);
+  if (!Number.isFinite(now)) throw new Error("solo_raid_prediction_time_invalid");
+  return periods.filter((period) => {
+    if (period.announcedAt === undefined) return true;
+    const announced = Date.parse(period.announcedAt);
+    if (!Number.isFinite(announced)) throw new Error("solo_raid_blackout_invalid");
+    return announced <= now;
+  });
+}
+
 // New rounds only. Interrupted and reopened segments stay attached to their original round.
 // Adopted-ledger readers do not need these seed-only computations in their bundle.
 export const SOLO_RAID_ROUND_HISTORY = /* @__PURE__ */ (() =>
@@ -139,6 +176,7 @@ export function predictMedianSoloRaid(input: {
   previousEnd: string;
   interruptionAt?: string;
   asOf: string;
+  blackoutPeriods?: readonly SoloRaidBlackoutPeriod[];
 }) {
   // Reuse the contiguous, one-start-per-season history validation.
   deriveExactSoloRaidCadence(input.confirmedRounds);
@@ -158,7 +196,7 @@ export function predictMedianSoloRaid(input: {
     ([left, a], [right, b]) => b - a || Number(left) - Number(right),
   );
   const prediction = (intervalDays: number) =>
-    predictSoloRaidInterval(start, end, now, intervalDays);
+    predictSoloRaidInterval(start, end, now, intervalDays, input.blackoutPeriods);
   const second = alternatives[1];
   return {
     version: "observed-median-v2" as const,
@@ -168,16 +206,41 @@ export function predictMedianSoloRaid(input: {
   };
 }
 
+export function deferSoloRaidWindowPastBlackouts(
+  startMs: number,
+  endMs: number,
+  blackoutPeriods?: readonly SoloRaidBlackoutPeriod[],
+): { start: number; end: number } {
+  const blackouts = normalizeBlackoutPeriods(blackoutPeriods);
+  if (!blackouts.length) return { start: startMs, end: endMs };
+  let start = startMs;
+  let end = endMs;
+  let startDay = Math.floor((start + 4 * 3_600_000) / DAY_MS);
+  let endDay = Math.ceil((end + 4 * 3_600_000) / DAY_MS);
+  for (const blackout of blackouts) {
+    if (startDay < blackout.untilExclusiveDay && endDay > blackout.fromDay) {
+      const shiftDays = blackout.untilExclusiveDay - startDay;
+      start += shiftDays * DAY_MS;
+      end += shiftDays * DAY_MS;
+      startDay += shiftDays;
+      endDay += shiftDays;
+    }
+  }
+  return { start, end };
+}
+
 export function predictSoloRaidInterval(
   start: number,
   end: number,
   now: number,
   intervalDays: number,
+  blackoutPeriods?: readonly SoloRaidBlackoutPeriod[],
 ) {
-  const original = start + intervalDays * DAY_MS;
+  const duration = end - start;
+  const original = nextMedianSoloStart(start, intervalDays, duration, blackoutPeriods);
   const waiting = now > original;
-  const offsetDays = soloRaidWaitingOffset(original, now);
-  const shifted = original + offsetDays * DAY_MS;
+  const shifted = ageSoloRaidStart(original, now, duration, blackoutPeriods);
+  const offsetDays = Math.round((shifted - original) / DAY_MS);
   const noticeDate = new Date(shifted + 9 * 3_600_000 - 6 * DAY_MS).toISOString().slice(0, 10);
   return {
     label: "prediction" as const,
@@ -185,9 +248,23 @@ export function predictSoloRaidInterval(
     intervalDays,
     offsetDays,
     start: new Date(shifted).toISOString(),
-    end: new Date(shifted + end - start).toISOString(),
+    end: new Date(shifted + duration).toISOString(),
     expectedNotice: new Date(`${noticeDate}T17:00:00+09:00`).toISOString(),
   };
+}
+
+export function nextMedianSoloStart(
+  previous: number, intervalDays: number, duration: number, blackouts?: readonly SoloRaidBlackoutPeriod[],
+) {
+  const start = previous + intervalDays * DAY_MS;
+  return deferSoloRaidWindowPastBlackouts(start, start + duration, blackouts).start;
+}
+
+export function ageSoloRaidStart(
+  original: number, now: number, duration: number, blackouts?: readonly SoloRaidBlackoutPeriod[],
+) {
+  const start = original + soloRaidWaitingOffset(original, now) * DAY_MS;
+  return deferSoloRaidWindowPastBlackouts(start, start + duration, blackouts).start;
 }
 
 export function soloRaidWaitingOffset(start: number, now: number) {
@@ -201,6 +278,7 @@ export function estimateCertifiedSoloRounds(input: {
   cadence: Pick<ExactSoloRaidCadence, "numerator" | "denominator">;
   count: number;
   offsetDays?: number;
+  blackoutPeriods?: readonly SoloRaidBlackoutPeriod[];
 }): CertifiedSoloEstimate[] {
   const { numerator, denominator } = input.cadence;
   if (
@@ -214,9 +292,18 @@ export function estimateCertifiedSoloRounds(input: {
     throw new Error("solo_raid_estimate_count_invalid");
   const offset = input.offsetDays ?? 0;
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("solo_raid_delay_invalid");
+  const blackouts = normalizeBlackoutPeriods(input.blackoutPeriods);
   const anchorDay = BigInt(dateEpoch(input.anchor.startGameDate) / DAY_MS);
   const den = BigInt(denominator);
   const week = 7n * den;
+  const deferThursday = (day: number) => {
+    for (const blackout of blackouts) {
+      if (day < blackout.untilExclusiveDay && day + 7 > blackout.fromDay)
+        day += Math.ceil((blackout.untilExclusiveDay - day) / 7) * 7;
+    }
+    return day;
+  };
+  let shiftDays = offset;
   return Array.from({ length: input.count }, (_, index) => {
     const target = anchorDay * den + BigInt(numerator) * BigInt(index + 1);
     let quotient = target / week;
@@ -224,11 +311,30 @@ export function estimateCertifiedSoloRounds(input: {
     const earlier = quotient * 7n;
     const later = earlier + 7n;
     const snapped = target - earlier * den < later * den - target ? earlier : later;
+    const baseDay = Number(snapped);
+    // A persisted delay is relative to the first available Thursday, not the suspended one.
+    if (index === 0 && offset) shiftDays += deferThursday(baseDay) - baseDay;
+    const day = deferThursday(baseDay + shiftDays);
+    shiftDays = day - baseDay;
     return {
       round: input.anchor.round + index + 1,
-      startGameDate: new Date((Number(snapped) + offset) * DAY_MS).toISOString().slice(0, 10),
+      startGameDate: new Date(day * DAY_MS).toISOString().slice(0, 10),
     };
   });
+}
+
+function normalizeBlackoutPeriods(periods?: readonly SoloRaidBlackoutPeriod[]) {
+  if (!periods?.length) return [];
+  return periods
+    .map((period) => {
+      if (typeof period.id !== "string" || !period.id.trim())
+        throw new Error("solo_raid_blackout_invalid");
+      const fromDay = dateEpoch(period.fromGameDate) / DAY_MS;
+      const untilDay = dateEpoch(period.untilGameDate) / DAY_MS;
+      if (untilDay < fromDay) throw new Error("solo_raid_blackout_invalid");
+      return { fromDay, untilExclusiveDay: untilDay + 1 };
+    })
+    .sort((left, right) => left.fromDay - right.fromDay || left.untilExclusiveDay - right.untilExclusiveDay);
 }
 
 export function soloRaidSourceUrl(entry: SoloRaidRound) {

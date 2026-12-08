@@ -56,7 +56,7 @@ export function assertFutureLawIndependence(snapshot: CertifiedSupplySnapshot): 
 function validateMetadata(snapshot: CertifiedSupplySnapshot) {
   knownFields(
     snapshot,
-    "version futureLawSemantics revision sourceHash asOf sourceStatus sourceAuthority rules laws events soloRounds cadence delayState coverage warnings provenance",
+    "version futureLawSemantics revision sourceHash asOf sourceStatus sourceAuthority rules laws events soloRounds soloBlackoutPeriods cadence delayState coverage warnings provenance",
   );
   assertFutureLawIndependence(snapshot);
   if (
@@ -69,7 +69,6 @@ function validateMetadata(snapshot: CertifiedSupplySnapshot) {
     snapshotError("structure_invalid");
   if (!textList(snapshot.provenance) || !textList(snapshot.warnings))
     snapshotError("provenance_list_invalid");
-  JSON.stringify(snapshot);
   if (
     !isCertifiedSnapshotVersion(snapshot.version) ||
     !snapshot.revision ||
@@ -77,6 +76,8 @@ function validateMetadata(snapshot: CertifiedSupplySnapshot) {
   )
     snapshotError("version_or_provenance_invalid");
   timestamp(snapshot.asOf);
+  if ("soloBlackoutPeriods" in snapshot) validateSoloBlackoutPeriods(snapshot);
+  JSON.stringify(snapshot);
   const authority = snapshot.sourceAuthority;
   if (authority !== undefined) {
     knownFields(authority, "manifestDigest decisionId approvedAt observedAt freshUntil from until historyUntil futureProjection modelDigest modelPolicy semanticAttestation");
@@ -97,6 +98,47 @@ function validateMetadata(snapshot: CertifiedSupplySnapshot) {
       timestamp(snapshot.asOf) < timestamp(authority.approvedAt) ||
       gameDayStartMs(timestamp(snapshot.asOf)) !== gameDayStartMs(timestamp(authority.observedAt))
     )) snapshotError("source_authority_expired");
+  }
+}
+
+function requireBlackoutWireField(value: object, key: string | number) {
+  const field = Object.getOwnPropertyDescriptor(value, key);
+  if (!field?.enumerable || !("value" in field)) snapshotError("solo_blackout_invalid");
+}
+
+function validateSoloBlackoutPeriods(snapshot: CertifiedSupplySnapshot) {
+  requireBlackoutWireField(snapshot, "soloBlackoutPeriods");
+  const periods = snapshot.soloBlackoutPeriods;
+  if (
+    snapshot.cadence.version !== "observed-median-v2" ||
+    !Array.isArray(periods) || !periods.length || periods.length > 256 ||
+    Object.getPrototypeOf(periods) !== Array.prototype
+  )
+    snapshotError("solo_blackouts_invalid");
+  knownArrayFields(periods);
+  for (let index = 0; index < periods.length; index++) {
+    requireBlackoutWireField(periods, index);
+    const period = periods[index];
+    knownFields(period, "id fromGameDate untilGameDate sourceFeedId announcedAt");
+    const prototype = Object.getPrototypeOf(period);
+    if (prototype !== null && prototype !== Object.prototype) snapshotError("solo_blackout_invalid");
+    for (const key of Object.getOwnPropertyNames(period)) requireBlackoutWireField(period, key);
+    if (
+      typeof period.id !== "string" || !period.id.trim() ||
+      typeof period.fromGameDate !== "string" || typeof period.untilGameDate !== "string" ||
+      dateStart(period.untilGameDate) < dateStart(period.fromGameDate) ||
+      ("sourceFeedId" in period && (!Number.isSafeInteger(period.sourceFeedId) || period.sourceFeedId <= 0))
+    )
+      snapshotError("solo_blackout_invalid");
+    if ("announcedAt" in period) {
+      if (
+        typeof period.announcedAt !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(period.announcedAt)
+      )
+        snapshotError("solo_blackout_invalid");
+      dateStart(period.announcedAt.slice(0, 10));
+      timestamp(period.announcedAt);
+    }
   }
 }
 

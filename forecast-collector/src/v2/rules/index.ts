@@ -1,5 +1,7 @@
 import { buildSnapshot } from "../../../../shared/certifiedSupplyBuild";
 import {
+  activeSoloRaidBlackoutPeriods,
+  OFFICIAL_SOLO_RAID_BLACKOUT_PERIODS,
   predictMedianSoloRaid,
   SOLO_RAID_ROUND_HISTORY,
   type SoloRaidRound,
@@ -163,6 +165,7 @@ async function appendPredictions(db: D1Database, events: StoredEvent[], now: str
       previousStart: anchor.startAt,
       previousEnd: anchor.endAt,
       asOf: now,
+      blackoutPeriods: activeSoloRaidBlackoutPeriods(OFFICIAL_SOLO_RAID_BLACKOUT_PERIODS, now),
     });
     for (const [name, prediction] of [
       ["primary", forecast.primary],
