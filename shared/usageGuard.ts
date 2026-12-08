@@ -2,7 +2,7 @@ import {
   assertD1QuotaEvidence,
   type CloudflareQuotaAction,
   type D1QuotaEvidence,
-} from "./d1QuotaEvidence";
+} from "./d1QuotaEvidence.ts";
 
 export type UsageGuardOperation =
   | "staging_automation"
@@ -33,9 +33,11 @@ type UsageGuardDatabase = {
 export class UsageGuardError extends Error {
   readonly code = "telemetry_budget_disabled";
   readonly retryable = false;
+  readonly action: CloudflareQuotaAction;
 
-  constructor(readonly action: CloudflareQuotaAction) {
+  constructor(action: CloudflareQuotaAction) {
     super("telemetry_budget_disabled");
+    this.action = action;
   }
 }
 

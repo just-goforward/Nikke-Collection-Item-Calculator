@@ -20,7 +20,7 @@ export const databases = {
 		[publication]: null,
 		[preview]: null,
 	},
-	unboundCount: 4,
+	unboundCount: 0,
 };
 
 export const auditPolicy = {
@@ -138,7 +138,9 @@ function dispatcher(tier, sha) {
 			head_sampling_rate: prod ? 0.25 : 0.1,
 			crons: prod ? [] : ["1-59/3 * * * *"],
 			d1: forecastDb(prod ? forecast : stagingForecast),
-			secrets: ["DISCORD_BOT_TOKEN", "GITHUB_APP_PRIVATE_KEY"],
+			secrets: prod
+				? ["DISCORD_BOT_TOKEN"]
+				: ["DISCORD_BOT_TOKEN", "GITHUB_APP_PRIVATE_KEY"],
 			bindings: {
 				...discordChannels,
 				...(prod ? text("DISCORD_NOTIFICATION_CHANNEL_ID") : {}),
@@ -191,7 +193,11 @@ export const workers = [
 		collectorDate,
 		{
 			crons: ["*/5 * * * *"],
-			d1: { PRODUCTION_SOURCE_DB: forecast, PUBLICATION_DB: publication },
+			d1: {
+				PRODUCTION_SOURCE_DB: forecast,
+				PUBLICATION_DB: publication,
+				USAGE_GUARD_DB: guard,
+			},
 			secrets: ["CONDITIONAL_SIGNING_KEY"],
 			bindings: text("CONDITIONAL_PUBLIC_KEY"),
 			vars: { PUBLICATION_ENABLED: "true" },

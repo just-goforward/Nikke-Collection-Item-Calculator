@@ -21,6 +21,11 @@
     {
       "binding": "PUBLICATION_DB",
       "database_id": "d1ad6663-c72a-4367-901c-2fc33bd5cb84"
+    },
+    {
+      "binding": "USAGE_GUARD_DB",
+      "database_name": "collection-kit-usage-guard",
+      "database_id": "49b7f966-f4e8-4c2d-8453-279415737054"
     }
   ]
 }

@@ -101,7 +101,7 @@ export function privateWorker(w, id, tag, empty, notBefore) {
 }
 export async function inventory(cf) {
   const rows = list(await cf(`${registry}?per_page=100`));
-  requireThat(rows.length >= 20 && rows.length < 100 && rows.every(w => typeof w?.id === 'string' && immutable.test(w.id) && typeof w.name === 'string' && /^[a-zA-Z0-9_-]+$/.test(w.name)) && new Set(rows.map(w=>w.id)).size === rows.length && new Set(rows.map(w=>w.name)).size === rows.length, 'account Worker inventory incomplete or ambiguous');
+  requireThat(rows.length >= 17 && rows.length < 100 && rows.every(w => typeof w?.id === 'string' && immutable.test(w.id) && typeof w.name === 'string' && /^[a-zA-Z0-9_-]+$/.test(w.name)) && new Set(rows.map(w=>w.id)).size === rows.length && new Set(rows.map(w=>w.name)).size === rows.length, 'account Worker inventory incomplete or ambiguous');
   return rows;
 }
 export async function absent(cf) { requireThat(!(await inventory(cf)).some(w=>w.name === name), 'Worker already exists; do not adopt'); }

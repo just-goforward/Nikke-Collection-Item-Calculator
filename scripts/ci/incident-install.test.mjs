@@ -60,7 +60,8 @@ test('owner absence, collision, timeout and ambiguous response are terminal; no 
   }
 });
 test('graph refuses missing, partial, drifted, exposed or colliding inventory',async()=>{
-  for (const [suffix,value] of [['/workers?per_page=100',[]],['/pages/projects?per_page=1',[{}]],[`/database/${db}`,{name,uuid:'other'}],[`/zones?account.id=${account}&per_page=50`,[]],['/workers/routes',[{script:name}]],[`/domains?service=${name}`,[{}]],[`/versions/${vid}`,{id:vid,bindings:[{type:'ratelimit',namespace_id:419204}]}],['/deployments?per_page=1',{}]]) {
+  const partialInventory = Array.from({length:16},(_,i)=>({id:i.toString(16).padStart(32,'0'),name:`partial-${i}`}));
+  for (const [suffix,value] of [['/workers?per_page=100',[]],['/workers?per_page=100',partialInventory],['/pages/projects?per_page=1',[{}]],[`/database/${db}`,{name,uuid:'other'}],[`/zones?account.id=${account}&per_page=50`,[]],['/workers/routes',[{script:name}]],[`/domains?service=${name}`,[{}]],[`/versions/${vid}`,{id:vid,bindings:[{type:'ratelimit',namespace_id:419204}]}],['/deployments?per_page=1',{}]]) {
     const t=controls(({path})=>path.endsWith(suffix)?{value}:{});
     await assert.rejects(graph(t.cf('graph')));assert(!t.calls.some(c=>c.body));
   }

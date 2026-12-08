@@ -9,9 +9,16 @@ import {
 import { canonicalPublicationJson } from "../shared/canonicalPublicationJson.ts";
 import { encodeBase64, importPublicationSigningKey } from "../shared/forecastPublication.ts";
 import { GAME_DAY_MS, gameDayKey, gameDayStartMs } from "../shared/gameDay.ts";
+import {
+  assertUsageAllowed,
+  readUsageGuardState,
+  UsageGuardError,
+  usageGuardLeaseDeadlineMs,
+} from "../shared/usageGuard.ts";
 
 export const KEY_ID = "production-conditional-v1";
 type PublisherDatabase = { withSession(constraint: "first-primary"): PublisherSession };
+type UsageGuardDatabase = Parameters<typeof assertUsageAllowed>[0];
 const shadowSnapshots = new WeakMap<PublisherDatabase, Awaited<ReturnType<typeof readCalendarLeaseWithShadow>>>();
 export type Env = {
   CALENDAR_SHADOW_MODE?: string;
@@ -20,6 +27,7 @@ export type Env = {
   PRODUCTION_SOURCE_DB: PublisherDatabase;
   PUBLICATION_DB: PublisherDatabase;
   PUBLICATION_ENABLED: string;
+  USAGE_GUARD_DB: UsageGuardDatabase;
 };
 type ConditionalHead = PublicationBasis & {
   sequence: number;
@@ -52,6 +60,12 @@ export async function publish(env: Env, slot: number, clock = Date.now, fetcher:
   if (env.PUBLICATION_ENABLED !== "true") return;
   const now = clock(), expires = Math.min(slot + 9e5, gameDayStartMs(slot) + GAME_DAY_MS);
   if (!Number.isSafeInteger(slot) || now < slot || now >= expires) return;
+  try {
+    await assertUsageAllowed(env.USAGE_GUARD_DB, "production_forecast_automation", now);
+  } catch (error) {
+    if (error instanceof UsageGuardError) return;
+    throw error;
+  }
   const db = env.PUBLICATION_DB.withSession("first-primary");
   const previous = await db.prepare("SELECT * FROM conditional_head WHERE singleton=1").first<ConditionalHead>();
   if (previous && previous.sequence >= slot) return;
@@ -95,14 +109,18 @@ export async function serve(request: Request, env: Env, clock = Date.now, fetche
   if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
   try {
     if (env.PUBLICATION_ENABLED !== "true") throw Error();
+    const now = clock();
+    const guardState = await readUsageGuardState(env.USAGE_GUARD_DB);
+    const guardDeadline = usageGuardLeaseDeadlineMs(guardState, "production_forecast_automation", now);
+    if (guardDeadline <= now) throw Error();
     const row = await env.PUBLICATION_DB.withSession("first-primary")
       .prepare("SELECT * FROM conditional_head WHERE singleton=1").first<ConditionalHead>();
-    const now = clock(), wire = calendar ? row?.calendar_json : row?.joint_json;
+    const wire = calendar ? row?.calendar_json : row?.joint_json;
     if (!row || !wire || now < row.sequence || now >= row.expires_at || gameDayKey(now) !== gameDayKey(row.sequence)) throw Error();
     const envelope = JSON.parse(wire), statement = JSON.parse(envelope.statement);
     if (statement.sequence !== row.sequence || statement.expiresAt !== row.expires_at) throw Error();
     const deadline = calendar ? row.expires_at : row.basis_pointer ? await legacyHeadDeadline(row.basis_pointer, fetcher, clock) : 0;
-    const remainingMs = Math.min(6e4, Math.min(row.expires_at, deadline) - clock());
+    const remainingMs = Math.min(6e4, Math.min(row.expires_at, deadline, guardDeadline) - clock());
     if (remainingMs <= 0) throw Error();
     return json({ ...envelope, remainingMs }, 200);
   } catch {
