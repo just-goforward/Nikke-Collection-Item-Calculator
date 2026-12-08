@@ -64,7 +64,6 @@ export function quotaEvidence(nowMs: number): D1QuotaEvidence {
     forecastStaging: "collection-kit-forecast-collector-staging",
     usageGuard: "collection-kit-usage-guard",
     statsObserverProduction: "collection-kit-stats-observer",
-    statsObserverStaging: "collection-kit-stats-observer-staging",
   };
   const databases = (Object.keys(names) as Array<keyof typeof names>).map((key) => ({
     databaseId: D1_DATABASE_IDS[key],
@@ -91,9 +90,9 @@ export function quotaEvidence(nowMs: number): D1QuotaEvidence {
   const usage = {
     workerRequests: 4000,
     workerCpuMs: 20_000,
-    d1RowsRead: 7000,
-    d1RowsWritten: 70,
-    d1StorageBytes: 700_000,
+    d1RowsRead: databases.reduce((total, database) => total + database.rowsReadObserved, 0),
+    d1RowsWritten: databases.reduce((total, database) => total + database.rowsWrittenObserved, 0),
+    d1StorageBytes: databases.reduce((total, database) => total + database.storageBytesObserved, 0),
   };
   const projectedUsage = {
     workerRequests: 100_000,
