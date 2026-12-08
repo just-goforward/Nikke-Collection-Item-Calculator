@@ -1,7 +1,8 @@
 import { GAME_DAY_MS, gameDayStartMs } from "../../shared/gameDay.ts";
 import { publicationBytesHash } from "../../shared/publicationBytesHash.ts";
+import { canonicalPublicationJson } from "../../shared/canonicalPublicationJson.ts";
 
-const DELETED_HITS = `SELECT 1 FROM forecast_v2_search_hits dh
+const DELETED_HITS_FROM = `FROM forecast_v2_search_hits dh
   JOIN forecast_v2_monitor_runs dr ON dr.run_id = dh.run_id
   JOIN forecast_v2_monitors dm ON dm.stream_id = dr.stream_id
   WHERE dm.board_id = 48
@@ -13,9 +14,9 @@ const NOTICES = `WITH editions AS (
   FROM forecast_v2_post_versions WHERE board_id=48 AND created_at>=?
 ) SELECT feed_id,created_at,updated_date,content_hash,
     CASE WHEN length(CAST(body_text AS BLOB))<=65536 THEN body_text END AS body_text,
-    EXISTS (${DELETED_HITS} AND dh.feed_id = e.feed_id AND dh.updated_date >= e.updated_date) AS retracted
+    EXISTS (SELECT 1 ${DELETED_HITS_FROM} AND dh.feed_id = e.feed_id AND dh.updated_date >= e.updated_date) AS retracted
   FROM editions e WHERE n=1 ORDER BY feed_id LIMIT 65`;
-const HEARTBEAT = `SELECT status,finished_at FROM forecast_v2_monitor_runs
+const HEARTBEAT = `SELECT run_id,status,finished_at FROM forecast_v2_monitor_runs
   WHERE stream_id='G' ORDER BY generation DESC LIMIT 1`;
 const MISSING_BODIES = `SELECT COUNT(*) AS missing_count
   FROM (
@@ -30,8 +31,18 @@ const MISSING_BODIES = `SELECT COUNT(*) AS missing_count
     SELECT 1 FROM forecast_v2_post_versions v
     WHERE v.board_id = 48 AND v.feed_id = latest.feed_id AND v.updated_date >= latest.latest_updated
   ) AND NOT EXISTS (
-    ${DELETED_HITS} AND dh.feed_id = latest.feed_id AND dh.updated_date >= latest.latest_updated
+    SELECT 1 ${DELETED_HITS_FROM} AND dh.feed_id = latest.feed_id AND dh.updated_date >= latest.latest_updated
   )`;
+const EDITION_WATERMARK = `WITH editions AS (
+    SELECT feed_id, updated_date, fetched_at, version_id, length(CAST(body_text AS BLOB)) AS body_bytes
+    FROM forecast_v2_post_versions
+    WHERE board_id=48 AND created_at>=?
+  ) SELECT COUNT(*) AS editionCount, MAX(updated_date) AS maxUpdated, MAX(fetched_at) AS maxFetched,
+    MAX(version_id) AS maxVersion, COALESCE(SUM(CASE WHEN body_bytes>65536 THEN 1 ELSE 0 END),0) AS oversizedCount,
+    (SELECT COALESCE(SUM((SELECT COUNT(*) ${DELETED_HITS_FROM}
+      AND dh.feed_id=e.feed_id AND dh.updated_date>=e.updated_date)),0)
+      FROM (SELECT feed_id,MAX(updated_date) AS updated_date FROM editions GROUP BY feed_id) e) AS retractedHits
+    FROM editions`;
 const HEAD = /^\s*\d{1,3}[.)]\s*(.*?)\s*$/u;
 const PERIOD = /^[\s▶▷✔✅️]*(?:이벤트\s*진행\s*기간|오픈\s*일시)\s*(?:[:：]\s*(.*?)\s*)?$/u;
 const BOSS_LINE = /^\s*(?:[-•]\s*)?(?:\[[^\]\r\n]+\]|\d+\s*차)\s*[:：]\s*(.*?)\s*$/u;
@@ -67,8 +78,10 @@ export type CalendarNotice = {
   body_text: string | null;
 };
 type NoticeEdition = CalendarNotice & { retracted: number };
-type MonitorRun = { status: string; finished_at: string | null };
+type MonitorRun = { run_id: string; status: string; finished_at: string | null };
 type BodyCompleteness = { missing_count: number };
+type EditionStats = { editionCount: number; maxUpdated: string | null; maxFetched: string | null; maxVersion: string | null; retractedHits: number; oversizedCount: number };
+type BatchResult = { results: (MonitorRun | NoticeEdition | BodyCompleteness | EditionStats)[] };
 type EventKind = "solo" | "cooperation";
 export type CalendarFact = {
   kind: EventKind;
@@ -212,23 +225,78 @@ export async function announcedIntervals(posts: readonly CalendarNotice[], now: 
   return { facts, disputed: disputed.size !== 0 };
 }
 
-export async function readCalendarLease(db: PublisherSession, now: number) {
-  const cutoff = new Date(gameDayStartMs(now) - 60 * GAME_DAY_MS).toISOString();
-  const [pulse, notices, completeness] = await db.batch<MonitorRun | NoticeEdition | BodyCompleteness>([
-    db.prepare(HEARTBEAT),
-    db.prepare(NOTICES).bind(cutoff),
-    db.prepare(MISSING_BODIES).bind(cutoff),
-  ]);
-  const monitor = pulse?.results[0] as MonitorRun | undefined;
+const cutoffAt = (now: number) => new Date(gameDayStartMs(now) - 60 * GAME_DAY_MS).toISOString();
+
+function heartbeat(monitor: MonitorRun | null | undefined, now: number) {
   const last = Date.parse(monitor?.finished_at ?? "");
-  if (monitor?.status !== "completed" || !Number.isFinite(last) || now < last || now - last >= 2 * 36e5 || !notices)
+  if (monitor?.status !== "completed" || !Number.isFinite(last) || now < last || now - last >= 2 * 36e5)
     throw new Error("calendar_monitor_stale");
+  return { runId: monitor.run_id, freshUntil: last + 2 * 36e5 };
+}
+
+// Reserved for a collector-committed revision covering bodies, edits, hits and tombstones.
+// Without that revision there is no fast key. Shadow still pays for MISSING_BODIES and NOTICES.
+export async function readCalendarRevisionKey(db: PublisherSession, now: number, sourceRevision: string | null) {
+  if (!sourceRevision) return null;
+  const pulse = heartbeat(await db.prepare(HEARTBEAT).first<MonitorRun>(), now);
+  return canonicalPublicationJson({ parserVersion: 1, gameDayStart: gameDayStartMs(now), sourceRevision, ...pulse });
+}
+
+async function fullProjection(notices: BatchResult | undefined, completeness: BatchResult | undefined, now: number) {
+  if (!notices) throw new Error("calendar_monitor_stale");
   if ((completeness?.results[0] as BodyCompleteness | undefined)?.missing_count !== 0)
     throw new Error("calendar_bodies_incomplete");
   const editions = notices.results as NoticeEdition[];
   // Dropping a retracted edition could revive a schedule it had corrected.
-  const projection = editions.some(edition => edition.retracted === 1)
+  return editions.some(edition => edition.retracted === 1)
     ? { facts: [], disputed: true }
     : await announcedIntervals(editions, now);
-  return { projection, freshUntil: last + 2 * 36e5 };
+}
+
+export async function readCalendarLease(db: PublisherSession, now: number) {
+  const cutoff = cutoffAt(now);
+  const [pulse, notices, completeness] = await db.batch<MonitorRun | NoticeEdition | BodyCompleteness>([
+    db.prepare(HEARTBEAT), db.prepare(NOTICES).bind(cutoff), db.prepare(MISSING_BODIES).bind(cutoff),
+  ]);
+  const { freshUntil } = heartbeat(pulse?.results[0] as MonitorRun | undefined, now);
+  return { projection: await fullProjection(notices, completeness, now), freshUntil };
+}
+
+function watermarkStatements(db: PublisherSession, cutoff: string) {
+  return [db.prepare(HEARTBEAT), db.prepare(EDITION_WATERMARK).bind(cutoff), db.prepare(MISSING_BODIES).bind(cutoff)];
+}
+
+function watermarkFrom([pulse, stats, completeness]: BatchResult[], now: number) {
+  const run = heartbeat(pulse?.results[0] as MonitorRun | undefined, now);
+  const editions = stats?.results[0] as EditionStats | undefined;
+  const missingCount = (completeness?.results[0] as BodyCompleteness | undefined)?.missing_count;
+  if (!editions || missingCount === undefined) throw new Error("calendar_bodies_incomplete");
+  return { gameDayStart: gameDayStartMs(now), ...run, ...editions, missingCount };
+}
+
+export async function readCalendarWatermark(db: PublisherSession, now: number) {
+  return watermarkFrom(await db.batch<MonitorRun | EditionStats | BodyCompleteness>(watermarkStatements(db, cutoffAt(now))), now);
+}
+
+type ShadowSnapshot = { watermark: ReturnType<typeof watermarkFrom>; projection: CalendarProjection; freshUntil: number };
+export class CalendarShadowMismatch extends Error {
+  readonly shadowParity = { cacheEligible: true, matched: false, estimatedFullScanSkipped: false, error: "full_projection_failed" };
+}
+
+export async function readCalendarLeaseWithShadow(db: PublisherSession, now: number, cached?: ShadowSnapshot) {
+  const cutoff = cutoffAt(now);
+  // One transaction: a collector commit cannot split the fingerprint from its reference projection.
+  const rows = await db.batch<MonitorRun | EditionStats | BodyCompleteness | NoticeEdition>([
+    ...watermarkStatements(db, cutoff), db.prepare(NOTICES).bind(cutoff),
+  ]);
+  const watermark = watermarkFrom(rows, now);
+  const cacheEligible = !!cached && canonicalPublicationJson(cached.watermark) === canonicalPublicationJson(watermark);
+  const projection = await fullProjection(rows[3], rows[2], now).catch(cause => {
+    if (cacheEligible) throw new CalendarShadowMismatch("calendar_shadow_full_projection_failed", { cause });
+    throw cause;
+  });
+  const matched = cacheEligible && cached.freshUntil === watermark.freshUntil &&
+    canonicalPublicationJson(cached.projection) === canonicalPublicationJson(projection);
+  // Aggregates can collide. Savings are hypothetical; only the full projection is authoritative.
+  return { projection, freshUntil: watermark.freshUntil, watermark, shadowParity: { cacheEligible, matched, estimatedFullScanSkipped: matched } };
 }

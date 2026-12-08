@@ -103,6 +103,25 @@ export function effectiveUsageGuardAction(
   state: UsageGuardState,
   nowMs: number,
 ): CloudflareQuotaAction {
+  return evaluateUsageGuardStatus(state, nowMs).effectiveAction;
+}
+
+export type UsageGuardStatus = {
+  storedAction: CloudflareQuotaAction;
+  effectiveAction: CloudflareQuotaAction;
+  ageMinutes: number | null;
+  degradationReason:
+    | "none"
+    | "quota_threshold"
+    | "telemetry_stale_warning"
+    | "telemetry_stale_hard_stop"
+    | "time_contract_invalid";
+  telemetryWarning: boolean;
+  telemetryOnlyDegraded: boolean;
+};
+
+export function evaluateUsageGuardStatus(state: UsageGuardState, nowMs: number): UsageGuardStatus {
+  const storedAction = state.action;
   const observedAt = Date.parse(state.observedAt);
   const periodStart = Date.parse(state.periodStart);
   const periodEnd = Date.parse(state.periodEnd);
@@ -115,13 +134,60 @@ export function effectiveUsageGuardAction(
     nowMs < periodStart ||
     nowMs >= periodEnd ||
     observedAt > nowMs + 60_000;
-  if (timeContractInvalid) return "hard_stop";
-  const ageMinutes = (nowMs - observedAt) / 60_000;
-  if (ageMinutes >= 120) return "hard_stop";
-  if (ageMinutes >= 45 && actionRank(state.action) < actionRank("disable_forecast_production")) {
-    return "disable_forecast_production";
+  const status: UsageGuardStatus = {
+    storedAction,
+    effectiveAction: storedAction,
+    ageMinutes: null,
+    degradationReason: storedAction === "normal" ? "none" : "quota_threshold",
+    telemetryWarning: false,
+    telemetryOnlyDegraded: false,
+  };
+  if (timeContractInvalid) {
+    return { ...status, effectiveAction: "hard_stop", degradationReason: "time_contract_invalid" };
   }
-  return state.action;
+  const ageMinutes = Math.max(0, (nowMs - observedAt) / 60_000);
+  status.ageMinutes = ageMinutes;
+  if (ageMinutes >= 120 && storedAction !== "hard_stop") {
+    return { ...status, effectiveAction: "hard_stop", degradationReason: "telemetry_stale_hard_stop" };
+  }
+  if (ageMinutes >= 45 && operationAllowed(storedAction, "production_forecast_automation")) {
+    return {
+      ...status,
+      effectiveAction: "disable_forecast_production",
+      degradationReason: "telemetry_stale_warning",
+      telemetryOnlyDegraded: storedAction === "normal" || storedAction === "warning",
+    };
+  }
+  if (ageMinutes >= 30 && ageMinutes < 45 && (storedAction === "normal" || storedAction === "warning")) {
+    return { ...status, degradationReason: "telemetry_stale_warning", telemetryWarning: true };
+  }
+  return status;
+}
+
+export function canServeVerifiedPublicReadOnlyForecast(status: UsageGuardStatus) {
+  return operationAllowed(status.effectiveAction, "production_forecast_automation") ||
+    (status.telemetryOnlyDegraded && (status.storedAction === "normal" || status.storedAction === "warning"));
+}
+
+/** An exclusive upper bound on an already-verified lease, not a verification or write permit. */
+export function usageGuardLeaseDeadlineMs(
+  state: UsageGuardState,
+  operation: UsageGuardOperation,
+  nowMs: number,
+  options: { allowVerifiedPublicReadOnly?: boolean } = {},
+): number {
+  const status = evaluateUsageGuardStatus(state, nowMs);
+  const verifiedRead = operation === "production_forecast_automation" &&
+    options.allowVerifiedPublicReadOnly === true;
+  if (!(verifiedRead ? canServeVerifiedPublicReadOnlyForecast(status) : operationAllowed(status.effectiveAction, operation))) {
+    return 0;
+  }
+  const survivesForecastCutoff = operationAllowed("disable_forecast_production", operation) ||
+    (verifiedRead && (state.action === "normal" || state.action === "warning"));
+  return Math.min(
+    Date.parse(state.periodEnd),
+    Date.parse(state.observedAt) + (survivesForecastCutoff ? 120 : 45) * 60_000,
+  );
 }
 
 export function operationAllowed(action: CloudflareQuotaAction, operation: UsageGuardOperation) {
@@ -138,17 +204,6 @@ export function operationAllowed(action: CloudflareQuotaAction, operation: Usage
   }
   if (action === "disable_staging") return operation !== "staging_automation";
   return true;
-}
-
-function actionRank(action: CloudflareQuotaAction) {
-  return [
-    "normal",
-    "warning",
-    "disable_staging",
-    "disable_forecast_production",
-    "disable_statistics_writes",
-    "hard_stop",
-  ].indexOf(action);
 }
 
 function isQuotaAction(value: string): value is CloudflareQuotaAction {

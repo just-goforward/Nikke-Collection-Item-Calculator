@@ -30,6 +30,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -197,6 +198,7 @@ describe("atomic usage guard evidence admission", () => {
     "fails a rejected run without changing current state or notifying: %s",
     async (kind) => {
       const capturedAt = Date.parse("2026-09-16T02:00:00.000Z");
+      vi.spyOn(Date, "now").mockReturnValue(capturedAt);
       const current = observation("normal", capturedAt, "2026-09-15T00:00:00.000Z");
       await reserveTestRun("current");
       await recordSample("current", current);
@@ -355,6 +357,7 @@ describe("usage guard publication identity and notifications", () => {
 
   it("rejects an older overlapping period even when its observation is newer", async () => {
     const capturedAt = Date.parse("2026-09-16T02:00:00.000Z");
+    vi.spyOn(Date, "now").mockReturnValue(capturedAt);
     const current = observation("normal", capturedAt, "2026-09-15T00:00:00.000Z");
     await reserveTestRun("current-period");
     await recordSample("current-period", current);
@@ -397,6 +400,69 @@ describe("usage guard publication identity and notifications", () => {
 });
 
 describe("usage guard alert transport failures", () => {
+  it("does not follow or acknowledge a Discord redirect", async () => {
+    vi.mocked(globalThis.fetch).mockResolvedValue(
+      new Response(null, { status: 307, headers: { location: "https://other.invalid/" } }),
+    );
+    await reserveTestRun("redirect");
+    await recordSample("redirect", observation("warning", NOW), testEnv);
+    const calls = vi.mocked(globalThis.fetch).mock.calls;
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.[1]?.redirect).toBe("manual");
+    expect(await storedRun("redirect")).toMatchObject({ alert_status: "discord_http_307" });
+    expect((await storedState()).last_alert_action).toBeNull();
+  });
+
+  it("warns on consecutive rejected observations without changing accepted evidence", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    await reserveTestRun("accepted");
+    await recordSample("accepted", observation("normal", NOW));
+    const accepted = await storedState();
+    vi.mocked(globalThis.fetch).mockResolvedValue(new Response(null, { status: 204 }));
+    for (const id of ["rejected-one", "rejected-two"]) {
+      await reserveTestRun(id);
+      await recordSample(id, observation("warning", NOW - 1000), testEnv);
+    }
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    expect(await storedRun("rejected-two")).toMatchObject({
+      status: "failure", error_code: "usage_guard_evidence_rejected", alert_status: "sent",
+    });
+    expect(await storedState()).toEqual(accepted);
+  });
+
+  it.each([0, 30])("warns on repeated failures or stale telemetry (initial age %i minutes)", async age => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    await insertState("normal", new Date(NOW - age * 60_000).toISOString());
+    const failure = new TypeError("SENTINEL_provider_detail");
+    const messages: string[] = [];
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (String(input) !== discordUrl()) throw failure;
+      messages.push(String(init?.body));
+      return new Response(null, { status: 429 });
+    });
+    for (let run = 1; run <= 3; run++) {
+      await expect(runUsageGuard(testEnv, NOW + run)).rejects.toBe(failure);
+      expect(messages).toHaveLength(age === 30 || run >= 2 ? 1 : 0);
+    }
+    expect(messages[0]).toContain("usage_guard_unknown_error");
+    expect(messages[0]).not.toContain(failure.message);
+    const request = new Request("https://usage-guard.test/health") as Parameters<typeof worker.fetch>[0];
+    const response = await worker.fetch(request, testEnv);
+    await expect(response.json()).resolves.toMatchObject({
+      ok: false,
+      consecutiveFailures: 3,
+      telemetryAgeMinutes: age,
+      telemetryWarning: age === 30,
+      latestRun: { status: "failure", error_code: "usage_guard_unknown_error" },
+    });
+    for (const [elapsed, count] of [[30 * 60_000 - 1, 1], [30 * 60_000, 2]] as const) {
+      vi.setSystemTime(NOW + elapsed);
+      await expect(runUsageGuard(testEnv, NOW + elapsed)).rejects.toBe(failure);
+      expect(messages).toHaveLength(count);
+    }
+  });
+
   it.each([
     [
       "a plain Error",
@@ -598,8 +664,10 @@ describe("usage guard operation enforcement", () => {
     });
   });
 
-  it("exposes the same stale escalation through health for the independent watchdog", async () => {
-    await insertState("normal", new Date(NOW - 121 * 60_000).toISOString());
+  it.each([
+    [45, "disable_forecast_production", true], [121, "hard_stop", false],
+  ] as const)("exposes the stale escalation at %i minutes through health", async (age, action, telemetryOnlyDegraded) => {
+    await insertState("normal", new Date(NOW - age * 60_000).toISOString());
     const nowSpy = vi.spyOn(Date, "now").mockReturnValue(NOW);
     try {
       const request = new Request("https://usage-guard.test/health") as unknown as Parameters<
@@ -609,8 +677,9 @@ describe("usage guard operation enforcement", () => {
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toMatchObject({
         ok: false,
-        effectiveAction: "hard_stop",
-        state: { action: "hard_stop" },
+        effectiveAction: action,
+        state: { action },
+        telemetryOnlyDegraded,
       });
     } finally {
       nowSpy.mockRestore();

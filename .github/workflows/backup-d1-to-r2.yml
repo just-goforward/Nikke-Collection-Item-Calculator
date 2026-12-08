@@ -1,0 +1,77 @@
+name: Weekly D1 backup and restore drill
+
+on:
+  schedule:
+    - cron: "15 3 * * 0" # Sunday 03:15 UTC / 12:15 KST
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Print the backup plan without contacting storage or Discord
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-d1-to-r2-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.D1_R2_BACKUP_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Check offline drill and release contracts
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update && sudo apt-get install -y sqlite3
+          fi
+          node --test scripts/backup-d1-to-r2.test.mjs scripts/release-receipt.test.mjs
+
+      - name: Install locked Wrangler
+        if: github.event_name == 'schedule' || !inputs.dry_run
+        run: |
+          bash scripts/ci/setup-pnpm.sh
+      - name: Install dependencies
+        if: github.event_name == 'schedule' || !inputs.dry_run
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Back up, restore into isolated SQLite, and notify
+        env:
+          APPLY: ${{ github.event_name == 'schedule' || !inputs.dry_run }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ (github.event_name == 'schedule' || !inputs.dry_run) && secrets.CLOUDFLARE_API_TOKEN || '' }}
+          AZURE_ACCOUNT: ${{ vars.D1_BACKUP_AZURE_ACCOUNT }}
+          AZURE_CONTAINER: ${{ vars.D1_BACKUP_AZURE_CONTAINER }}
+          AZURE_STORAGE_SAS_TOKEN: ${{ (github.event_name == 'schedule' || !inputs.dry_run) && secrets.D1_BACKUP_AZURE_SAS_TOKEN || '' }}
+          D1_DRILL_WEBHOOK: ${{ (github.event_name == 'schedule' || !inputs.dry_run) && secrets.D1_DRILL_WEBHOOK || '' }}
+        run: |
+          set -euo pipefail
+          args=(--drill-webhook-env D1_DRILL_WEBHOOK)
+          if [[ -n "$AZURE_ACCOUNT" || -n "$AZURE_CONTAINER" ]]; then
+            args+=(--azure-account "$AZURE_ACCOUNT" --azure-container "$AZURE_CONTAINER")
+          fi
+          if [[ "$APPLY" == "true" ]]; then args+=(--apply); fi
+          node scripts/backup-d1-to-r2.mjs "${args[@]}" | tee "$RUNNER_TEMP/d1-drill-result"
+
+      - name: Publish drill summary
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/d1-drill-result" ]]; then
+            {
+              echo '### D1 backup and isolated restore'
+              echo '```'
+              cat "$RUNNER_TEMP/d1-drill-result"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
