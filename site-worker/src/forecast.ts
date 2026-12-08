@@ -4,8 +4,7 @@ import { ARTIFACT_DOMAIN, type PublicationEnvelope } from "../../shared/forecast
 import { type PublicationBytes, type PublicationEnvironment, publicationBytesHash } from "../../shared/forecastPublicationBytes";
 import {
   assertUsageAllowed,
-  effectiveUsageGuardAction,
-  operationAllowed,
+  usageGuardLeaseDeadlineMs,
   type UsageGuardState,
 } from "../../shared/usageGuard";
 
@@ -123,7 +122,8 @@ async function load(
 }
 
 /** At most one publication per binding/isolate; no stale-while-revalidate.
- * The guard and pointer share the SAME non-sliding 60-second primary-read deadline.
+ * The guard and pointer share a non-sliding 60-second primary-read deadline,
+ * and served remainingMs is further capped at the Usage Guard staleness/period deadline.
  * New stops/approvals/rollbacks become observable within that deadline; no browser
  * or CDN cache is allowed to extend it. Guard age/period are rechecked on cache hits.
  */
@@ -184,13 +184,14 @@ export function createForecastEndpoint(now = Date.now) {
         await target.pending;
       }
       const entry = cell.value;
-      if (
-        !entry ||
-        entry.guard === null ||
-        now() >= entry.expiresAt ||
-        !operationAllowed(effectiveUsageGuardAction(entry.guard, now()),
-          environment === "staging" ? "staging_automation" : "production_forecast_automation")
-      )
+      const currentNow = now();
+      const operation =
+        environment === "staging" ? "staging_automation" : "production_forecast_automation";
+      const guardDeadline = entry?.guard
+        ? usageGuardLeaseDeadlineMs(entry.guard, operation, currentNow)
+        : 0;
+      const remainingMs = entry ? Math.min(entry.expiresAt, guardDeadline) - currentNow : 0;
+      if (!entry || entry.guard === null || remainingMs <= 0)
         // A failed load was already recorded at the load site; an expired or guarded
         // entry is an expected unavailable state.
         return respond({ error: "forecast_unavailable" }, 503);
@@ -199,7 +200,7 @@ export function createForecastEndpoint(now = Date.now) {
         ...(new URL(request.url).pathname === "/api/forecast"
           ? { artifact: entry.wire.artifact }
           : {}),
-        remainingMs: entry.expiresAt - now(),
+        remainingMs,
       });
     } catch (error) {
       console.error(JSON.stringify({ event: "forecast_request_failed", code: errorCode(error) }));
