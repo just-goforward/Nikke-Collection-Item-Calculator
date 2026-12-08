@@ -1,6 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {undoU} from '../scripts/ci/incident-stage-u-evidence.mjs';
-import {candidateBuild, productionB1PnpmBuild, productionB1RootStatsGuardBuild} from './public-compat-builds.ts';
+import {candidateBuild, productionB1ConditionalEmptyFactBuild, productionB1PnpmBuild, productionB1RootStatsGuardBuild} from './public-compat-builds.ts';
 
 // The historical receiver claims the first eligible pending row BEFORE checking its build.
 // Include delayed retries and claims, not just rows eligible for this cron tick. A terminal
@@ -8,7 +8,7 @@ import {candidateBuild, productionB1PnpmBuild, productionB1RootStatsGuardBuild} 
 // successor reports and are not rewritten, retried, or used as delivery evidence.
 export const restoreQuery = `SELECT COUNT(*) AS incompatible_outbox FROM notifications
 WHERE (build <> '${undoU.build}' AND state IN ('pending','claimed'))
-   OR (build IN ('${candidateBuild}','${productionB1PnpmBuild}','${productionB1RootStatsGuardBuild}') AND state <> 'sent')`;
+   OR (build IN ('${candidateBuild}','${productionB1PnpmBuild}','${productionB1RootStatsGuardBuild}','${productionB1ConditionalEmptyFactBuild}') AND state <> 'sent')`;
 
 export function requireDrained(row) {
   if (!row || Object.keys(row).join() !== 'incompatible_outbox' || row.incompatible_outbox !== 0) {
