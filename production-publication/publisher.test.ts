@@ -269,12 +269,32 @@ async function publisherFixture(t: TestContext, source = sourceFixture(t), publi
     singleton INTEGER PRIMARY KEY, sequence INTEGER NOT NULL, expires_at INTEGER NOT NULL,
     basis_sequence INTEGER NOT NULL, basis_pointer TEXT, calendar_json TEXT NOT NULL, joint_json TEXT
   )`);
+  const guardDb = new DatabaseSync(":memory:");
+  t.after(() => guardDb.close());
+  guardDb.exec(`CREATE TABLE usage_guard_state (
+    singleton_id INTEGER PRIMARY KEY, action TEXT NOT NULL, observed_at TEXT NOT NULL,
+    period_start TEXT NOT NULL, period_end TEXT NOT NULL, evidence_hash TEXT NOT NULL
+  )`);
+  const setGuardState = (overrides: Partial<{
+    action: string; observedAt: string; periodStart: string; periodEnd: string; evidenceHash: string;
+  }> = {}) => {
+    const action = overrides.action ?? "normal";
+    const observedAt = overrides.observedAt ?? iso(publicationSlot - 60_000);
+    const periodStart = overrides.periodStart ?? iso(publicationSlot - 7 * 86_400_000);
+    const periodEnd = overrides.periodEnd ?? iso(publicationSlot + 23 * 86_400_000);
+    const evidenceHash = overrides.evidenceHash ?? "b".repeat(64);
+    guardDb.prepare(`INSERT OR REPLACE INTO usage_guard_state
+      (singleton_id, action, observed_at, period_start, period_end, evidence_hash) VALUES (1,?,?,?,?,?)`)
+      .run(action, observedAt, periodStart, periodEnd, evidenceHash);
+  };
+  setGuardState();
   const env: Env = {
     CONDITIONAL_SIGNING_KEY: Buffer.from(await crypto.subtle.exportKey("pkcs8", key.privateKey)).toString("base64"),
     CONDITIONAL_PUBLIC_KEY: Buffer.from(await crypto.subtle.exportKey("raw", key.publicKey)).toString("base64"),
     PUBLICATION_ENABLED: "true",
     PUBLICATION_DB: { withSession: () => sqliteSession(db) },
     PRODUCTION_SOURCE_DB: { withSession: () => source.session },
+    USAGE_GUARD_DB: sqliteSession(guardDb) as unknown as Env["USAGE_GUARD_DB"],
   };
   const read = (path = "/api/joint-supply/v2", readLegacy = fetcher, at = publicationClock) =>
     serve(new Request(`https://nikkecollection.com${path}`), env, at, readLegacy);
@@ -286,7 +306,7 @@ async function publisherFixture(t: TestContext, source = sourceFixture(t), publi
     statement, certifiedSnapshot, { sequence, candidateId, contentHash }, publicationSlot,
     { domain: "nikke.production.conditional-joint-supply.v2", environment: "production", keyId: "production-conditional-v1" },
   );
-  return { db, env, source, sign, fetcher, fetchWith, makePointer, read, decodeSigned, validateJoint, setDbTime: (time: number) => { dbTime = time; } };
+  return { db, env, source, sign, fetcher, fetchWith, makePointer, read, decodeSigned, validateJoint, setGuardState, setDbTime: (time: number) => { dbTime = time; } };
 }
 
 test("fresh complete sources publish a signed 15-day recurring-only document but no calendar facts", async t => {
@@ -823,4 +843,37 @@ test("an older publisher finishing after a newer slot cannot move the head backw
   const calendar = await fx.read("/api/calendar", fx.fetcher, () => newer);
   assert.equal(calendar.status, 200);
   assert.equal((await fx.decodeSigned(await calendar.json() as SignedPublicationBytes)).sequence, newer);
+});
+
+test("publish fails closed when Usage Guard disables forecast automation or is stale", async t => {
+  for (const state of [
+    { action: "disable_forecast_production" },
+    { action: "hard_stop" },
+    { action: "normal", observedAt: iso(slot - 45 * 60_000) },
+  ]) {
+    await t.test(JSON.stringify(state), async sub => {
+      const fx = await publisherFixture(sub);
+      fx.setGuardState(state);
+      await publish(fx.env, slot, clock, fx.fetcher);
+      assert.equal(fx.db.prepare("SELECT COUNT(*) AS count FROM conditional_head").get()?.count, 0);
+    });
+  }
+});
+
+test("serve caps remainingMs by the Usage Guard lease and returns 503 when blocked or stale", async t => {
+  const fx = await publisherFixture(t);
+  await publish(fx.env, slot, clock, fx.fetcher);
+  // 10s before the 45-minute telemetry cutoff
+  fx.setGuardState({ action: "normal", observedAt: iso(slot - (45 * 60_000 - 10_000)) });
+  const capped = await fx.read("/api/calendar");
+  assert.equal(capped.status, 200);
+  assert.equal((await capped.json() as { remainingMs: number }).remainingMs, 10_000);
+  // At or past the 45-minute telemetry cutoff -> fail closed
+  fx.setGuardState({ action: "normal", observedAt: iso(slot - 45 * 60_000) });
+  assert.equal((await fx.read("/api/calendar")).status, 503);
+  assert.equal((await fx.read("/api/joint-supply/v2")).status, 503);
+  // Explicit hard_stop -> fail closed
+  fx.setGuardState({ action: "hard_stop", observedAt: iso(slot - 60_000) });
+  assert.equal((await fx.read("/api/calendar")).status, 503);
+  assert.equal((await fx.read("/api/joint-supply/v2")).status, 503);
 });

@@ -46,7 +46,7 @@ test("the public inventory distinguishes bound databases and blocked deploy targ
 	const used = new Set(workers.flatMap((w) => Object.values(w.settings.d1)));
 	assert.deepEqual(used, new Set(Object.keys(databases.bound)));
 	assert.equal(used.size, 9);
-	assert.equal(databases.unboundCount, 4);
+	assert.equal(databases.unboundCount, 0);
 	assert.deepEqual(
 		workers
 			.filter((w) => !w.deployableFromMain)

@@ -91,6 +91,7 @@ jobs:
           scripts=(
             collection-kit-forecast-collector
             collection-kit-forecast-dispatcher
+            collection-kit-conditional-production
           )
           if [[ "$REQUESTED_ACTION" == "hard_stop" ]]; then
             scripts+=(
