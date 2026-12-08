@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import crypto, { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { operations, paths, readTransition, sha256, verifyHandoff } from './root-promotion-custody.mjs';
@@ -10,6 +12,7 @@ import { rootGet } from './root-promotion-get.mjs';
 import {layoutU,undoU,stageU,stageUPredecessor} from './incident-stage-u-evidence.mjs';
 import { transition as publishTransition, confirmTransition, confirmBridgeExit, readWriteCheckpoint } from './promote-root-pair.mjs';
 import enrollment from '../../site-worker/production-root-release-v1.json' with {type:'json'};
+import legacy from '../../site-worker/production-forecast.proposed.json' with {type:'json'};
 
 // Test only sequencing below custody, with in-memory counters. No credentials, approved production SHA, environment grant or remotely consumable receipt.
 const after='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -190,6 +193,71 @@ test('manual public operations are explicit, all artifacts ID-selected, only the
   const attest=w.jobs['attest-root-state'];assert.equal(attest.needs,'publish-root-pair');assert.equal(attest.permissions['id-token'],'write');
   assert(!JSON.stringify(attest).includes('secrets.'));assert.equal(attest.steps[0].with['artifact-ids'],'${{ needs.publish-root-pair.outputs.state_id }}');
 });
+function signedWires(t) {
+  const producer = generateKeyPairSync('ed25519'), forecast = generateKeyPairSync('ed25519');
+  const enrolled = {...enrollment, publicKeyBase64:Buffer.from(producer.publicKey.export({format:'jwk'}).x,'base64url').toString('base64')};
+  const pinnedX = Buffer.from(legacy.publicKeyBase64,'base64').toString('base64url'), createPublicKey = crypto.createPublicKey;
+  const legacyKey = t.mock.method(crypto,'createPublicKey', options =>
+    options?.key?.x === pinnedX ? forecast.publicKey : createPublicKey(options));
+  syncBuiltinESMExports();
+  t.after(()=>{legacyKey.mock.restore();syncBuiltinESMExports();});
+
+  const sent = Date.parse('2026-12-24T20:05:00.000Z'), now = sent + 1000;
+  const common = {environment:'production',keyId:enrolled.keyId,issuedAt:sent,sequence:sent,expiresAt:sent+900000,gameDay:'2026-12-25'};
+  const basis = {sequence:10,candidateId:'forecast-test',contentHash:'b864b3864756c47317cd4d1b910bc120e351e83040be51d2dd929f7b9adc1c70'};
+  const events = Array.from({length:65}, (_,i)=>({
+    kind:'solo',startsAt:'2026-12-25T03:00:00.000Z',endsAt:'2026-12-31T19:59:59.000Z',
+    sourceUrl:`https://game.naver.com/lounge/nikke/board/detail/${i+1}`,sourceHash:'a'.repeat(64),
+  }));
+  const signed = (doc,key) => {
+    const statement = JSON.stringify(doc);
+    return {statement,signature:sign(null,Buffer.from(statement),key).toString('base64')};
+  };
+  const remainingMs = 60000;
+  const pair = (count, joint = {}, calendar = {}) => [
+    {remainingMs,...signed({...common,domain:enrolled.domain,version:'certified-daily-v4',status:'partial',
+      events:events.slice(0,count),basis,days:Array.from({length:15},(_,day)=>({day})),...joint},producer.privateKey)},
+    {remainingMs,...signed({...common,domain:'nikke.production.collected-calendar.v1',status:count ? 'partial' : 'unavailable',
+      events:events.slice(0,count),...calendar},producer.privateKey)},
+    {remainingMs,pointer:signed({...basis,domain:'nikke.forecast.pointer.v1',environment:'production',keyId:legacy.keyId},forecast.privateKey)},
+  ];
+  return {pair,basis,sent,now,check:(wires,at=now)=>checkFresh(enrolled,wires,sent,at)};
+}
+
+test('fresh signed Option A pairs admit empty facts and 1 to 64 matching events',t=>{
+  const {pair,check,sent} = signedWires(t);
+  for(const count of [0,1,64])
+    assert.deepEqual(check(pair(count)),{sequence:sent,expiresAt:sent+60000},`event count ${count}`);
+});
+
+test('signed producer pairs reject mismatched status, non-array events, overflow, and unequal events',t=>{
+  const {pair,check} = signedWires(t);
+  for(const [name,wires] of [
+    ['empty calendar marked partial',pair(0,{},{status:'partial'})],
+    ['non-empty calendar marked unavailable',pair(1,{},{status:'unavailable'})],
+    ['joint marked unavailable',pair(1,{status:'unavailable'})],
+    ['non-array events',pair(0,{events:''},{events:''})],
+    ['65 events',pair(65)],
+    ['unequal event counts',pair(1,{},{events:[]})],
+    ['unequal events with the same count',pair(1,{},{events:[{kind:'cooperation'}]})],
+  ]) assert.throws(()=>check(wires),{code:'ERR_ASSERTION'},name);
+});
+
+test('empty-fact pairs still require authentic signatures, live leases, and the exact forecast basis',t=>{
+  const {pair,basis,sent,now,check} = signedWires(t);
+  const badSignature = Buffer.alloc(64).toString('base64');
+  for(const i of [0,1,2]) {
+    const wires = pair(0);
+    if(i===2) wires[i].pointer.signature = badSignature;
+    else wires[i].signature = badSignature;
+    assert.throws(()=>check(wires),/bad producer signature/);
+  }
+  assert.throws(()=>check(pair(0),sent+60000),/expired response lease/);
+  assert.throws(()=>check(pair(0,{expiresAt:now},{expiresAt:now})),{code:'ERR_ASSERTION'});
+  for(const change of [{sequence:11},{candidateId:'different'},{contentHash:'b'.repeat(64)}])
+    assert.throws(()=>check(pair(0,{basis:{...basis,...change}})),{code:'ERR_ASSERTION'});
+});
+
 const capture=process.env.ROOT_PROMOTION_SIGNED_CAPTURE;
 test('archived genuine signed producer wires pass at their actual capture time; alteration or lease expiry fails', {skip:capture?false:'requires original retained public capture (no synthetic signer)'},()=>{
   const read=p=>JSON.parse(readFileSync(p));const enrolled=read(resolve(import.meta.dirname,'../../site-worker/production-root-release-v1.json'));

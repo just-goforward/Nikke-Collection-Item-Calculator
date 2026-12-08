@@ -74,10 +74,12 @@ export function checkFresh(enrolled, wires, sent, now){
   for(const w of wires)assert(Number.isSafeInteger(w.remainingMs)&&w.remainingMs>0&&w.remainingMs<=60000&&now<sent+w.remainingMs,'expired response lease');
   const p=verifyDoc(wires[2].pointer,legacyKey);assert.equal(p.domain,'nikke.forecast.pointer.v1');assert.equal(p.environment,'production');assert.equal(p.keyId,legacy.keyId);assert.equal(p.sequence,10);assert.equal(p.contentHash,'b864b3864756c47317cd4d1b910bc120e351e83040be51d2dd929f7b9adc1c70');
   const [joint,calendar]=wires.slice(0,2).map((w,i)=>{assert.deepEqual(Object.keys(w).sort(),['remainingMs','signature','statement']);const d=verifyDoc(w,k);
-    assert.equal(d.domain,i?'nikke.production.collected-calendar.v1':enrolled.domain);assert.equal(d.keyId,enrolled.keyId);assert.equal(d.environment,'production');assert.equal(d.status,'partial');
+    assert.equal(d.domain,i?'nikke.production.collected-calendar.v1':enrolled.domain);assert.equal(d.keyId,enrolled.keyId);assert.equal(d.environment,'production');
     assert(Number.isSafeInteger(d.issuedAt)&&d.sequence===d.issuedAt&&d.issuedAt<=sent&&Number.isSafeInteger(d.expiresAt)&&now<d.expiresAt&&d.expiresAt<=d.issuedAt+900000);return d;});
   assert.equal(joint.version,'certified-daily-v4');assert.equal(joint.sequence,calendar.sequence);assert.equal(joint.expiresAt,calendar.expiresAt);assert.equal(joint.gameDay,calendar.gameDay);
-  assert.equal(joint.gameDay,new Date(now+14400000).toISOString().slice(0,10));assert.deepEqual(joint.events,calendar.events);assert(joint.events.length>0);
+  assert.equal(joint.gameDay,new Date(now+14400000).toISOString().slice(0,10));
+  assert.equal(joint.status,'partial');assert(Array.isArray(joint.events)&&joint.events.length<=64,'invalid producer event list');
+  assert.equal(calendar.status,joint.events.length?'partial':'unavailable');assert.deepEqual(joint.events,calendar.events);
   for(const x of ['sequence','candidateId','contentHash'])assert.equal(joint.basis[x],p[x]);assert.deepEqual(joint.days.map(d=>d.day),Array.from({length:15},(_,i)=>i));
   return {sequence:joint.sequence,expiresAt:Math.min(joint.expiresAt,...wires.map(w=>sent+w.remainingMs))};
 }
