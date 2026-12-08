@@ -58,7 +58,7 @@ const candidateSchema = z.object({
     cadenceDays: z.nullable(z.number().check(z.minimum(21), z.maximum(35))),
     soloStart: offsetTimestampSchema,
     soloEnd: offsetTimestampSchema,
-    soloPeriods: z.array(scheduledPeriodSchema).check(z.minLength(3), z.maxLength(12)),
+    soloPeriods: z.array(scheduledPeriodSchema).check(z.minLength(1), z.maxLength(12)),
     collaborationPeriods: z.array(periodSchema).check(z.maxLength(20)),
   }),
   sourceEvidence: z
@@ -124,6 +124,7 @@ function admitsCandidate(candidate: z.infer<typeof candidateSchema>): boolean {
       )
     )
       return false;
+    if (!segmented && candidate.schedule.soloPeriods.length < 3) return false;
     if (isLegacyForecastRules(candidate.rulesVersion)) return candidate.profiles.length > 0;
     if (!candidate.certifiedSnapshot) return false;
     if (

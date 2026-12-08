@@ -1,6 +1,8 @@
 import { applyD1Migrations, reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, it } from "vitest";
+import { publicationCandidate } from "../../../../shared/forecastPublication";
+import { supplyForecastCandidateSchema } from "../../../../shared/supplyForecastCandidate";
 import { executeTestSql } from "../../../../shared/testD1Sql";
 import schema from "../../test-schema";
 import { collectorTestEnv } from "../ingest/test-support/env";
@@ -103,4 +105,98 @@ it("builds after years of post-bundle solo history and expired collaborations/gr
   ).toMatchObject({ effectiveFrom: new Date(base + 59 * 28 * day).toISOString() });
   expect(await runV2CandidateUnit(configuration, at)).toEqual({ outcome: "unchanged" });
   // Seeds ~60 seasons of history plus 60 collaborations; exceeds the 5 s default under suite load.
+}, 30_000);
+
+it("builds and validates a publication candidate when a future confirmed anchor leaves fewer than three solo periods in the horizon", async () => {
+  for (const [round, start, end] of [
+    [43, "2026-11-12T03:00:00.000Z", "2026-11-18T19:59:59.000Z"],
+    [44, "2026-12-10T03:00:00.000Z", "2026-12-16T19:59:59.000Z"],
+  ] as const) {
+    await db
+      .prepare(`INSERT INTO forecast_v2_post_versions VALUES(?,?,?,?,56,?,?,?)`)
+      .bind(String(round), String(round), start, "b".repeat(64), start, start, `Season ${round}`)
+      .run();
+    await db
+      .prepare(`INSERT INTO forecast_v2_calendar_revisions
+      (event_id,revision,kind,status,starts_at,ends_at,prediction_provenance_json,source_feed_ids_json,created_at)
+      VALUES(?,1,'solo','confirmed',?,?,?,?,?)`)
+      .bind(`solo${round}`, start, end, JSON.stringify({ round }), JSON.stringify([round]), start)
+      .run();
+    await db.prepare("INSERT INTO forecast_v2_calendar_heads VALUES(?,1)").bind(`solo${round}`).run();
+  }
+
+  // Two periods: S43 ended >7 days ago, S44 is confirmed ahead, S45 is estimated inside the 57-day window, S46 falls past it.
+  const atTwoPeriods = Date.parse("2026-12-08T00:51:00.000Z");
+  expect(await runV2CandidateUnit(configuration, atTwoPeriods)).toEqual({ outcome: "built" });
+  const twoPeriodPayload = await db
+    .prepare("SELECT payload_json FROM forecast_candidates ORDER BY created_at DESC LIMIT 1")
+    .first<string>("payload_json");
+  if (!twoPeriodPayload) throw new Error("expected persisted two-period candidate");
+  const twoPeriodCandidate = publicationCandidate(JSON.parse(twoPeriodPayload));
+  expect(twoPeriodCandidate.schedule.soloPeriods).toEqual([
+    {
+      round: 44,
+      segment: 1,
+      scheduleStatus: "confirmed",
+      effectiveFrom: "2026-12-10T03:00:00.000Z",
+      effectiveUntil: "2026-12-16T19:59:59.000Z",
+    },
+    {
+      round: 45,
+      segment: 1,
+      scheduleStatus: "estimated",
+      effectiveFrom: "2027-01-07T03:00:00.000Z",
+      effectiveUntil: "2027-01-13T19:59:59.000Z",
+    },
+  ]);
+  expect(await runV2CandidateUnit(configuration, atTwoPeriods)).toEqual({ outcome: "unchanged" });
+
+  // Empty soloPeriods remains rejected, and non-segmented legacy schedule-kit-v2 still requires at least three periods.
+  expect(
+    supplyForecastCandidateSchema.safeParse({
+      ...twoPeriodCandidate,
+      schedule: { ...twoPeriodCandidate.schedule, soloPeriods: [] },
+    }).success,
+  ).toBe(false);
+  expect(
+    supplyForecastCandidateSchema.safeParse({
+      ...twoPeriodCandidate,
+      payloadVersion: 3,
+      rulesVersion: "schedule-kit-v2",
+      grants: undefined,
+      certifiedSnapshot: undefined,
+      schedule: {
+        ...twoPeriodCandidate.schedule,
+        soloPeriods: twoPeriodCandidate.schedule.soloPeriods.map(({ round: _r, segment: _s, ...period }) => period),
+      },
+    }).success,
+  ).toBe(false);
+
+  // One period: S44 ended >7 days ago and S45 is confirmed 34 days ahead so S46 starts past the 57-day window.
+  await db
+    .prepare(`INSERT INTO forecast_v2_post_versions VALUES('45','45','2027-01-28T03:00:00.000Z',?,56,'2027-01-28T03:00:00.000Z','2027-01-28T03:00:00.000Z','Season 45')`)
+    .bind("c".repeat(64))
+    .run();
+  await db
+    .prepare(`INSERT INTO forecast_v2_calendar_revisions
+    (event_id,revision,kind,status,starts_at,ends_at,prediction_provenance_json,source_feed_ids_json,created_at)
+    VALUES('solo45',1,'solo','confirmed','2027-01-28T03:00:00.000Z','2027-02-03T19:59:59.000Z','{"round":45}','[45]','2026-12-24T00:00:00.000Z')`)
+    .run();
+  await db.prepare("INSERT INTO forecast_v2_calendar_heads VALUES('solo45',1)").run();
+  const atOnePeriod = Date.parse("2026-12-25T00:51:00.000Z");
+  expect(await runV2CandidateUnit(configuration, atOnePeriod)).toEqual({ outcome: "built" });
+  const onePeriodPayload = await db
+    .prepare("SELECT payload_json FROM forecast_candidates ORDER BY rowid DESC LIMIT 1")
+    .first<string>("payload_json");
+  if (!onePeriodPayload) throw new Error("expected persisted one-period candidate");
+  const onePeriodCandidate = publicationCandidate(JSON.parse(onePeriodPayload));
+  expect(onePeriodCandidate.schedule.soloPeriods).toEqual([
+    {
+      round: 45,
+      segment: 1,
+      scheduleStatus: "confirmed",
+      effectiveFrom: "2027-01-28T03:00:00.000Z",
+      effectiveUntil: "2027-02-03T19:59:59.000Z",
+    },
+  ]);
 }, 30_000);
