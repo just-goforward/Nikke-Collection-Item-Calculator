@@ -17,7 +17,7 @@ const read = name => readFileSync(join(root, name));
 const currentForecast = 'site-worker/production-forecast.proposed.json';
 const conditionalTarget = 'scripts/root-conditional-target.json';
 const policy = 'adaptive-next-batch-balanced-v1';
-const candidateModule = 'cbeea04d0046114662ac3ca5775e99276aa88d3b0782119183729366e5b50d54';
+const candidateModule = '2f1986b33848f3880babd4a7241c52606e274db1dba09b966f1575d404bff1df';
 
 // These are the live FROM targets, not v1's pre-B Site version or its inert incident deployment.
 const recovery = {

@@ -10,6 +10,7 @@ globalThis.INCIDENT_ATTEMPT_LIMIT=4;
 test('the recertified and previously deployed B-1 builds remain public-only', () => {
   for (const build of [
     SERVICE_H14_BUILD_META.codeHash,
+    '5631d21f9f70f00ccfae60bbe853be99d02185f7306f5d1861fb764da867655c',
     '07a86e4a0b9ad125448e45424adc89e2a33644fe31761382c182b7b6c36b847d',
   ]) {
     assert.equal(acceptsPublicBuild(deployedBuild, build), true);

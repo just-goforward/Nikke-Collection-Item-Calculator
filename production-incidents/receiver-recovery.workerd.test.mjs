@@ -14,7 +14,7 @@ import {requireDrained, restoreQuery} from './receiver-restore-guard.mjs';
 
 const here=fileURLToPath(new URL('./',import.meta.url)), root=dirname(here.slice(0,-1));
 const oldSource='3d5786ff93ac1a56d3a650019f84ef64a41018f9';
-const successor='bd0f9d93dc75181aa17746b75aa5e94f9a60f2f62c111681915d71e52972617d';
+const successor='e9e2f332f9869b65f44bcb3e8ceb9e12e76916107752b7fb76fd04511802f854';
 const origin='https://nikkecollection.com', path='/api/recalculation-incident';
 const admin='1'.repeat(18), channel='2'.repeat(18);
 
