@@ -438,6 +438,36 @@ test("unfetched board-48 hits, older bodies, wrong boards, and missing batch dat
   }
 });
 
+test("newer unfetched E/F board-48 revisions fail closed instead of publishing stale G bodies", async t => {
+  const newerRevision = "2026-12-24T09:00:00.000Z";
+  for (const stream of ["E", "F"] as const) {
+    await t.test(`${stream} newer revision without body fails closed until fetched`, async sub => {
+      const fx = await publisherFixture(sub);
+      fx.source.body(soloNotice);
+      fx.source.hit(soloNotice.feed_id, soloNotice.updated_date);
+      fx.source.run(`newer-${stream}`, stream, 2);
+      fx.source.hit(soloNotice.feed_id, newerRevision, soloNotice.created_at, `newer-${stream}`);
+      await assert.rejects(readCalendarLease(fx.source.session, slot), /calendar_bodies_incomplete/u);
+      await assertUnavailable(fx);
+      fx.source.body({ ...soloNotice, updated_date: newerRevision });
+      const recoveredSlot = slot + 300_000;
+      fx.setDbTime(recoveredSlot);
+      assert.equal((await readCalendarLease(fx.source.session, recoveredSlot)).projection.facts.length, 1);
+      await publish(fx.env, recoveredSlot, () => recoveredSlot, fx.fetcher);
+      assert.equal((await fx.read("/api/joint-supply/v2", fx.fetcher, () => recoveredSlot)).status, 200);
+    });
+  }
+  await t.test("unfetched hits on non-board-48 streams do not block board-48 completeness", async sub => {
+    const fx = await publisherFixture(sub);
+    fx.source.body(soloNotice);
+    fx.source.hit(soloNotice.feed_id, soloNotice.updated_date);
+    fx.source.run("other-board", "A", 2);
+    fx.source.hit("9999001", newerRevision, soloNotice.created_at, "other-board");
+    await publish(fx.env, slot, clock, fx.fetcher);
+    assert.equal((await fx.read()).status, 200);
+  });
+});
+
 test("deletion of a previously fetched official schedule disputes the publication and emits no calendar facts", async t => {
   for (const [stream, name, deletedAt] of [
     ["G", "same edition", soloNotice.updated_date],

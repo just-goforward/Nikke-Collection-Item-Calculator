@@ -22,7 +22,8 @@ const MISSING_BODIES = `SELECT COUNT(*) AS missing_count
     SELECT h.feed_id, MAX(h.updated_date) AS latest_updated
     FROM forecast_v2_search_hits h
     JOIN forecast_v2_monitor_runs r ON r.run_id = h.run_id
-    WHERE r.stream_id = 'G' AND h.created_at >= ?
+    JOIN forecast_v2_monitors m ON m.stream_id = r.stream_id
+    WHERE m.board_id = 48 AND h.created_at >= ?
     GROUP BY h.feed_id
   ) latest
   WHERE NOT EXISTS (
