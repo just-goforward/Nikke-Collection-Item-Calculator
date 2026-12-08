@@ -10,6 +10,7 @@ import { gameDayKey, gameDayStartMs } from "./gameDay.ts";
 import {
   type ExactSoloRaidCadence,
   estimateCertifiedSoloRounds,
+  type SoloRaidBlackoutPeriod,
   type SoloRaidRound,
 } from "./soloRaidCadence.ts";
 export const CERTIFIED_SUPPLY_VERSION = CURRENT_CERTIFIED_SNAPSHOT_VERSION;
@@ -141,6 +142,7 @@ export type CertifiedSupplyBuildInput = {
   }[];
   collaborationPeriods: readonly { effectiveFrom: string; effectiveUntil: string }[];
   confirmedRounds?: readonly SoloRaidRound[];
+  soloBlackoutPeriods?: readonly SoloRaidBlackoutPeriod[];
   historyCoverage?: CertifiedHistoryCoverage;
   sourceStatus?: CertifiedSourceStatus;
   sourceAuthority?: ForecastSourceAuthority;
@@ -283,6 +285,7 @@ export function transitionCertifiedSoloDelay(input: {
   asOf: string;
   sourceStatus: CertifiedSourceStatus;
   delayState?: CertifiedSoloDelayState;
+  blackoutPeriods?: readonly SoloRaidBlackoutPeriod[];
 }): CertifiedSoloDelayState {
   const previous = input.delayState;
   let offsetDays =
@@ -298,6 +301,7 @@ export function transitionCertifiedSoloDelay(input: {
     cadence: input.cadence,
     count: 1,
     offsetDays,
+    ...(input.blackoutPeriods?.length ? { blackoutPeriods: input.blackoutPeriods } : {}),
   }) as [ReturnType<typeof estimateCertifiedSoloRounds>[number]];
   const now = timestamp(input.asOf);
   if (input.sourceStatus === "healthy" && dateStart(first.startGameDate) <= now) {

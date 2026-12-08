@@ -1,7 +1,13 @@
 import { applyD1Migrations, reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, it } from "vitest";
+import { fromWire } from "../../../../shared/certifiedRational";
+import {
+  deriveCertifiedDailySupply,
+  viewCertifiedSupplySnapshot,
+} from "../../../../shared/certifiedSupply";
 import { publicationCandidate } from "../../../../shared/forecastPublication";
+import { OFFICIAL_SOLO_RAID_BLACKOUT_PERIODS } from "../../../../shared/soloRaidCadence";
 import { supplyForecastCandidateSchema } from "../../../../shared/supplyForecastCandidate";
 import { executeTestSql } from "../../../../shared/testD1Sql";
 import schema from "../../test-schema";
@@ -125,7 +131,7 @@ it("builds and validates a publication candidate when a future confirmed anchor 
     await db.prepare("INSERT INTO forecast_v2_calendar_heads VALUES(?,1)").bind(`solo${round}`).run();
   }
 
-  // Two periods: S43 ended >7 days ago, S44 is confirmed ahead, S45 is estimated inside the 57-day window, S46 falls past it.
+  // Two periods: S43 ended >7 days ago, S44 is confirmed ahead, S45 is estimated after Raid Rush inside the 57-day window, S46 falls past it.
   const atTwoPeriods = Date.parse("2026-12-08T00:51:00.000Z");
   expect(await runV2CandidateUnit(configuration, atTwoPeriods)).toEqual({ outcome: "built" });
   const twoPeriodPayload = await db
@@ -145,8 +151,8 @@ it("builds and validates a publication candidate when a future confirmed anchor 
       round: 45,
       segment: 1,
       scheduleStatus: "estimated",
-      effectiveFrom: "2027-01-07T03:00:00.000Z",
-      effectiveUntil: "2027-01-13T19:59:59.000Z",
+      effectiveFrom: "2027-01-28T03:00:00.000Z",
+      effectiveUntil: "2027-02-03T19:59:59.000Z",
     },
   ]);
   expect(await runV2CandidateUnit(configuration, atTwoPeriods)).toEqual({ outcome: "unchanged" });
@@ -199,4 +205,100 @@ it("builds and validates a publication candidate when a future confirmed anchor 
       effectiveUntil: "2027-02-03T19:59:59.000Z",
     },
   ]);
+}, 30_000);
+
+it("zeros regular solo raid rewards during the Raid Rush blackout while keeping S44, dispatch, shop, and weekly kits intact", async () => {
+  for (const [round, start, end] of [
+    [43, "2026-11-12T03:00:00.000Z", "2026-11-18T19:59:59.000Z"],
+    [44, "2026-12-10T03:00:00.000Z", "2026-12-16T19:59:59.000Z"],
+  ] as const) {
+    await db
+      .prepare(`INSERT INTO forecast_v2_post_versions VALUES(?,?,?,?,56,?,?,?)`)
+      .bind(String(round), String(round), start, "d".repeat(64), start, start, `Season ${round}`)
+      .run();
+    await db
+      .prepare(`INSERT INTO forecast_v2_calendar_revisions
+      (event_id,revision,kind,status,starts_at,ends_at,prediction_provenance_json,source_feed_ids_json,created_at)
+      VALUES(?,1,'solo','confirmed',?,?,?,?,?)`)
+      .bind(`solo${round}`, start, end, JSON.stringify({ round }), JSON.stringify([round]), start)
+      .run();
+    await db.prepare("INSERT INTO forecast_v2_calendar_heads VALUES(?,1)").bind(`solo${round}`).run();
+  }
+
+  const at = Date.parse("2026-12-08T00:51:00.000Z");
+  expect(await runV2CandidateUnit(configuration, at, { soloBlackoutPeriods: [] })).toEqual({
+    outcome: "built",
+  });
+  const unblockedPayload = await db
+    .prepare("SELECT payload_json FROM forecast_candidates ORDER BY rowid DESC LIMIT 1")
+    .first<string>("payload_json");
+  if (!unblockedPayload) throw new Error("expected baseline candidate");
+  const unblocked = publicationCandidate(JSON.parse(unblockedPayload));
+
+  expect(
+    await runV2CandidateUnit(configuration, at, {
+      soloBlackoutPeriods: OFFICIAL_SOLO_RAID_BLACKOUT_PERIODS,
+    }),
+  ).toEqual({ outcome: "built" });
+  const blackoutPayload = await db
+    .prepare("SELECT payload_json FROM forecast_candidates ORDER BY rowid DESC LIMIT 1")
+    .first<string>("payload_json");
+  if (!blackoutPayload) throw new Error("expected blackout candidate");
+  const blackout = publicationCandidate(JSON.parse(blackoutPayload));
+  expect(blackout.candidateId).not.toBe(unblocked.candidateId);
+
+  const inBlackout = (date: string) => date >= "2026-12-31" && date <= "2027-01-27";
+  const unblockedSnap = unblocked.certifiedSnapshot;
+  const blackoutSnap = blackout.certifiedSnapshot;
+  if (!unblockedSnap || !blackoutSnap) throw new Error("expected certified snapshots");
+
+  // Without blackout, phantom S45 rewards land inside 2027-01-07..01-13; with blackout, regular solo rewards are 0.
+  expect(
+    unblockedSnap.events.filter((e) => e.kind === "solo" && inBlackout(e.gameDate)),
+  ).toHaveLength(7);
+  expect(
+    blackoutSnap.events.filter((e) => e.kind === "solo" && inBlackout(e.gameDate)),
+  ).toHaveLength(0);
+
+  // S44 confirmed rewards and recurring dispatch/shop/weekly-kits across the blackout stay identical.
+  expect(blackoutSnap.events.filter((e) => e.kind === "solo" && e.round === 44)).toEqual(
+    unblockedSnap.events.filter((e) => e.kind === "solo" && e.round === 44),
+  );
+  for (const kind of ["dispatch", "shop", "weekly-kits"] as const) {
+    expect(blackoutSnap.events.filter((e) => e.kind === kind && inBlackout(e.gameDate))).toEqual(
+      unblockedSnap.events.filter((e) => e.kind === kind && inBlackout(e.gameDate)),
+    );
+  }
+
+  // Over the 14-day window starting 2026-12-25, removing phantom S45 strictly reduces expected gain.
+  const sum14Days = (snap: typeof blackoutSnap, asOfIso: string) => {
+    const viewed = viewCertifiedSupplySnapshot(snap, asOfIso);
+    const days = deriveCertifiedDailySupply(viewed).filter((d) => d.offset >= 0 && d.offset <= 14);
+    const total: [number, number, number] = [0, 0, 0];
+    for (const day of days) {
+      for (const k of [0, 1, 2] as const) {
+        const rat = fromWire(day.expectedGain[k]);
+        total[k] += Number(rat.n) / Number(rat.d);
+      }
+    }
+    return { viewed, days, total };
+  };
+
+  const dec25Unblocked = sum14Days(unblockedSnap, "2026-12-25T03:00:00.000Z");
+  const dec25Blackout = sum14Days(blackoutSnap, "2026-12-25T03:00:00.000Z");
+  expect(dec25Blackout.total[0]).toBeLessThan(dec25Unblocked.total[0]);
+  expect(dec25Blackout.total[1]).toBeLessThan(dec25Unblocked.total[1]);
+  expect(dec25Blackout.total[2]).toBeLessThan(dec25Unblocked.total[2]);
+
+  // Mid-blackout aging (2027-01-10): S45 stays at 2027-01-28 without entering overdue waiting status,
+  // and all 15 days in the H14 horizon (2027-01-10..01-24) contain zero solo events.
+  const jan10Blackout = sum14Days(blackoutSnap, "2027-01-10T03:00:00.000Z");
+  expect(jan10Blackout.viewed.delayState.offsetDays).toBe(0);
+  expect(jan10Blackout.viewed.soloRounds.find((r) => r.round === 45)).toMatchObject({
+    startGameDate: "2027-01-28",
+    status: "estimated",
+  });
+  expect(
+    jan10Blackout.days.flatMap((d) => d.events).filter((e) => e.kind === "solo"),
+  ).toHaveLength(0);
 }, 30_000);

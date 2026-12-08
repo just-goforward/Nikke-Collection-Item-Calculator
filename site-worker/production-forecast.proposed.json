@@ -13,8 +13,8 @@
     "solverVersion": "certified-exact-rust-wasm-v1",
     "lawVersion": "documented-physical-supply-v2",
     "wasmHash": "c1616d1de370bded1901299901feb60cbe2387cc412edaf4ef7099dcc63a5632",
-    "codeHash": "f2327fa9f8e399628974556de0f56ec50acea1fe8154d0e0a601ff1ec367bcd0",
-    "cacheNamespace": "certified-staging-v4:f2327fa9f8e399628974556de0f56ec50acea1fe8154d0e0a601ff1ec367bcd0",
+    "codeHash": "cc7baae4b5d66eb48d40d4154800421e17299755c521cb246d3113d418454466",
+    "cacheNamespace": "certified-staging-v4:cc7baae4b5d66eb48d40d4154800421e17299755c521cb246d3113d418454466",
     "sessionNamespace": "collection-certified-staging-v4",
     "diagnosticsEnvironment": "staging",
     "recoveryEnvironment": "staging"

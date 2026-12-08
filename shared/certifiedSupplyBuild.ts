@@ -25,6 +25,7 @@ import {
 import { forecastVersionsForSnapshot } from "./certifiedVersionPolicy.ts";
 import { gameDayKey, gameDayStartCeilMs, gameDayStartMs } from "./gameDay.ts";
 import {
+  deferSoloRaidWindowPastBlackouts,
   deriveExactSoloRaidCadence,
   type ExactSoloRaidCadence,
   estimateCertifiedSoloRounds,
@@ -108,6 +109,9 @@ function announcementRound(
       cadence: state.cadence,
       count: 12,
       offsetDays,
+      ...(input.soloBlackoutPeriods?.length
+        ? { blackoutPeriods: input.soloBlackoutPeriods }
+        : {}),
     }),
   ];
   return linkCertifiedSoloAnnouncement(candidates, date);
@@ -194,6 +198,9 @@ function soloLedger(input: CertifiedSupplyBuildInput, window: BuildWindow, state
     asOf: input.asOf,
     sourceStatus: window.sourceStatus,
     ...(input.delayState ? { delayState: input.delayState } : {}),
+    ...(input.soloBlackoutPeriods?.length
+      ? { blackoutPeriods: input.soloBlackoutPeriods }
+      : {}),
   });
   const previousOffset =
     input.delayState?.anchorRound === anchor.round ? input.delayState.offsetDays : 0;
@@ -214,6 +221,9 @@ function soloLedger(input: CertifiedSupplyBuildInput, window: BuildWindow, state
     cadence,
     count,
     offsetDays: delayState.offsetDays,
+    ...(input.soloBlackoutPeriods?.length
+      ? { blackoutPeriods: input.soloBlackoutPeriods }
+      : {}),
   });
   const soloRounds = state.known.map((entry) => confirmedLedgerRound(entry, state.associations));
   for (const estimate of estimates) {
@@ -243,6 +253,9 @@ function medianSoloLedger(
     previousStart: period.effectiveFrom,
     previousEnd: period.segments?.[0]?.effectiveUntil ?? period.effectiveUntil,
     asOf: input.asOf,
+    ...(input.soloBlackoutPeriods?.length
+      ? { blackoutPeriods: input.soloBlackoutPeriods }
+      : {}),
   });
   const { primary, secondary } = prediction;
   state.cadence = {
@@ -251,11 +264,22 @@ function medianSoloLedger(
     medianDays: primary.intervalDays,
   };
   const soloRounds = state.known.map((entry) => confirmedLedgerRound(entry, state.associations));
+  const duration = timestamp(primary.end) - timestamp(primary.start);
+  let nextStart = timestamp(primary.start);
   for (let index = 0; ; index += 1) {
-    const shift = index * primary.intervalDays * DAY_MS;
-    const start = timestamp(primary.start) + shift;
+    if (index > 0) {
+      nextStart += primary.intervalDays * DAY_MS;
+      if (input.soloBlackoutPeriods?.length) {
+        nextStart = deferSoloRaidWindowPastBlackouts(
+          nextStart,
+          nextStart + duration,
+          input.soloBlackoutPeriods,
+        ).start;
+      }
+    }
+    const start = nextStart;
     if (start >= window.until) break;
-    const end = timestamp(primary.end) + shift;
+    const end = start + duration;
     const startGameDate = gameDayKey(start);
     const endGameDate = gameDayKey(gameDayStartCeilMs(end));
     const sourceIds = [

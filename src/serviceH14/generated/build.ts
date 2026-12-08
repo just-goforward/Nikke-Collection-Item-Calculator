@@ -3,7 +3,7 @@ export const SERVICE_H14_BUILD = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "d7116029fef79b8059e8518dcde013394a9d9923b34350156feb1719d02fd439",
+  "codeHash": "6f52a1bf6b6c813b2da78aed50cb18acbb2f7d3776e53f358951aaec5a7df857",
   "nativeSourceHash": "77cb3aa74845b709286b0472a08e326834d7bd10db369ce99d79ad54ffe27b87",
   "exactWasmHash": "1fa8a07f9fee6523c12449b920ff3579e02181c22f01b89f9bceba3781355365",
   "sourceManifest": [
@@ -633,7 +633,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "shared/certifiedSupplyBuild.ts",
-      "sha256": "45e5dbb2dd6c89ce5df113c7a9c3c80ef0c5ff5256e18b19a3501727fbba8557"
+      "sha256": "f82ff8fe70a1a065f6e99016081331b63146b1a1cd9a82ce34901df66a1b8534"
     },
     {
       "path": "shared/certifiedSupplyCoherence.ts",
@@ -645,7 +645,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "shared/certifiedSupplyModel.ts",
-      "sha256": "b353b36a3050202417461d3a538a612fcd6965f69ca56e1fd8e4ad980a9749a8"
+      "sha256": "17db9b1943b6b50f10cf9d54a7ec4c9503bcd0c82049d673c41e97070dc1e4d8"
     },
     {
       "path": "shared/certifiedSupplyValidation.ts",
@@ -689,7 +689,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "shared/generated/certifiedEngineBuild.ts",
-      "sha256": "9387d1b80a58ceea7034009b2dbc591a8cc0b728ad62ffb5e9f4d75b4df5ab97"
+      "sha256": "0432cbb60a971f4e6a5712cf50049ec9e1850c603adc354dc4ad4249062b864b"
     },
     {
       "path": "shared/generated/certifiedForecastAuthority.ts",
@@ -745,7 +745,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "shared/soloRaidCadence.ts",
-      "sha256": "18ce2ac8d1db8de2192a3d722955d5717adcddfebded5940849ccbf1c4b58386"
+      "sha256": "c711f6963a9acba87c3964d5e69cae5b67de0dc412bb7b162787f7e6e39366e2"
     },
     {
       "path": "shared/solverRecoveryContract.ts",
@@ -769,7 +769,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "site-worker/production-forecast.proposed.json",
-      "sha256": "5122737a637417b462aba014ac2efdd6e6a2bfd0d982851c95e74e0963af49e5"
+      "sha256": "ecfe0446824346f37ac46c81035afb9abc14e28aaa4e9cd91f66b633f15a53ac"
     },
     {
       "path": "src/App.tsx",
