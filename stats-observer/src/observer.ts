@@ -1,6 +1,8 @@
 import { errorCode, persistedErrorCode } from "../../shared/errorCodes";
+import { GAME_DAY_MS, gameDayStartMs } from "../../shared/gameDay";
 import {
   assertUsageAllowed,
+  operationAllowed,
   readUsageGuardEvidence,
   UsageGuardError,
 } from "../../shared/usageGuard";
@@ -11,17 +13,20 @@ import {
   failRun,
   finishRun,
   initializeBaseline,
-  isBaselineInitialized,
   markAlertRetry,
   markAlertSent,
+  readObserverState,
   recordDeltaStatement,
   resolveProvenAlertStatement,
+  resolveQuietAlertsStatement,
   sourceCursorStatement,
   touchPollStatement,
   updateSourceCursorStatement,
 } from "./db";
 import { DiscordObserverError, deliverAlert } from "./discord";
 import {
+  ALERTABLE_DELIVERY_AGE_BUCKETS,
+  ALERTABLE_DELIVERY_ATTEMPT_BUCKETS,
   deliveryObservation,
   failureObservation,
   observerIntegrityObservation,
@@ -37,6 +42,7 @@ import type {
 } from "./types";
 
 const OVERLAP_SECONDS = 35 * 60;
+const SOURCE_ROW_CAP = 500;
 
 export async function runObserver(
   env: StatsObserverEnv,
@@ -56,7 +62,9 @@ export async function runObserver(
       throw new UsageGuardError("hard_stop");
     }
     const guard = await readUsageGuardEvidence(env.GUARD_DB);
-    const baseline = await isBaselineInitialized(env);
+    const quietStartMs = gameDayStartMs(nowMs) - 2 * GAME_DAY_MS;
+    const quietStart = new Date(quietStartMs).toISOString();
+    const { baseline, hasQuietCandidates } = await readObserverState(env, quietStart);
     const observations = await readObservations(
       env,
       baseline ? Math.floor(nowMs / 1_000) - OVERLAP_SECONDS : 0,
@@ -67,10 +75,7 @@ export async function runObserver(
         observation,
         canonicalIdentity: canonicalIdentity(observation.identity),
         rowHash: await hashIdentity(observation.identity),
-        fingerprint: await hashIdentity({
-          environment: env.ENVIRONMENT,
-          ...observation.fingerprintIdentity,
-        }),
+        fingerprint: await hashFingerprint(env.ENVIRONMENT, observation),
       })),
     );
 
@@ -224,9 +229,28 @@ export async function runObserver(
     const recoveryStatements = [...provenRecoveries].map((fingerprint) =>
       resolveProvenAlertStatement(env, fingerprint, now),
     );
+    const quietStatements: D1PreparedStatement[] = [];
+    if (
+      hasQuietCandidates &&
+      operationAllowed(guard.action, "statistics_write") &&
+      !(await hasStatisticsWriteSuppression(env, quietStartMs, now))
+    ) {
+      const recentAggregates = await readAggregateObservations(env, quietStartMs / 1_000, {
+        alertableDeliveryOnly: true,
+      });
+      if (recentAggregates !== null) {
+        const active = new Set(pending.keys());
+        const fingerprints = await Promise.all(
+          recentAggregates.map((observation) => hashFingerprint(env.ENVIRONMENT, observation)),
+        );
+        for (const fingerprint of fingerprints) active.add(fingerprint);
+        quietStatements.push(resolveQuietAlertsStatement(env, quietStart, active, now));
+      }
+    }
     await env.OBSERVER_DB.batch([
       ...deltaStatements,
       ...recoveryStatements,
+      ...quietStatements,
       ...cursorStatements,
       touchPollStatement(env, now),
     ]);
@@ -278,8 +302,60 @@ async function mergeIntegrity(
   environment: string,
   observation: SourceObservation,
 ) {
-  const fingerprint = await hashIdentity({ environment, ...observation.fingerprintIdentity });
+  const fingerprint = await hashFingerprint(environment, observation);
   mergeDelta(pending, fingerprint, observation, 1);
+}
+
+async function hasStatisticsWriteSuppression(
+  env: StatsObserverEnv,
+  quietStartMs: number,
+  now: string,
+) {
+  // A guard action recorded before the boundary can still block writes after it.
+  const historyStart = new Date(quietStartMs - 120 * 60_000).toISOString();
+  const match = await env.GUARD_DB.prepare(
+    `SELECT 1 FROM usage_guard_runs
+     WHERE started_at >= ? AND started_at <= ?
+       AND effective_action IN ('disable_statistics_writes', 'hard_stop')
+     LIMIT 1`,
+  ).bind(historyStart, now).first();
+  return match !== null;
+}
+
+async function readAggregateObservations(
+  env: StatsObserverEnv,
+  cutoff: number,
+  { alertableDeliveryOnly = false } = {},
+) {
+  const read = <T>(table: string, predicate = "", ...values: string[]) =>
+    env.STATS_DB.prepare(
+      `SELECT * FROM ${table} WHERE last_seen >= ?${predicate} ORDER BY last_seen ASC LIMIT ?`,
+    )
+      .bind(cutoff, ...values, SOURCE_ROW_CAP + 1)
+      .all<T>();
+  const deliveryPredicate = alertableDeliveryOnly
+    ? " AND (age_bucket IN (?, ?) OR attempts_bucket IN (?, ?))"
+    : "";
+  const deliveryBuckets = alertableDeliveryOnly
+    ? [...ALERTABLE_DELIVERY_AGE_BUCKETS, ...ALERTABLE_DELIVERY_ATTEMPT_BUCKETS]
+    : [];
+  const [failures, rejections, delivery] = await Promise.all([
+    read<FailureAggregateRow>("solver_failure_aggregates_game_day"),
+    read<RejectionAggregateRow>("stats_submission_rejection_aggregates_game_day"),
+    read<DeliveryAggregateRow>(
+      "stats_delivery_health_aggregates_game_day",
+      deliveryPredicate,
+      ...deliveryBuckets,
+    ),
+  ]);
+  if ([failures, rejections, delivery].some(({ results }) => results.length > SOURCE_ROW_CAP)) {
+    return null;
+  }
+  return [
+    ...failures.results.map(failureObservation),
+    ...rejections.results.map(rejectionObservation),
+    ...delivery.results.map(deliveryObservation),
+  ];
 }
 
 async function readObservations(
@@ -287,29 +363,8 @@ async function readObservations(
   cutoff: number,
   guard: Awaited<ReturnType<typeof readUsageGuardEvidence>>,
 ) {
-  const predicate = "WHERE last_seen >= ?";
-  const bind = <T>(query: string) => {
-    return env.STATS_DB.prepare(query).bind(cutoff).all<T>();
-  };
-  const [failures, rejections, delivery] = await Promise.all([
-    bind<FailureAggregateRow>(
-      `SELECT * FROM solver_failure_aggregates_game_day ${predicate} ORDER BY last_seen ASC LIMIT 501`,
-    ),
-    bind<RejectionAggregateRow>(
-      `SELECT * FROM stats_submission_rejection_aggregates_game_day ${predicate} ORDER BY last_seen ASC LIMIT 501`,
-    ),
-    bind<DeliveryAggregateRow>(
-      `SELECT * FROM stats_delivery_health_aggregates_game_day ${predicate} ORDER BY last_seen ASC LIMIT 501`,
-    ),
-  ]);
-  const failureRows = boundedRows(failures.results);
-  const rejectionRows = boundedRows(rejections.results);
-  const deliveryRows = boundedRows(delivery.results);
-  const observations: SourceObservation[] = [
-    ...failureRows.map(failureObservation),
-    ...rejectionRows.map(rejectionObservation),
-    ...deliveryRows.map(deliveryObservation),
-  ];
+  const observations = await readAggregateObservations(env, cutoff);
+  if (observations === null) throw new Error("observer_source_overflow");
 
   const scriptName =
     env.ENVIRONMENT === "production" ? "collection-kit-stats" : "collection-kit-stats-staging";
@@ -340,11 +395,6 @@ async function readObservations(
     );
   }
   return observations;
-}
-
-function boundedRows<T>(rows: T[] | undefined) {
-  if ((rows?.length ?? 0) > 500) throw new Error("observer_source_overflow");
-  return rows ?? [];
 }
 
 function mergeDelta(
@@ -392,10 +442,14 @@ async function flushAlerts(env: StatsObserverEnv, now: string, fetchImpl?: typeo
       const nextSendAt = retryable
         ? new Date(Date.parse(now) + (retryAfterMs ?? 5 * 60_000)).toISOString()
         : null;
-      await markAlertRetry(env, alert.fingerprint, observerPersistedErrorCode(error), nextSendAt);
+      await markAlertRetry(env, alert, observerPersistedErrorCode(error), nextSendAt);
     }
   }
   return alerts.length;
+}
+
+function hashFingerprint(environment: string, observation: SourceObservation) {
+  return hashIdentity({ environment, ...observation.fingerprintIdentity });
 }
 
 async function hashIdentity(identity: Record<string, string | number>) {

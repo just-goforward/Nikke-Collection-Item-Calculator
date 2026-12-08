@@ -2,6 +2,7 @@ import { applyD1Migrations, reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeTestSql } from "../../../../shared/testD1Sql";
+import { upsertOpsAlert, type OpsEnvironment } from "../../ops";
 import schemaSql from "../../test-schema";
 import type { Metadata } from "./client";
 import { IngestFailure } from "./client";
@@ -13,10 +14,11 @@ import {
   budget,
   count,
   hits,
+  runs,
   seedBudget,
   state,
 } from "./test-support/v2-db";
-import { advanceScan, startScan } from "./traversal";
+import { advanceScan, startScan, type Scan } from "./traversal";
 
 const db = env.FORECAST_DB;
 const now = Date.parse("2026-10-18T03:00:00.000Z");
@@ -28,12 +30,21 @@ const row = (feedId: number, createdAt: string): Metadata => ({
   updatedAt: createdAt,
 });
 
-async function insertRun(runId: string, stream = "A") {
+async function insertRun(runId: string, stream = "A", kind: Scan["kind"] = "new", generation = 1) {
   await db
     .prepare(`INSERT INTO forecast_v2_monitor_runs(run_id,stream_id,generation,kind,status,started_at)
-    VALUES(?,?,1,'new','running',?)`)
-    .bind(runId, stream, at(0))
+    VALUES(?,?,?,?,'running',?)`)
+    .bind(runId, stream, generation, kind, at(0))
     .run();
+}
+
+async function alertRows() {
+  return (
+    await db
+      .prepare(`SELECT alert_key,state,resolved_at,last_sent_at,recovery_sent_at,next_send_at
+        FROM forecast_ops_alerts ORDER BY alert_key`)
+      .all<{ alert_key: string; state: string }>()
+  ).results;
 }
 
 beforeEach(async () => {
@@ -72,22 +83,42 @@ describe("T03 leases", () => {
     expect((await state(db, "A")).lease_owner).toBeNull();
   });
 
-  it("fences page commits of an owner whose lease was taken over", async () => {
-    const store = new MonitorStore(db);
-    await insertRun("r1");
-    const stale = (await store.acquire("A", now))!;
-    await store.acquire("A", now + 120_000);
-    const scan = advanceScan(
-      startScan({ createdAt: at(-86_400_000), feedIds: [] }),
-      [row(2, at(-1000)), row(1, at(-90_000_000))],
-      "A",
-    );
-    await expect(store.commitPage(stale, "r1", scan, now + 1000)).rejects.toMatchObject({
-      code: "lease_lost",
-    });
-    expect(await hits(db)).toEqual([]);
-    expect(await boundary(db, "A")).toEqual({ createdAt: null, feedIds: [] });
-  });
+  it.each(["expired", "taken over"] as const)(
+    "fences page and alert writes when the lease is %s",
+    async (loss) => {
+      const store = new MonitorStore(db, "staging");
+      await insertRun("r1");
+      const stale = (await store.acquire("A", now))!;
+      await store.alert("A", "http_500", now);
+      await store.alert("A", "boundary_reseeded", now);
+      const before = await alertRows();
+      const committingStore =
+        loss === "expired"
+          ? store
+          : new MonitorStore(
+              {
+                prepare: db.prepare.bind(db),
+                async batch(writes: D1PreparedStatement[]) {
+                  expect(await store.acquire("A", now + 120_000)).not.toBeNull();
+                  return db.batch(writes);
+                },
+              } as D1Database,
+              "staging",
+            );
+      const scan = advanceScan(
+        startScan({ createdAt: at(-86_400_000), feedIds: [] }),
+        [row(2, at(-1000)), row(1, at(-90_000_000))],
+        "A",
+      );
+      const commitTime = now + (loss === "expired" ? 120_000 : 1000);
+      await expect(committingStore.commitPage(stale, "r1", scan, commitTime)).rejects.toMatchObject({
+        code: "lease_lost",
+      });
+      expect(await hits(db)).toEqual([]);
+      expect(await boundary(db, "A")).toEqual({ createdAt: null, feedIds: [] });
+      expect(await alertRows()).toEqual(before);
+    },
+  );
 
   it("fences budget reservations by lease", async () => {
     const store = new MonitorStore(db);
@@ -158,9 +189,9 @@ describe("T03 request budget", () => {
 });
 
 describe("T03 holds", () => {
-  it("counts consecutive holds, alerts from the third, and resets on completion", async () => {
+  it("counts holds, alerts from the third, and resets holds and resolves alerts on completion", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const store = new MonitorStore(db);
+    const store = new MonitorStore(db, "staging");
     await insertRun("r1");
     const lease = (await store.acquire("A", now))!;
     await store.hold(lease, "http_500", now);
@@ -174,14 +205,192 @@ describe("T03 holds", () => {
       reason: "page_cap",
       holds: 3,
     });
+    await store.alert("A", "bootstrap_cutoff", now);
+    await store.alert("A", "http_500", now);
+    await db
+      .prepare("UPDATE forecast_ops_alerts SET last_sent_at=? WHERE alert_key=?")
+      .bind(at(0), "forecast-v2:staging:A:page_cap")
+      .run();
     const scan = advanceScan(
       startScan({ createdAt: at(-86_400_000), feedIds: [] }),
       [row(1, at(-90_000_000))],
       "A",
     );
-    await store.commitPage(lease, "r1", scan, now);
+    await store.commitPage(lease, "r1", scan, now + 1000);
     expect((await state(db, "A")).consecutive_holds).toBe(0);
     expect(await count(db, "forecast_v2_search_hits")).toBe(0);
+    expect(await alertRows()).toEqual(
+      ["bootstrap_cutoff", "http_500", "page_cap"].map((reason) => ({
+        alert_key: `forecast-v2:staging:A:${reason}`,
+        state: "resolved",
+        resolved_at: at(1000),
+        last_sent_at: reason === "page_cap" ? at(0) : null,
+        recovery_sent_at: null,
+        next_send_at: at(1000),
+      })),
+    );
+  });
+
+  it.each(["running", "held"] as const)("keeps alerts and hold counts on a %s page", async (status) => {
+    const store = new MonitorStore(db, "staging");
+    await insertRun("r1");
+    const lease = (await store.acquire("A", now))!;
+    await store.hold(lease, "missing_boundary", now);
+    const scan = startScan({ createdAt: at(-86_400_000), feedIds: ["1"] });
+    await store.commitPage(
+      lease,
+      "r1",
+      { ...scan, page: 1, status, reason: status === "held" ? "missing_boundary" : null },
+      now + 1000,
+    );
+    expect((await state(db, "A")).consecutive_holds).toBe(1);
+    expect(await alertRows()).toMatchObject([
+      { alert_key: "forecast-v2:staging:A:missing_boundary", state: "open", resolved_at: null },
+    ]);
+  });
+
+  it.each(["new", "edit"] as const)("resolves only eligible alerts on %s completion", async (kind) => {
+    const store = new MonitorStore(db, "staging");
+    await insertRun("r1", "C-open", kind);
+    const lease = (await store.acquire("C-open", now))!;
+    const recoverable = [
+      "forecast-v2:staging:C-open:budget_unexplained",
+      "forecast-v2:staging:C-open:http_507",
+      "forecast-v2:staging:C-open:invalid_response",
+    ];
+    const untouched = [
+      "forecast-v2:staging:C-open:rules_failed",
+      "forecast-v2:staging:C-open:budget_exhausted",
+      "forecast-v2:staging:C-open:detail_body",
+      "forecast-v2:staging:C-open:future_reason",
+      "forecast-v2:staging:C-open:rules_attempts_exhausted",
+      "forecast-v2:staging:C-open:attempts_exhausted",
+      "forecast-v2:staging:C-open:metadata_attempts_exhausted",
+      "forecast-v2:staging:C-reopen:timeout",
+      "forecast-v2:staging:B:timeout",
+      "forecast-v2:staging:budget:metadata:2026-10-18",
+      "v2-candidate:staging:C-open:timeout",
+      "v2-reconciliation:staging:C-open:timeout",
+      "grant_options_staging",
+    ];
+    const fixtures: [string, OpsEnvironment][] = [
+      ...[...recoverable, ...untouched].map((key): [string, OpsEnvironment] => [key, "staging"]),
+      ["forecast-v2:production:C-open:timeout", "production"],
+      ["forecast-v2:staging:C-open:timeout", "production"],
+    ];
+    for (const [alertKey, environment] of fixtures) {
+      await upsertOpsAlert(db, {
+        alertKey,
+        environment,
+        severity: "warning",
+        component: "collector",
+        errorCode: alertKey.split(":").at(-1)!,
+        nowMs: now,
+      });
+    }
+    const scan = advanceScan(
+      startScan({ createdAt: at(-86_400_000), feedIds: [] }, kind),
+      [],
+      "C-open",
+    );
+    await store.commitPage(lease, "r1", scan, now + 1000);
+    expect(Object.fromEntries((await alertRows()).map((row) => [row.alert_key, row.state]))).toEqual(
+      Object.fromEntries(
+        fixtures.map(([key]) => [key, recoverable.includes(key) ? "resolved" : "open"]),
+      ),
+    );
+  });
+
+  it("keeps boundary alerts open after an edit scan and closes them after a new scan", async () => {
+    const store = new MonitorStore(db, "staging");
+    await insertRun("edit", "A", "edit");
+    await insertRun("new", "A", "new", 2);
+    const lease = (await store.acquire("A", now))!;
+    await store.alert("A", "boundary_reseeded", now);
+    await store.alert("A", "missing_boundary", now);
+    await db.prepare("UPDATE forecast_ops_alerts SET last_sent_at=?").bind(at(0)).run();
+    const before = await alertRows();
+
+    const editScan = advanceScan(
+      startScan({ createdAt: at(-14 * 86_400_000), feedIds: [] }, "edit"),
+      [],
+      "A",
+    );
+    await store.commitPage(lease, "edit", editScan, now + 1000);
+    expect(await alertRows()).toEqual(before);
+
+    const createdAt = at(-86_400_000);
+    const newScan = advanceScan(startScan({ createdAt, feedIds: ["2"] }), [row(2, createdAt)], "A");
+    await store.commitPage(lease, "new", newScan, now + 2000);
+    expect(await alertRows()).toEqual([
+      {
+        alert_key: "forecast-v2:staging:A:boundary_reseeded",
+        state: "resolved",
+        resolved_at: at(2000),
+        last_sent_at: at(0),
+        recovery_sent_at: at(2000),
+        next_send_at: at(2000),
+      },
+      {
+        alert_key: "forecast-v2:staging:A:missing_boundary",
+        state: "resolved",
+        resolved_at: at(2000),
+        last_sent_at: at(0),
+        recovery_sent_at: null,
+        next_send_at: at(2000),
+      },
+    ]);
+  });
+
+  it.each(["kind", "status"] as const)(
+    "keeps a stream alert open if the run's persisted %s does not match completion",
+    async (mismatch) => {
+      const store = new MonitorStore(db, "staging");
+      await insertRun("r1", "A", mismatch === "kind" ? "edit" : "new");
+      const lease = (await store.acquire("A", now))!;
+      await store.alert("A", "http_500", now);
+      const before = await alertRows();
+      if (mismatch === "status")
+        await db
+          .prepare(`CREATE TRIGGER test_hold_run AFTER UPDATE OF status ON forecast_v2_monitor_runs
+          WHEN NEW.status = 'completed'
+          BEGIN UPDATE forecast_v2_monitor_runs SET status = 'held' WHERE run_id = NEW.run_id; END`)
+          .run();
+
+      const scan = advanceScan(startScan({ createdAt: at(-86_400_000), feedIds: [] }), [], "A");
+      const commit = store.commitPage(lease, "r1", scan, now + 1000);
+      if (mismatch === "status") {
+        await expect(commit).rejects.toMatchObject({ code: "page_run_not_written" });
+      } else {
+        await commit;
+      }
+      expect(await alertRows()).toEqual(before);
+    },
+  );
+
+  it("rolls back scan completion if alert resolution fails", async () => {
+    const store = new MonitorStore(db, "staging");
+    await insertRun("r1");
+    const lease = (await store.acquire("A", now))!;
+    await store.hold(lease, "missing_boundary", now);
+    await db
+      .prepare(`CREATE TRIGGER test_fail_alert_resolution BEFORE UPDATE ON forecast_ops_alerts
+        WHEN NEW.state = 'resolved' BEGIN SELECT RAISE(ABORT, 'test_alert_resolution_failure'); END`)
+      .run();
+    const scan = advanceScan(
+      startScan({ createdAt: at(-86_400_000), feedIds: [] }),
+      [row(2, at(-1000))],
+      "A",
+    );
+    await expect(store.commitPage(lease, "r1", scan, now + 1000)).rejects.toThrow(
+      "test_alert_resolution_failure",
+    );
+    expect((await state(db, "A")).consecutive_holds).toBe(1);
+    expect(await runs(db, "A")).toMatchObject([{ status: "running" }]);
+    expect(await hits(db)).toEqual([]);
+    expect(await alertRows()).toMatchObject([
+      { alert_key: "forecast-v2:staging:A:missing_boundary", state: "open" },
+    ]);
   });
 });
 
