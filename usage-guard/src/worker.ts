@@ -11,7 +11,7 @@ import {
   QUOTA_ACTIONS,
 } from "../../shared/d1QuotaEvidence.ts";
 import { errorCode, persistedErrorCode } from "../../shared/errorCodes.ts";
-import { effectiveUsageGuardAction, sha256Hex } from "../../shared/usageGuard.ts";
+import { evaluateUsageGuardStatus, sha256Hex } from "../../shared/usageGuard.ts";
 import type { StoredGuardState, StoredSnapshot, UsageGuardEnv } from "./types";
 
 const SIX_HOURS_MS = 6 * 60 * 60 * 1_000;
@@ -41,12 +41,9 @@ export default {
       return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
     }
     const state = await readState(env.GUARD_DB);
-    const latestRun = await env.GUARD_DB.prepare(
-      `SELECT status, started_at, finished_at, error_code, effective_action
-       FROM usage_guard_runs ORDER BY started_at DESC LIMIT 1`,
-    ).first<Record<string, unknown>>();
-    const effectiveAction = state
-      ? effectiveUsageGuardAction(
+    const { latestRun, consecutiveFailures } = await recentRunHealth(env.GUARD_DB);
+    const status = state
+      ? evaluateUsageGuardStatus(
           {
             action: parseAction(state.action),
             observedAt: state.observed_at,
@@ -56,13 +53,19 @@ export default {
           },
           Date.now(),
         )
-      : "hard_stop";
+      : null;
+    const effectiveAction = status?.effectiveAction ?? "hard_stop";
     return Response.json(
       {
         ok: state !== null && latestRun?.["status"] === "completed",
         environment: env.ENVIRONMENT,
         deploymentSha: env.DEPLOY_SHA,
         effectiveAction,
+        degradationReason: status?.degradationReason ?? "time_contract_invalid",
+        telemetryAgeMinutes: status?.ageMinutes ?? null,
+        telemetryWarning: status?.telemetryWarning ?? false,
+        telemetryOnlyDegraded: status?.telemetryOnlyDegraded ?? false,
+        consecutiveFailures,
         state: state
           ? {
               action: effectiveAction,
@@ -113,13 +116,19 @@ export async function runUsageGuard(env: UsageGuardEnv, scheduledTime: number) {
     // The column takes the registry's persisted output (a registered code or `D1_ERROR`);
     // the log keeps the diagnostic output, which may also be a fixed runtime error name.
     // Neither ever carries the message.
-    await env.GUARD_DB.prepare(
-      `UPDATE usage_guard_runs
-       SET finished_at = ?, status = 'failure', error_code = ?
-       WHERE run_id = ?`,
-    )
-      .bind(new Date().toISOString(), persistedErrorCode(error, "usage_guard"), runId)
-      .run();
+    const code = persistedErrorCode(error, "usage_guard");
+    try {
+      await env.GUARD_DB.prepare(
+        `UPDATE usage_guard_runs
+         SET finished_at = ?, status = 'failure', error_code = ?
+         WHERE run_id = ?`,
+      )
+        .bind(new Date().toISOString(), code, runId)
+        .run();
+      await warnOnTelemetryFailure(env, runId, `Error: ${code}`);
+    } catch (reportError) {
+      logFailureReportingError(reportError);
+    }
     console.error(
       JSON.stringify({
         event: "usage_guard_failure",
@@ -129,6 +138,52 @@ export async function runUsageGuard(env: UsageGuardEnv, scheduledTime: number) {
     );
     throw error;
   }
+}
+
+async function recentRunHealth(db: D1Database) {
+  const { results } = await db.prepare(
+    `SELECT status, started_at, finished_at, error_code, effective_action
+     FROM usage_guard_runs ORDER BY started_at DESC, rowid DESC LIMIT 3`,
+  ).all<{ status: string }>();
+  let consecutiveFailures = 0;
+  for (const run of results) {
+    if (run.status !== "failure") break;
+    consecutiveFailures++;
+  }
+  return { latestRun: results[0] ?? null, consecutiveFailures };
+}
+
+function logFailureReportingError(error: unknown) {
+  console.warn(JSON.stringify({
+    event: "usage_guard_failure_reporting_failed",
+    errorCode: persistedErrorCode(error, "usage_guard"),
+  }));
+}
+
+async function warnOnTelemetryFailure(env: UsageGuardEnv, runId: string, reason: string) {
+  const { consecutiveFailures } = await recentRunHealth(env.GUARD_DB);
+  const observedAt = await env.GUARD_DB.prepare(
+    "SELECT observed_at FROM usage_guard_state WHERE singleton_id = 1",
+  ).first<string>("observed_at");
+  const now = Date.now();
+  const age = observedAt ? now - Date.parse(observedAt) : NaN;
+  if (consecutiveFailures < 2 && !(age >= THIRTY_MINUTES_MS)) return;
+  // Claim the cooldown before sending so overlapping failures and Discord errors cannot fan out.
+  const claim = await env.GUARD_DB.prepare(
+    `UPDATE usage_guard_runs SET alert_status = 'pending'
+     WHERE run_id = ? AND status = 'failure' AND NOT EXISTS (
+       SELECT 1 FROM usage_guard_runs WHERE started_at > ? AND status = 'failure'
+         AND alert_status IS NOT NULL AND alert_status <> 'unchanged'
+     )`,
+  ).bind(runId, new Date(now - THIRTY_MINUTES_MS).toISOString()).run();
+  if (!claim.meta.changes) return;
+  const alertStatus = await sendGuardAlert(env, {
+    title: "Usage Guard telemetry warning",
+    description: `Consecutive failures (last 3): ${consecutiveFailures}\nLast observation age (minutes): ${Number.isFinite(age) ? Math.floor(age / 60_000) : "unknown"}\n${reason}`,
+    color: 0xf1c40f,
+  });
+  await env.GUARD_DB.prepare("UPDATE usage_guard_runs SET alert_status = ? WHERE run_id = ?")
+    .bind(alertStatus, runId).run();
 }
 
 export async function recordSuccessfulEvaluation(
@@ -179,6 +234,10 @@ export async function recordSuccessfulEvaluation(
   const decision = results[1]?.results[0] as
     | { status: string; effective_action: CloudflareQuotaAction; alert_status: string }
     | undefined;
+  if (decision?.status === "failure") {
+    await warnOnTelemetryFailure(env, runId, "Observation rejected").catch(logFailureReportingError);
+    return;
+  }
   if (decision?.status !== "completed" || decision.alert_status !== "pending") return;
   const effectiveAction = decision.effective_action;
   const alertStatus = await sendQuotaAlert(env, evidence, effectiveAction);
@@ -447,7 +506,6 @@ async function sendQuotaAlert(
   evidence: D1QuotaEvidence,
   effectiveAction: CloudflareQuotaAction,
 ) {
-  if (!env.DISCORD_BOT_TOKEN || !env.DISCORD_ALERT_CHANNEL_ID) return "not_configured";
   // An initial normal observation never has a pending alert.
   const recovering = effectiveAction === "normal";
   let color = 0xe74c3c;
@@ -456,6 +514,24 @@ async function sendQuotaAlert(
   } else if (effectiveAction === "warning") {
     color = 0xf1c40f;
   }
+  return sendGuardAlert(env, {
+    title: recovering ? "Cloudflare quota guard 복구" : "Cloudflare quota guard 단계 변경",
+    description: [
+      `상태: **${effectiveAction}**`,
+      `현재 사용률: ${evidence.utilization.currentPercent.toFixed(3)}%`,
+      `월말 예상: ${evidence.utilization.projectedPercent.toFixed(3)}%`,
+      `지배 지표: ${evidence.utilization.governingMetric}`,
+      `결제 기간: ${evidence.plan.periodStart} ~ ${evidence.plan.periodEnd}`,
+    ].join("\n"),
+    color,
+  });
+}
+
+async function sendGuardAlert(
+  env: UsageGuardEnv,
+  embed: { title: string; description: string; color: number },
+) {
+  if (!env.DISCORD_BOT_TOKEN || !env.DISCORD_ALERT_CHANNEL_ID) return "not_configured";
   try {
     const response = await fetch(
       `https://discord.com/api/v10/channels/${env.DISCORD_ALERT_CHANNEL_ID}/messages`,
@@ -467,22 +543,9 @@ async function sendQuotaAlert(
         },
         body: JSON.stringify({
           allowed_mentions: { parse: [] },
-          embeds: [
-            {
-              title: recovering
-                ? "Cloudflare quota guard 복구"
-                : "Cloudflare quota guard 단계 변경",
-              description: [
-                `상태: **${effectiveAction}**`,
-                `현재 사용률: ${evidence.utilization.currentPercent.toFixed(3)}%`,
-                `월말 예상: ${evidence.utilization.projectedPercent.toFixed(3)}%`,
-                `지배 지표: ${evidence.utilization.governingMetric}`,
-                `결제 기간: ${evidence.plan.periodStart} ~ ${evidence.plan.periodEnd}`,
-              ].join("\n"),
-              color,
-            },
-          ],
+          embeds: [embed],
         }),
+        redirect: "manual",
         signal: AbortSignal.timeout(10_000),
       },
     );

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { announcedIntervals, type CalendarNotice, type PublisherSession, readCalendarLease } from "../preview-publication/src/calendar.ts";
+import { announcedIntervals, type CalendarNotice, type PublisherSession, readCalendarLease, readCalendarLeaseWithShadow, readCalendarRevisionKey, readCalendarWatermark } from "../preview-publication/src/calendar.ts";
 import { prepareSupply, type PublicationFetcher, type PublicationSigner } from "../preview-publication/src/supplyPublication.ts";
 import { canonicalPublicationJson } from "../shared/canonicalPublicationJson.ts";
 import { buildCertifiedSupplySnapshot } from "../shared/certifiedSupply.ts";
@@ -364,6 +364,112 @@ test("stale, failed, errored, or unverifiable source snapshots fail closed", asy
 
 const deletedBody = { bodyDisposition: "deleted", bodyFailure: "http_404" };
 const soloNotice = board48(`1. 솔로 레이드\n▶ 이벤트 진행 기간 : ${soloRange}`);
+
+test("shadow compares unchanged verified-empty, edited and retracted leases without serving its cache", async t => {
+  const source = sourceFixture(t);
+  source.body(bugFix);
+  const empty = await readCalendarLeaseWithShadow(source.session, slot);
+  const miss = { cacheEligible: false, matched: false, estimatedFullScanSkipped: false };
+  const hit = { cacheEligible: true, matched: true, estimatedFullScanSkipped: true };
+  assert.deepEqual(empty.shadowParity, miss);
+  assert.deepEqual(empty.projection, { facts: [], disputed: false });
+  const next = await readCalendarLeaseWithShadow(source.session, slot + 300_000, empty);
+  assert.deepEqual(next.shadowParity, hit);
+  assert.equal(next.freshUntil, slot + hour);
+  assert.deepEqual(await readCalendarWatermark(source.session, slot), next.watermark);
+
+  const edit = { ...soloNotice, feed_id: bugFix.feed_id, created_at: bugFix.updated_date };
+  source.body(edit);
+  const revised = await readCalendarLeaseWithShadow(source.session, slot, next);
+  assert.deepEqual(revised.shadowParity, miss);
+  assert.deepEqual(revised.projection.facts, [fact(edit, "solo", "2026-12-25T03:00:00.000Z", "2026-12-31T19:59:59.000Z")]);
+  source.hit(edit.feed_id, edit.updated_date, edit.created_at, undefined, deletedBody);
+  const retracted = await readCalendarLeaseWithShadow(source.session, slot, revised);
+  assert.deepEqual(retracted.shadowParity, miss);
+  assert.deepEqual(retracted.projection, { facts: [], disputed: true });
+  assert.deepEqual((await readCalendarLeaseWithShadow(source.session, slot, retracted)).shadowParity, hit);
+  const collision = await readCalendarLeaseWithShadow(source.session, slot, { ...retracted, projection: empty.projection });
+  assert.deepEqual(collision.shadowParity, { cacheEligible: true, matched: false, estimatedFullScanSkipped: false });
+  assert.deepEqual(collision.projection, { facts: [], disputed: true });
+});
+
+test("a previous lease cannot mask a missing board-48 body or an expired heartbeat", async t => {
+  const source = sourceFixture(t);
+  const previous = await readCalendarLeaseWithShadow(source.session, slot);
+  source.hit(bugFix.feed_id, bugFix.updated_date);
+  assert.equal((await readCalendarWatermark(source.session, slot)).missingCount, 1);
+  await assert.rejects(readCalendarLeaseWithShadow(source.session, slot, previous), /calendar_bodies_incomplete/u);
+  source.body(bugFix);
+  await assert.rejects(readCalendarLeaseWithShadow(source.session, slot + hour, previous), /calendar_monitor_stale/u);
+});
+
+test("shadow ignores superseded tombstones but invalidates on an effective tombstone", async t => {
+  const source = sourceFixture(t);
+  source.body(soloNotice);
+  const initial = await readCalendarLeaseWithShadow(source.session, slot);
+  source.run("older", "E", 1);
+  source.hit(soloNotice.feed_id, iso(Date.parse(soloNotice.updated_date) - 1), undefined, "older", deletedBody);
+  const unchanged = await readCalendarLeaseWithShadow(source.session, slot, initial);
+  assert.equal(unchanged.shadowParity.matched, true);
+  source.hit(soloNotice.feed_id, soloNotice.updated_date, undefined, undefined, deletedBody);
+  const effective = await readCalendarLeaseWithShadow(source.session, slot, unchanged);
+  assert.equal(effective.shadowParity.cacheEligible, false);
+  assert.deepEqual(effective.projection, { facts: [], disputed: true });
+});
+
+test("shadow detects the byte limit and reports full-scan failure even when oversized counts collide", async t => {
+  const source = sourceFixture(t);
+  const limit = "é".repeat(32_768), oversized = limit + "x";
+  const older = notice("1", iso(slot - hour), limit);
+  const latest = notice("1", iso(slot - 1000), limit);
+  source.body(older);
+  source.body(latest);
+  const initial = await readCalendarLeaseWithShadow(source.session, slot);
+  const write = source.db.prepare("UPDATE forecast_v2_post_versions SET body_text=?,content_hash=? WHERE updated_date=?");
+  write.run(oversized, hash(oversized), older.updated_date);
+  const repaired = await readCalendarLeaseWithShadow(source.session, slot, initial);
+  assert.equal(repaired.shadowParity.cacheEligible, false);
+  assert.equal(repaired.watermark.oversizedCount, 1);
+  const fx = await publisherFixture(t, source);
+  fx.env.CALENDAR_SHADOW_MODE = "true";
+  await publish(fx.env, slot, clock, fx.fetcher);
+  write.run(limit, hash(limit), older.updated_date);
+  write.run(oversized, hash(oversized), latest.updated_date);
+  assert.deepEqual(await readCalendarWatermark(source.session, slot), repaired.watermark);
+  const parity = { cacheEligible: true, matched: false, estimatedFullScanSkipped: false, error: "full_projection_failed" };
+  await assert.rejects(readCalendarLeaseWithShadow(source.session, slot, repaired), { shadowParity: parity, cause: new Error("calendar_source_binding") });
+  const warnings: unknown[][] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => warnings.push(args));
+  await assertUnavailable(fx, slot + 300_000);
+  assert.deepEqual(warnings, [["calendar_projection_shadow", parity]]);
+});
+
+test("the 05:00 KST rollover invalidates the estimate and includes the next horizon day", async t => {
+  const source = sourceFixture(t);
+  const reset = Date.parse("2026-12-25T05:00:00+09:00");
+  const post = board48("1. 협동작전\n▶ 이벤트 진행 기간 : 2027년 1월 8일 12:00:00 ~ 2027년 1월 10일 23:59:59");
+  source.body(post);
+  const before = await readCalendarLeaseWithShadow(source.session, reset - 1);
+  assert.deepEqual(before.projection, { facts: [], disputed: false });
+  const after = await readCalendarLeaseWithShadow(source.session, reset, before);
+  assert.equal(after.shadowParity.cacheEligible, false);
+  assert.deepEqual(after.projection.facts, [fact(post, "cooperation", "2027-01-08T03:00:00.000Z", "2027-01-10T14:59:59.000Z")]);
+});
+
+test("a collector revision key needs only a live heartbeat and changes at reset, revision or run changes", async t => {
+  const source = sourceFixture(t), reset = Date.parse("2026-12-25T05:00:00+09:00");
+  source.db.exec("DROP TABLE forecast_v2_post_versions; DROP TABLE forecast_v2_search_hits");
+  const key = (now: number, revision: string | null) => readCalendarRevisionKey(source.session, now, revision);
+  assert.equal(await key(reset, null), null);
+  const current = await key(reset, "r1");
+  assert.ok(current);
+  assert.equal(await key(slot, "r1"), current);
+  assert.notEqual(await key(reset - 1, "r1"), current);
+  assert.notEqual(await key(reset, "r2"), current);
+  source.run("newer", "G", 3, "completed", iso(reset));
+  assert.notEqual(await key(reset, "r1"), current);
+  await assert.rejects(key(reset + 2 * hour, "r1"), /calendar_monitor_stale/);
+});
 
 test("a new board-48 hit confirmed deleted does not block empty or non-empty publication", async t => {
   for (const post of [null, soloNotice]) {

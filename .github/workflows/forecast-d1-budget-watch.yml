@@ -27,6 +27,8 @@ jobs:
     if: github.ref == 'refs/heads/main' && vars.FORECAST_COLLECTOR_STAGING_URL != ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      PNPM_CONFIG_VIRTUAL_STORE_TYPE: project
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -38,12 +40,6 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-
-      - name: Set up verified pnpm
-        run: bash scripts/ci/setup-pnpm.sh
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Read Paid usage guard health
         id: guard
@@ -59,17 +55,6 @@ jobs:
           echo "action=$(jq -er '.effectiveAction' "$RUNNER_TEMP/usage-guard-health.json")" >> "$GITHUB_OUTPUT"
           jq -e '.ok == true and (.state.action | type == "string")' \
             "$RUNNER_TEMP/usage-guard-health.json" >/dev/null
-
-      - name: Evaluate current account-wide Paid quota
-        id: budget
-        continue-on-error: true
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_D1_ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_D1_ANALYTICS_TOKEN }}
-          CLOUDFLARE_BILLING_READ_TOKEN: ${{ secrets.CLOUDFLARE_BILLING_READ_TOKEN }}
-        run: >-
-          pnpm run check:d1-budget preflight
-          --output "$RUNNER_TEMP/cloudflare-paid-runtime.json"
 
       - name: Detect an active v10 canary
         id: canary
@@ -112,6 +97,38 @@ jobs:
             jq -r '"canary_id=" + .canaryId, "poll_mode=" + .pollMode' \
               "$RUNNER_TEMP/canary-probe.json" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Cache installed watchdog dependencies
+        id: deps
+        uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: |
+            node_modules
+            */node_modules
+          key: d1-watch-${{ runner.os }}-${{ runner.arch }}-${{ steps.canary.outputs.active == 'true' && 'canary' || 'budget' }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '**/package.json', 'scripts/ci/setup-pnpm.sh', 'scripts/ci/operational-policy.mjs', 'scripts/pnpm-lock.mjs') }}
+
+      - name: Set up verified pnpm
+        if: steps.deps.outputs.cache-hit != 'true' || steps.canary.outputs.active == 'true'
+        run: bash scripts/ci/setup-pnpm.sh
+
+      - name: Install quota preflight dependencies
+        if: steps.deps.outputs.cache-hit != 'true' && steps.canary.outputs.active != 'true'
+        run: pnpm --filter . install --prod --frozen-lockfile --ignore-scripts
+
+      - name: Install canary dependencies
+        if: steps.deps.outputs.cache-hit != 'true' && steps.canary.outputs.active == 'true'
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Evaluate current account-wide Paid quota
+        id: budget
+        continue-on-error: true
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_D1_ANALYTICS_TOKEN }}
+          CLOUDFLARE_BILLING_READ_TOKEN: ${{ secrets.CLOUDFLARE_BILLING_READ_TOKEN }}
+        run: >-
+          node --run check:d1-budget -- preflight
+          --output "$RUNNER_TEMP/cloudflare-paid-runtime.json"
 
       - name: Read and validate the exact canary report
         if: steps.canary.outputs.active == 'true' && steps.canary.outputs.early_check_due == 'true'

@@ -1,0 +1,75 @@
+name: B-1 compatibility replay
+
+on:
+  pull_request:
+    paths:
+      - 'shared/*.ts'
+      - 'preview-publication/**'
+      - 'production-publication/**'
+      - 'scripts/check-b1-compat-replay*.mjs'
+      - 'scripts/budget-watch-lightweight.test.mjs'
+      - '.github/workflows/b1-compat-replay.yml'
+      - '.github/workflows/forecast-d1-budget-watch.yml'
+  push:
+    paths:
+      - 'shared/*.ts'
+      - 'preview-publication/**'
+      - 'production-publication/**'
+      - 'scripts/check-b1-compat-replay*.mjs'
+      - 'scripts/budget-watch-lightweight.test.mjs'
+      - '.github/workflows/b1-compat-replay.yml'
+      - '.github/workflows/forecast-d1-budget-watch.yml'
+
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Replay mode
+        type: choice
+        default: audit
+        options:
+          - audit
+          - promote-gate
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PNPM_CONFIG_VIRTUAL_STORE_TYPE: project
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Fetch the production reader
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git show-ref --verify --quiet refs/remotes/origin/release/production-b1 ||
+            git -c credential.helper='!gh auth git-credential' fetch --no-tags --depth=1 origin \
+              +refs/heads/release/production-b1:refs/remotes/origin/release/production-b1
+      - name: Cache root production dependencies
+        id: deps
+        uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: node_modules
+          key: b1-replay-prod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '**/package.json', 'scripts/ci/setup-pnpm.sh', 'scripts/ci/operational-policy.mjs', 'scripts/pnpm-lock.mjs') }}
+      - name: Set up verified pnpm
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: bash scripts/ci/setup-pnpm.sh
+      - name: Install root production dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: pnpm --filter . install --prod --frozen-lockfile --ignore-scripts
+      - name: Replay the production reader
+        env:
+          REPLAY_MODE: ${{ inputs.mode || 'audit' }}
+        run: node scripts/check-b1-compat-replay.mjs --mode "$REPLAY_MODE"
+      - run: node --test scripts/check-b1-compat-replay.test.mjs scripts/budget-watch-lightweight.test.mjs
+      - name: Check actual publication admission for missing or disputed source evidence
+        run: node --test production-publication/publisher.test.ts

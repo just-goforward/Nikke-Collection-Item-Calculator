@@ -87,6 +87,7 @@
     "pretest:coverage": "pnpm run build:certified-wasm",
     "typecheck:operations": "node node_modules/typescript/bin/tsc --noEmit -p tsconfig.operations.json",
     "test:operations": "node --test scripts/operational-boundary.test.mjs scripts/local-service-profile.test.mjs scripts/site-target-html.test.mjs scripts/site-gateway-preflight.test.mjs scripts/production-off-artifact.test.mjs scripts/localized-pages.test.mjs scripts/active-worker-version.test.mjs scripts/check-forecast-canary.test.mjs",
+    "test:roadmap": "node --test scripts/check-topology-drift.test.mjs scripts/check-b1-compat-replay.test.mjs scripts/budget-watch-lightweight.test.mjs scripts/audit-zombie-resources.test.mjs scripts/backup-d1-to-r2.test.mjs scripts/release-receipt.test.mjs scripts/qa-matrix-24.test.mjs scripts/colab-h14-calibration-export.test.mjs infra/azure/external-healthcheck.test.mjs production-incidents/worker.test.mjs production-publication/publisher.test.ts && vitest run --configLoader runner shared/usageGuard.test.ts && vitest run --configLoader runner --root staging-pilots",
     "generate:production-operations": "node scripts/render-production-operations.mjs --write",
     "check:production-operations": "node scripts/render-production-operations.mjs --check",
     "build:operations": "node scripts/build-local-service.mjs",

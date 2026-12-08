@@ -1,4 +1,4 @@
-import { type CalendarProjection, type PublisherSession, readCalendarLease } from "../preview-publication/src/calendar.ts";
+import { type CalendarProjection, CalendarShadowMismatch, type PublisherSession, readCalendarLease, readCalendarLeaseWithShadow } from "../preview-publication/src/calendar.ts";
 import {
   legacyHeadDeadline,
   prepareSupply,
@@ -12,7 +12,9 @@ import { GAME_DAY_MS, gameDayKey, gameDayStartMs } from "../shared/gameDay.ts";
 
 export const KEY_ID = "production-conditional-v1";
 type PublisherDatabase = { withSession(constraint: "first-primary"): PublisherSession };
+const shadowSnapshots = new WeakMap<PublisherDatabase, Awaited<ReturnType<typeof readCalendarLeaseWithShadow>>>();
 export type Env = {
+  CALENDAR_SHADOW_MODE?: string;
   CONDITIONAL_PUBLIC_KEY: string;
   CONDITIONAL_SIGNING_KEY: string;
   PRODUCTION_SOURCE_DB: PublisherDatabase;
@@ -53,7 +55,23 @@ export async function publish(env: Env, slot: number, clock = Date.now, fetcher:
   const db = env.PUBLICATION_DB.withSession("first-primary");
   const previous = await db.prepare("SELECT * FROM conditional_head WHERE singleton=1").first<ConditionalHead>();
   if (previous && previous.sequence >= slot) return;
-  const source = await readCalendarLease(env.PRODUCTION_SOURCE_DB.withSession("first-primary"), now).catch(() => null);
+  const binding = env.PRODUCTION_SOURCE_DB;
+  let source: { projection: CalendarProjection; freshUntil: number } | null;
+  if (env.CALENDAR_SHADOW_MODE === "true") {
+    const shadow = await readCalendarLeaseWithShadow(binding.withSession("first-primary"), now, shadowSnapshots.get(binding)).catch(error => {
+      if (error instanceof CalendarShadowMismatch) console.warn("calendar_projection_shadow", error.shadowParity);
+      return null;
+    });
+    if (shadow) {
+      shadowSnapshots.set(binding, shadow);
+      console.info("calendar_projection_shadow", shadow.shadowParity);
+    } else {
+      shadowSnapshots.delete(binding);
+    }
+    source = shadow;
+  } else {
+    source = await readCalendarLease(binding.withSession("first-primary"), now).catch(() => null);
+  }
   const validUntil = Math.min(expires, source?.freshUntil ?? expires);
   const key = await importPublicationSigningKey(env.CONDITIONAL_SIGNING_KEY);
   const { next, calendar } = await documents(previous, source?.projection ?? null, slot, validUntil, key, fetcher, clock);
