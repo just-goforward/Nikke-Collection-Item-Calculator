@@ -2,6 +2,12 @@ import type { PersistedErrorCode } from "../../shared/errorCodes";
 import { nextSeverity } from "./policy";
 import type { ObserverAlertRow, SourceObservation, StatsObserverEnv } from "./types";
 
+const AGGREGATE_SOURCE_KINDS = "'submission_rejection', 'solver_failure', 'delivery_health'";
+const QUIET_ALERT_CANDIDATE =
+  `state = 'open' AND source_kind IN (${AGGREGATE_SOURCE_KINDS}) AND last_seen < ?`;
+
+type AlertDeliverySnapshot = Pick<ObserverAlertRow, "fingerprint" | "state">;
+
 export async function beginRun(
   env: StatsObserverEnv,
   runId: string,
@@ -56,11 +62,19 @@ export async function failRun(env: StatsObserverEnv, runId: string, errorCode: P
     .run();
 }
 
-export async function isBaselineInitialized(env: StatsObserverEnv) {
+export async function readObserverState(env: StatsObserverEnv, quietStart: string) {
+  // The OBSERVER_DB binding is separate for each environment.
   const row = await env.OBSERVER_DB.prepare(
-    "SELECT baseline_initialized FROM observer_state WHERE singleton_id = 1",
-  ).first<{ baseline_initialized?: number }>();
-  return row?.baseline_initialized === 1;
+    `SELECT baseline_initialized,
+            EXISTS (SELECT 1 FROM observer_alerts WHERE ${QUIET_ALERT_CANDIDATE}) AS quiet_candidates
+     FROM observer_state WHERE singleton_id = 1`,
+  )
+    .bind(quietStart)
+    .first<{ baseline_initialized: number; quiet_candidates: number }>();
+  return {
+    baseline: row?.baseline_initialized === 1,
+    hasQuietCandidates: row?.quiet_candidates === 1,
+  };
 }
 
 export async function initializeBaseline(
@@ -141,6 +155,7 @@ export function recordDeltaStatement(
   const severity = nextSeverity(observation.immediateCritical, windowCount);
   const contextJson = JSON.stringify(observation.context);
 
+  // A late Discord delivery can leave a pre-close message in the edit window on recurrence.
   return env.OBSERVER_DB.prepare(
     `INSERT INTO observer_alerts
       (fingerprint, source_kind, severity, error_code, state, context_json,
@@ -157,6 +172,9 @@ export function recordDeltaStatement(
       window_started_at = excluded.window_started_at,
       window_count = excluded.window_count,
       total_count = excluded.total_count,
+      discord_message_id = CASE
+        WHEN observer_alerts.state = 'resolved' AND excluded.source_kind IN (${AGGREGATE_SOURCE_KINDS})
+        THEN NULL ELSE observer_alerts.discord_message_id END,
       next_send_at = excluded.next_send_at,
       send_status = 'pending',
       updated_at = excluded.updated_at`,
@@ -204,9 +222,21 @@ export function resolveProvenAlertStatement(
   ).bind(now, now, now, fingerprint);
 }
 
+export function resolveQuietAlertsStatement(
+  env: StatsObserverEnv,
+  quietStart: string,
+  activeFingerprints: ReadonlySet<string>,
+  now: string,
+) {
+  return env.OBSERVER_DB.prepare(
+    `UPDATE observer_alerts SET state = 'resolved', next_send_at = NULL, updated_at = ?
+     WHERE ${QUIET_ALERT_CANDIDATE} AND fingerprint NOT IN (SELECT value FROM json_each(?))`,
+  ).bind(now, quietStart, JSON.stringify([...activeFingerprints]));
+}
+
 export async function markAlertSent(
   env: StatsObserverEnv,
-  alert: ObserverAlertRow,
+  alert: AlertDeliverySnapshot,
   messageId: string,
   now: string,
 ) {
@@ -214,12 +244,11 @@ export async function markAlertSent(
     `UPDATE observer_alerts SET
       last_sent_at = ?, last_sent_severity = severity, discord_message_id = ?,
       next_send_at = NULL, send_status = 'sent', last_send_error = NULL, updated_at = ?
-     WHERE fingerprint = ?`,
+     WHERE fingerprint = ? AND state = ?`,
   )
-    .bind(now, messageId, now, alert.fingerprint)
+    .bind(now, messageId, now, alert.fingerprint, alert.state)
     .run();
-  // A delivered alert left at `send_status = 'pending'` would be sent again, so an update
-  // that matched no row is recorded instead of passing silently as a success.
+  // An unapplied marker can leave a successful delivery eligible for another send.
   reportUnappliedUpdate(result, "observer_alert_sent_marker_not_recorded", {
     fingerprint: alert.fingerprint,
   });
@@ -227,21 +256,22 @@ export async function markAlertSent(
 
 export async function markAlertRetry(
   env: StatsObserverEnv,
-  fingerprint: string,
+  alert: AlertDeliverySnapshot,
   errorCode: PersistedErrorCode,
   nextSendAt: string | null,
 ) {
   await env.OBSERVER_DB.prepare(
     `UPDATE observer_alerts SET
       next_send_at = ?, send_status = ?, last_send_error = ?, updated_at = ?
-     WHERE fingerprint = ?`,
+     WHERE fingerprint = ? AND state = ?`,
   )
     .bind(
       nextSendAt,
       nextSendAt === null ? "failed" : "pending",
       errorCode,
       new Date().toISOString(),
-      fingerprint,
+      alert.fingerprint,
+      alert.state,
     )
     .run();
 }

@@ -4,14 +4,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import observerSchema from "../schema.sql?raw";
 import { failRun, finishRun, markAlertRetry, markAlertSent } from "./db";
 import { runObserver } from "./observer";
-import type { ObserverAlertRow, StatsObserverEnv } from "./types";
+import type { StatsObserverEnv } from "./types";
 
 const env = bindings as StatsObserverEnv;
 
 // No row matches these identifiers, so each guarded UPDATE applies zero changes: the
 // exact condition a real "write silently did not apply" would produce in D1.
 const UNMATCHED_RUN_ID = "obs-staging-unmatched";
-const UNMATCHED_ALERT = { fingerprint: "c".repeat(64) } as ObserverAlertRow;
+const UNMATCHED_ALERT = { fingerprint: "c".repeat(64), state: "open" } as const;
 
 beforeEach(async () => {
   await reset();
@@ -95,7 +95,7 @@ describe("stats observer persisted error codes", () => {
 
     // No shape check rewrites these: the column type is the registry's persisted output.
     await failRun(env, UNMATCHED_RUN_ID, "D1_ERROR");
-    await markAlertRetry(env, UNMATCHED_ALERT.fingerprint, "discord_429", null);
+    await markAlertRetry(env, UNMATCHED_ALERT, "discord_429", null);
 
     expect(
       await bindings.OBSERVER_DB.prepare(

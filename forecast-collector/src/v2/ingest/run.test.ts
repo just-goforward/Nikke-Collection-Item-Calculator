@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { upsertOpsAlert } from "../../ops";
 import { runV2Invocation, type V2Env } from "./run";
 import {
   declaredOversize,
@@ -129,24 +130,49 @@ describe("T03 scan and boundary", () => {
         .page("A", 0, page("A", [p303, p302, p299]))
         .detail(303, detailPayload("A", p303))
         .detail(302, detailPayload("A", p302));
-      expect(await invoke(at("03:00"), mode)).toMatchObject({ outcome: "completed" });
+      expect(await invoke(at("03:00"), mode)).toEqual({
+        outcome: "completed",
+        reason: "boundary_reseeded",
+      });
       expect(await boundary(db, "A")).toEqual({ createdAt: iso(p299.created), feedIds: ["299"] });
       expect(await hits(db)).toEqual(["303", "302"]);
       expect((await state(db, "A")).consecutive_holds).toBe(0);
       const raised = await alerts(db);
       expect(raised).toHaveLength(alertCount);
-      if (alertCount)
+      const reseededKey = "forecast-v2:staging:A:boundary_reseeded";
+      if (alertCount) {
         expect(raised[0]).toMatchObject({
           environment: "staging",
+          error_code: "boundary_reseeded",
           state: "open",
           context: { stream: "A" },
         });
+        await db
+          .prepare("UPDATE forecast_ops_alerts SET last_sent_at=? WHERE alert_key=?")
+          .bind(at("03:01"), reseededKey)
+          .run();
+      }
       await invoke(at("03:09"), mode);
       await invoke(at("03:15"), mode);
       expect(await invoke(at("04:00"), mode)).toEqual({ outcome: "completed" });
       expect(await boundary(db, "A")).toEqual({ createdAt: iso(p303.created), feedIds: ["303"] });
       expect(naver.detailCalls()).toEqual(["302", "303"]);
-      expect(await alerts(db)).toHaveLength(alertCount);
+      const reseeded = await db
+        .prepare(`SELECT state,resolved_at,last_sent_at,recovery_sent_at,next_send_at
+          FROM forecast_ops_alerts WHERE alert_key=?`)
+        .bind(reseededKey)
+        .first();
+      expect(reseeded).toEqual(
+        alertCount
+          ? {
+              state: "resolved",
+              resolved_at: at("04:00"),
+              last_sent_at: at("03:01"),
+              recovery_sent_at: at("04:00"),
+              next_send_at: at("04:00"),
+            }
+          : null,
+      );
     },
   );
 
@@ -550,6 +576,16 @@ describe("T03 rules port and modes", () => {
   });
 
   it("hold mode ingests but never calls rules or writes rules/notification tables", async () => {
+    await upsertOpsAlert(db, {
+      alertKey: "forecast-v2:staging:A:http_500",
+      environment: "staging",
+      severity: "warning",
+      component: "collector",
+      errorCode: "http_500",
+      context: { stream: "A" },
+      nowMs: Date.parse(at("02:00")),
+    });
+    const before = await alerts(db);
     await ingestTwo("hold");
     for (const minute of ["03:39", "03:45", "03:57", "04:39"]) await invoke(at(minute), "hold");
     expect(await invoke(at("04:57"), "hold")).toEqual({ outcome: "held", reason: "calendar_hold" });
@@ -558,6 +594,7 @@ describe("T03 rules port and modes", () => {
     expect(rules.dueEFollowUps).not.toHaveBeenCalled();
     for (const table of ruleWrites) expect(await count(db, table), table).toBe(0);
     expect(await versions(db)).toHaveLength(2);
+    expect(await alerts(db)).toEqual(before);
   });
 
   it.each([undefined, "off", "OFF", "enabled"])(

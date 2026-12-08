@@ -21,6 +21,11 @@ type BudgetRow = {
   detail_used: number;
   detail_limit: number;
 };
+
+function streamAlertPrefix(environment: OpsEnvironment, stream: Stream) {
+  return `forecast-v2:${environment}:${stream}:`;
+}
+
 export class MonitorStore {
   constructor(
     private readonly db: D1Database,
@@ -35,7 +40,7 @@ export class MonitorStore {
   async alert(stream: Stream, reason: string, now: number) {
     if (!this.environment) return;
     await upsertOpsAlert(this.db, {
-      alertKey: `forecast-v2:${this.environment}:${stream}:${reason}`,
+      alertKey: `${streamAlertPrefix(this.environment, stream)}${reason}`,
       environment: this.environment,
       severity: "warning",
       component: "collector",
@@ -349,6 +354,8 @@ export class MonitorStore {
     const time = new Date(now).toISOString();
     const fence = `EXISTS(SELECT 1 FROM forecast_v2_monitor_state
       WHERE stream_id=? AND lease_owner=? AND lease_expires_at>?)`;
+    const runForStream = `SELECT 1 FROM forecast_v2_monitor_runs WHERE run_id=? AND stream_id=?`;
+    const stateBindings = [lease.stream, lease.owner, leaseTime, runId, lease.stream];
     const boundary = scan.status === "completed" ? nextBoundary(scan) : scan.boundary;
     // A capped edit remains held (coverage is incomplete), but its next restart
     // observes the same cooldown as a completed edit, atomically with the page.
@@ -373,6 +380,7 @@ export class MonitorStore {
           leaseTime,
         ),
     );
+    const runWriteIndex = writes.length;
     writes.push(
       this.db
         .prepare(`UPDATE forecast_v2_monitor_runs SET continuation_cursor=?,pages_used=?,
@@ -389,6 +397,7 @@ export class MonitorStore {
           leaseTime,
         ),
     );
+    const stateWriteIndex = writes.length;
     writes.push(
       this.db
         .prepare(`UPDATE forecast_v2_monitor_state SET
@@ -400,7 +409,7 @@ export class MonitorStore {
       edit_scan_completed_at=CASE WHEN ? THEN ? ELSE edit_scan_completed_at END,
       consecutive_holds=CASE WHEN ?='completed' THEN 0 ELSE consecutive_holds END,updated_at=?
       WHERE stream_id=? AND lease_owner=? AND lease_expires_at>?
-        AND EXISTS(SELECT 1 FROM forecast_v2_monitor_runs WHERE run_id=? AND stream_id=?)`)
+        AND EXISTS(${runForStream})`)
         .bind(
           scan.kind,
           boundary.createdAt,
@@ -416,18 +425,67 @@ export class MonitorStore {
           time,
           scan.status,
           time,
-          lease.stream,
-          lease.owner,
-          leaseTime,
-          runId,
-          lease.stream,
+          ...stateBindings,
         ),
     );
+    if (scan.status === "completed" && this.environment) {
+      const prefix = streamAlertPrefix(this.environment, lease.stream);
+      const reasons =
+        scan.kind === "new"
+          ? [...SCAN_RECOVERY_REASONS, "missing_boundary", "boundary_reseeded"]
+          : SCAN_RECOVERY_REASONS;
+      const keys = reasons.map((reason) => `${prefix}${reason}`);
+      // One JSON bind fits the whole HTTP status family under D1's parameter limit.
+      // Unary + keeps the dispatcher due index from taking precedence over alert_key.
+      writes.push(
+        this.db
+          .prepare(`UPDATE forecast_ops_alerts
+            SET state = 'resolved', resolved_at = ?, next_send_at = ?,
+                recovery_sent_at = CASE WHEN alert_key = ? THEN ? ELSE recovery_sent_at END
+            WHERE +environment = ? AND state = 'open'
+              AND alert_key IN (SELECT value FROM json_each(?)) AND ${fence}
+              AND EXISTS(${runForStream} AND kind=? AND status='completed')`)
+          .bind(
+            time,
+            time,
+            `${prefix}boundary_reseeded`,
+            time,
+            this.environment,
+            JSON.stringify(keys),
+            ...stateBindings,
+            scan.kind,
+          ),
+      );
+    }
     const results = await this.db.batch(writes);
-    if (results.at(-1)?.meta.changes !== 1) throw new IngestFailure("lease_lost");
-    if (results.at(-2)?.meta.changes !== 1) throw new IngestFailure("page_run_not_written");
+    if (results[stateWriteIndex]?.meta.changes !== 1) throw new IngestFailure("lease_lost");
+    if (results[runWriteIndex]?.meta.changes !== 1) throw new IngestFailure("page_run_not_written");
     // Hit inserts may be no-ops for already persisted (run, feed) pairs.
   }
 }
 
 const BUDGET_KINDS: readonly BudgetIncidentKind[] = ["metadata", "detail"];
+const SCAN_RECOVERY_REASONS = [
+  "bootstrap_cutoff",
+  "cutoff",
+  "cursor",
+  "page_cap",
+  "page_size",
+  "scan_drift",
+  "ordering",
+  "timestamp",
+  "identity",
+  "feed",
+  "schema",
+  "schema_code",
+  "invalid_response",
+  "oversize",
+  "timeout",
+  "transport",
+  "unit_failed",
+  BUDGET_UNEXPLAINED_ERROR_CODE,
+  "http_0",
+  ...Array.from({ length: 500 }, (_, index) => index + 100)
+    .filter((status) => status < 200 || status >= 300)
+    .map((status) => `http_${status}`),
+];

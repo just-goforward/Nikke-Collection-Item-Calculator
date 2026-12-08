@@ -18,6 +18,9 @@ const IMMEDIATE_CRITICAL = new Set([
 
 const NON_ERRORS = new Set(["not_attempted", "success"]);
 
+export const ALERTABLE_DELIVERY_AGE_BUCKETS: readonly [string, string] = ["5m_15m", "expired"];
+export const ALERTABLE_DELIVERY_ATTEMPT_BUCKETS: readonly [string, string] = ["3_5", "6_plus"];
+
 export function failureObservation(row: FailureAggregateRow): SourceObservation {
   const exitChain = [row.min_ef_exit, row.phase2_exit, row.js_exit];
   const errors = exitChain.filter((value) => !NON_ERRORS.has(value));
@@ -87,10 +90,8 @@ export function rejectionObservation(row: RejectionAggregateRow): SourceObservat
 
 export function deliveryObservation(row: DeliveryAggregateRow): SourceObservation {
   const alertable =
-    row.age_bucket === "5m_15m" ||
-    row.age_bucket === "expired" ||
-    row.attempts_bucket === "3_5" ||
-    row.attempts_bucket === "6_plus";
+    ALERTABLE_DELIVERY_AGE_BUCKETS.includes(row.age_bucket) ||
+    ALERTABLE_DELIVERY_ATTEMPT_BUCKETS.includes(row.attempts_bucket);
   return {
     sourceKind: "delivery_health",
     identity: { ...rowIdentity(row), source: "delivery_health" },
