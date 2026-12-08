@@ -69,14 +69,14 @@ func verdict(probe string, previous string, semantic string) object => {
 func jsonVerdict(probe string, previous string, semantic string) object => verdict(probe, previous,
   'if(not(equals(trim(first(split(${header(probe, 'Content-Type')},\';\'))),\'application/json\')),\'invalid_content_type\',if(equals(actions(\'${previous}\').status,\'Succeeded\'),${semantic},\'invalid_response\'))')
 
-var nonBlank = { type: 'string', pattern: '\\S' }
-var signedFields = { statement: nonBlank, signature: nonBlank }
+var stringField = { type: 'string' }
+var signedFields = { statement: stringField, signature: stringField }
 var remainingMs = { type: 'integer', minimum: 1, maximum: 60000 }
 var signedEnvelope = record(union(signedFields, { remainingMs: remainingMs }))
 var forecastEnvelope = record({ pointer: record(signedFields), remainingMs: remainingMs })
 var guardHealth = record({
   ok: { type: 'boolean' }
-  effectiveAction: nonBlank
+  effectiveAction: stringField
   telemetryAgeMinutes: { type: 'number', minimum: 0 }
 })
 var documents = {
@@ -103,14 +103,15 @@ var verdicts = {
   result_site: verdict('site', 'get_site', '\'ok\'')
   result_interactions: verdict('interactions', 'get_interactions', '\'ok\'')
   result_forecast: jsonVerdict('forecast', 'forecast_statement',
-    'if(contains(split(replace(${header('forecast', 'Cache-Control')},\' \',\'\'),\',\'),\'no-store\'),\'ok\',\'missing_no_store\')')
-  result_calendar: union(jsonVerdict('calendar', 'calendar_statement', calendarVerdict), {
+    'if(empty(trim(body(\'parse_forecast\')[\'pointer\'][\'signature\'])),\'invalid_response\',if(contains(split(replace(${header('forecast', 'Cache-Control')},\' \',\'\'),\',\'),\'no-store\'),\'ok\',\'missing_no_store\'))')
+  result_calendar: union(jsonVerdict('calendar', 'calendar_statement',
+    'if(empty(trim(body(\'parse_calendar\')[\'signature\'])),\'invalid_response\',${calendarVerdict})'), {
     runAfter: union(dependency('calendar_statement', true), dependency('result_joint', true))
   })
   result_joint: jsonVerdict('joint', 'joint_statement',
-    'if(greater(body(\'joint_statement\')[\'expiresAt\'],div(sub(ticks(utcNow()),ticks(\'1970-01-01T00:00:00Z\')),10000)),if(empty(body(\'joint_statement\')[\'events\']),\'partial_empty\',\'ok\'),\'joint_expired\')')
+    'if(empty(trim(body(\'parse_joint\')[\'signature\'])),\'invalid_response\',if(greater(body(\'joint_statement\')[\'expiresAt\'],div(sub(ticks(utcNow()),ticks(\'1970-01-01T00:00:00Z\')),10000)),if(empty(body(\'joint_statement\')[\'events\']),\'partial_empty\',\'ok\'),\'joint_expired\'))')
   result_guard: jsonVerdict('guard', 'parse_guard',
-    'if(greaterOrEquals(body(\'parse_guard\')[\'telemetryAgeMinutes\'],30),\'telemetry_stale\',if(not(equals(body(\'parse_guard\')[\'ok\'],true)),\'guard_unhealthy\',if(contains(createArray(\'normal\',\'warning\'),body(\'parse_guard\')[\'effectiveAction\']),\'ok\',\'guard_action\')))')
+    'if(empty(trim(body(\'parse_guard\')[\'effectiveAction\'])),\'invalid_response\',if(greaterOrEquals(body(\'parse_guard\')[\'telemetryAgeMinutes\'],30),\'telemetry_stale\',if(not(equals(body(\'parse_guard\')[\'ok\'],true)),\'guard_unhealthy\',if(contains(createArray(\'normal\',\'warning\'),body(\'parse_guard\')[\'effectiveAction\']),\'ok\',\'guard_action\'))))')
 }
 
 func result(probe string) string => 'if(equals(actions(\'result_${probe}\').status,\'Succeeded\'),outputs(\'result_${probe}\'),\'invalid_response\')'
@@ -135,7 +136,7 @@ var notifications = {
         inputs: {
           method: 'POST'
           uri: alertMode == 'bot' ? 'https://discord.com/api/v10/channels/${discordChannelId}/messages' : '@parameters(\'discordWebhookUrl\')'
-          headers: union({ 'Content-Type': 'application/json' }, alertMode == 'bot' ? { Authorization: 'Bot @{parameters(\'discordBotToken\')}' } : {})
+          headers: union({ 'Content-Type': 'application/json' }, alertMode == 'bot' ? { Authorization: 'Bot @{parameters(\'discordBotToken\')}', 'User-Agent': 'DiscordBot (https://nikkecollection.com, 1.0)' } : {})
           body: {
             content: '[Azure external healthcheck]\n${join(alertLines, '\n')}'
             allowed_mentions: { parse: [] }
