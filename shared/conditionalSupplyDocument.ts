@@ -31,7 +31,7 @@ export function validateConditionalSupplyDocument(statement: string, base: Certi
   if(doc.basis.sequence===p.sequence)demand(doc.basis.candidateId===p.candidateId&&doc.basis.contentHash===p.contentHash);
   demand(Number.isSafeInteger(doc.sequence)&&doc.sequence===doc.issuedAt&&doc.sequence>0&&Number.isSafeInteger(doc.expiresAt)&&doc.expiresAt>doc.issuedAt&&doc.expiresAt<=Math.min(reset+GAME_DAY_MS,doc.issuedAt+900000)&&doc.gameDay===gameDayKey(reset)&&doc.gameDay===gameDayKey(doc.issuedAt)&&Array.isArray(doc.days)&&doc.days.length===15&&Array.isArray(doc.events)&&doc.events.length<=64);
   const events:CertifiedSupplyEvent[]=[];
-  demand(doc.events.length>0&&rule.weeklyFixed?.length&&rule.soloDays.length===7);
+  demand(rule.weeklyFixed?.length&&rule.soloDays.length===7);
   const endsByKind=new Map<string,string>();
   for(const e of doc.events){
     demand(fields(e,'endsAt,kind,sourceHash,sourceUrl,startsAt')&&['solo','cooperation'].includes(e.kind)&&iso(Date.parse(e.startsAt))===e.startsAt&&iso(Date.parse(e.endsAt))===e.endsAt&&e.startsAt<e.endsAt&&typeof e.sourceUrl==='string'&&/^https:\/\/game\.naver\.com\/lounge\/nikke\/board\/detail\/[1-9]\d{0,19}$/.test(e.sourceUrl)&&typeof e.sourceHash==='string'&&/^[a-f0-9]{64}$/.test(e.sourceHash));

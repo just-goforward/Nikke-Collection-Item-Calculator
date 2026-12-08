@@ -1,0 +1,26 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "collection-kit-conditional-production",
+  "main": "worker.ts",
+  "compatibility_date": "2026-08-14",
+  "workers_dev": false,
+  "preview_urls": false,
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+  "vars": {
+    "CONDITIONAL_PUBLIC_KEY": "A9ajW+J5oXMagY26aC1DdYfslX2pYY3xn6F516yFXqc=",
+    "PUBLICATION_ENABLED": "true"
+  },
+  "d1_databases": [
+    {
+      "binding": "PRODUCTION_SOURCE_DB",
+      "database_name": "collection-kit-forecast-collector",
+      "database_id": "2d58bcc0-a7b5-43f3-8f42-34e1bf1ff853"
+    },
+    {
+      "binding": "PUBLICATION_DB",
+      "database_id": "d1ad6663-c72a-4367-901c-2fc33bd5cb84"
+    }
+  ]
+}
