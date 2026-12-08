@@ -237,22 +237,9 @@ export function predictSoloRaidInterval(
   blackoutPeriods?: readonly SoloRaidBlackoutPeriod[],
 ) {
   const duration = end - start;
-  const rawOriginal = start + intervalDays * DAY_MS;
-  const deferredOriginal = deferSoloRaidWindowPastBlackouts(
-    rawOriginal,
-    rawOriginal + duration,
-    blackoutPeriods,
-  );
-  const original = deferredOriginal.start;
+  const original = nextMedianSoloStart(start, intervalDays, duration, blackoutPeriods);
   const waiting = now > original;
-  const waitingOffset = soloRaidWaitingOffset(original, now);
-  const shiftedCandidate = original + waitingOffset * DAY_MS;
-  const deferredShifted = deferSoloRaidWindowPastBlackouts(
-    shiftedCandidate,
-    shiftedCandidate + duration,
-    blackoutPeriods,
-  );
-  const shifted = deferredShifted.start;
+  const shifted = ageSoloRaidStart(original, now, duration, blackoutPeriods);
   const offsetDays = Math.round((shifted - original) / DAY_MS);
   const noticeDate = new Date(shifted + 9 * 3_600_000 - 6 * DAY_MS).toISOString().slice(0, 10);
   return {
@@ -261,9 +248,23 @@ export function predictSoloRaidInterval(
     intervalDays,
     offsetDays,
     start: new Date(shifted).toISOString(),
-    end: new Date(deferredShifted.end).toISOString(),
+    end: new Date(shifted + duration).toISOString(),
     expectedNotice: new Date(`${noticeDate}T17:00:00+09:00`).toISOString(),
   };
+}
+
+export function nextMedianSoloStart(
+  previous: number, intervalDays: number, duration: number, blackouts?: readonly SoloRaidBlackoutPeriod[],
+) {
+  const start = previous + intervalDays * DAY_MS;
+  return deferSoloRaidWindowPastBlackouts(start, start + duration, blackouts).start;
+}
+
+export function ageSoloRaidStart(
+  original: number, now: number, duration: number, blackouts?: readonly SoloRaidBlackoutPeriod[],
+) {
+  const start = original + soloRaidWaitingOffset(original, now) * DAY_MS;
+  return deferSoloRaidWindowPastBlackouts(start, start + duration, blackouts).start;
 }
 
 export function soloRaidWaitingOffset(start: number, now: number) {
@@ -295,7 +296,14 @@ export function estimateCertifiedSoloRounds(input: {
   const anchorDay = BigInt(dateEpoch(input.anchor.startGameDate) / DAY_MS);
   const den = BigInt(denominator);
   const week = 7n * den;
-  let blackoutShiftDays = 0;
+  const deferThursday = (day: number) => {
+    for (const blackout of blackouts) {
+      if (day < blackout.untilExclusiveDay && day + 7 > blackout.fromDay)
+        day += Math.ceil((blackout.untilExclusiveDay - day) / 7) * 7;
+    }
+    return day;
+  };
+  let shiftDays = offset;
   return Array.from({ length: input.count }, (_, index) => {
     const target = anchorDay * den + BigInt(numerator) * BigInt(index + 1);
     let quotient = target / week;
@@ -303,20 +311,11 @@ export function estimateCertifiedSoloRounds(input: {
     const earlier = quotient * 7n;
     const later = earlier + 7n;
     const snapped = target - earlier * den < later * den - target ? earlier : later;
-    let baseDay = Number(snapped) + blackoutShiftDays;
-    for (const blackout of blackouts) {
-      if (baseDay < blackout.untilExclusiveDay && baseDay + 7 > blackout.fromDay) {
-        const shiftDays = Math.ceil((blackout.untilExclusiveDay - baseDay) / 7) * 7;
-        baseDay += shiftDays;
-        blackoutShiftDays += shiftDays;
-      }
-    }
-    let day = baseDay + offset;
-    for (const blackout of blackouts) {
-      if (day < blackout.untilExclusiveDay && day + 7 > blackout.fromDay) {
-        day += Math.ceil((blackout.untilExclusiveDay - day) / 7) * 7;
-      }
-    }
+    const baseDay = Number(snapped);
+    // A persisted delay is relative to the first available Thursday, not the suspended one.
+    if (index === 0 && offset) shiftDays += deferThursday(baseDay) - baseDay;
+    const day = deferThursday(baseDay + shiftDays);
+    shiftDays = day - baseDay;
     return {
       round: input.anchor.round + index + 1,
       startGameDate: new Date(day * DAY_MS).toISOString().slice(0, 10),

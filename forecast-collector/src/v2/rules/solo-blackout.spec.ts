@@ -1,4 +1,12 @@
+import { hash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { createCertifiedForecastIdentity } from "../../../../shared/certifiedForecastIdentity";
+import {
+  assertCertifiedSupplySnapshot,
+  type CertifiedSupplyBuildInput,
+  createCertifiedSupplyRule,
+  viewCertifiedSupplySnapshot,
+} from "../../../../shared/certifiedSupply";
 import { buildSnapshot } from "../../../../shared/certifiedSupplyBuild";
 import {
   activeSoloRaidBlackoutPeriods,
@@ -21,6 +29,135 @@ const roundsThroughS44: SoloRaidRound[] = [
 ];
 
 describe("solo raid blackout deferral", () => {
+  const s43: CertifiedSupplyBuildInput = {
+    cadenceVersion: "observed-median-v2",
+    asOf: "2026-11-25T00:00:00Z",
+    revision: "blackout-aging",
+    sourceHash: "a".repeat(64),
+    confirmedRounds: roundsThroughS44.slice(SOLO_RAID_ROUND_HISTORY.length, -1),
+    soloPeriods: [{
+      round: 43,
+      effectiveFrom: "2026-11-12T03:00:00.000Z",
+      effectiveUntil: "2026-11-18T19:59:59.000Z",
+      scheduleStatus: "confirmed",
+    }],
+    collaborationPeriods: [],
+    horizonDays: 160,
+  };
+
+  it("ages the persisted median predictions and rewards like a rebuild within adopted coverage", () => {
+    const soloBlackoutPeriods = [
+      { id: "custom", fromGameDate: "2027-03-01", untilGameDate: "2027-03-03" },
+      ...OFFICIAL_SOLO_RAID_BLACKOUT_PERIODS,
+    ];
+    const change = "2027-01-01T05:00:00+09:00";
+    const input = {
+      ...s43, soloBlackoutPeriods,
+      rules: [
+        createCertifiedSupplyRule("2026-11-01T05:00:00+09:00", change),
+        { ...createCertifiedSupplyRule(change), id: "new-year" },
+      ],
+    };
+    const adopted = assertCertifiedSupplySnapshot(JSON.parse(JSON.stringify(buildSnapshot(input))));
+    const asOf = "2026-12-26T00:00:00Z";
+    const view = viewCertifiedSupplySnapshot(adopted, asOf);
+    const rebuilt = buildSnapshot({ ...input, asOf });
+    const estimates = view.soloRounds.filter((r) => r.status === "estimated");
+    expect(estimates.slice(0, 3).map((r) => r.startGameDate)).toEqual([
+      "2027-01-28", "2027-03-04", "2027-04-01",
+    ]);
+    expect(view.delayState.offsetDays).toBe(49);
+    expect(view.delayState).toEqual(rebuilt.delayState);
+    const adoptedEstimates = adopted.soloRounds.filter((r) => r.status === "estimated");
+    expect(estimates).toEqual(rebuilt.soloRounds.filter((r) => adoptedEstimates.some((old) => old.round === r.round)));
+    expect(view.events.filter((e) => e.kind === "solo" && e.status === "estimated")).toEqual(
+      rebuilt.events.filter((e) => e.kind === "solo" && e.status === "estimated" && e.at < adopted.coverage.until),
+    );
+  });
+
+  it("retains pre-blackout wire bytes and identities for omitted and empty windows", async () => {
+    for (const input of [s43, { ...s43, soloBlackoutPeriods: [] }]) {
+      const snapshot = buildSnapshot(input);
+      expect(hash("sha256", JSON.stringify(snapshot))).toBe("7e74c2b9b576f081cd1457c3e9c3c35d6fddc65d4229cf60460c1be055528fa7");
+      expect((await createCertifiedForecastIdentity(snapshot)).snapshotHash).toBe("11b09b5039f43caab1210af35e7aa0a4238c8eacb20b0a4bd89f7b6f73a6fc0f");
+      const view = viewCertifiedSupplySnapshot(snapshot, "2026-12-26T00:00:00Z");
+      expect(view.soloRounds.find((r) => r.round === 44)?.startGameDate).toBe("2026-12-27");
+    }
+  });
+
+  it("rejects malformed blackout metadata on the snapshot wire", () => {
+    const snapshot = buildSnapshot(s43);
+    const [period] = OFFICIAL_SOLO_RAID_BLACKOUT_PERIODS;
+    for (const soloBlackoutPeriods of [
+      null, {}, Array(1), [null], [Object.create(period)], [{ ...period, extra: true }], [{ ...period, id: " " }],
+      [{ ...period, fromGameDate: "2026-02-30" }], [{ ...period, untilGameDate: "2026-01-01" }],
+      [{ ...period, sourceFeedId: -1 }], [{ ...period, announcedAt: "2026-11-23" }],
+    ]) {
+      expect(() => assertCertifiedSupplySnapshot({ ...snapshot, soloBlackoutPeriods })).toThrow();
+    }
+  });
+
+  it("advances an already delayed Thursday after blackout and cascades later deferrals", () => {
+    const snapshot = buildSnapshot({
+      ...s43,
+      cadenceVersion: "observed-mean-thursday-v1",
+      delayState: { anchorRound: 43, anchorGameDate: "2026-11-12", offsetDays: 21 },
+      asOf: "2027-01-29T03:00:00.000Z",
+      sourceStatus: "healthy",
+      soloBlackoutPeriods: [
+        ...OFFICIAL_SOLO_RAID_BLACKOUT_PERIODS,
+        { id: "spring", fromGameDate: "2027-03-10", untilGameDate: "2027-04-28" },
+      ],
+    });
+    expect(snapshot.soloRounds.find((r) => r.round === 44)).toMatchObject({
+      status: "estimated", startGameDate: "2027-02-04",
+    });
+    expect(snapshot.delayState.offsetDays).toBe(56);
+    const estimates = snapshot.soloRounds.filter((r) => r.status === "estimated");
+    expect(estimates[1]?.startGameDate).toBe("2027-04-29");
+    for (const [i, round] of estimates.entries()) {
+      if (i) expect(round.startGameDate > estimates[i - 1]!.startGameDate).toBe(true);
+    }
+  });
+
+  it("links unnumbered confirmations inside and after a blackout without accepting duplicates", () => {
+    const confirmed = (date: string, end: string) => ({
+      effectiveFrom: `${date}T03:00:00Z`,
+      effectiveUntil: `${end}T19:59:59Z`,
+      scheduleStatus: "confirmed" as const,
+    });
+    const build = (
+      period: ReturnType<typeof confirmed>,
+      soloBlackoutPeriods: readonly SoloRaidBlackoutPeriod[] = OFFICIAL_SOLO_RAID_BLACKOUT_PERIODS,
+    ) => buildSnapshot({
+      ...s43,
+      soloBlackoutPeriods,
+      soloPeriods: [{ ...confirmed("2026-12-10", "2026-12-16"), round: 44 }, period],
+    });
+    for (const [date, end] of [["2026-12-31", "2027-01-06"], ["2027-01-28", "2027-02-03"]] as const) {
+      const snapshot = build(confirmed(date, end));
+      expect(snapshot.soloRounds.find((r) => r.round === 45)).toMatchObject({
+        status: "confirmed", startGameDate: date,
+      });
+      expect(snapshot.events.filter((e) => e.kind === "solo" && e.round === 45 && e.status === "confirmed")).toHaveLength(7);
+    }
+    expect(() => build(confirmed("2026-12-11", "2026-12-17"))).toThrow("certified_solo_round_duplicate");
+    const lastDay = confirmed("2027-01-27", "2027-02-02");
+    for (const periods of [
+      OFFICIAL_SOLO_RAID_BLACKOUT_PERIODS,
+      [
+        { id: "part-1", fromGameDate: "2026-12-31", untilGameDate: "2027-01-20" },
+        { id: "part-2", fromGameDate: "2027-01-21", untilGameDate: "2027-01-27" },
+      ],
+    ]) {
+      const snapshot = build(lastDay, periods);
+      expect(snapshot.soloRounds.find((r) => r.round === 45)).toMatchObject({
+        status: "confirmed", startGameDate: "2027-01-27",
+      });
+      expect(snapshot.events.filter((e) => e.kind === "solo" && e.round === 45 && e.status === "confirmed")).toHaveLength(7);
+    }
+  });
+
   it("defers median-v2 S45 primary and alternative estimates past the Raid Rush blackout", () => {
     const result = predictMedianSoloRaid({
       confirmedRounds: roundsThroughS44,

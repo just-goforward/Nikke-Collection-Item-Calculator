@@ -25,10 +25,10 @@ import {
 import { forecastVersionsForSnapshot } from "./certifiedVersionPolicy.ts";
 import { gameDayKey, gameDayStartCeilMs, gameDayStartMs } from "./gameDay.ts";
 import {
-  deferSoloRaidWindowPastBlackouts,
   deriveExactSoloRaidCadence,
   type ExactSoloRaidCadence,
   estimateCertifiedSoloRounds,
+  nextMedianSoloStart,
   predictMedianSoloRaid,
   SOLO_RAID_ROUND_HISTORY,
   type SoloRaidRound,
@@ -102,6 +102,12 @@ function announcementRound(
   if (exact) return exact.round;
   const offsetDays =
     input.delayState?.anchorRound === state.anchor.round ? input.delayState.offsetDays : 0;
+  // Only suspension days before a confirmed opening can have delayed its round.
+  const blackoutPeriods = input.soloBlackoutPeriods?.flatMap((blackout) => {
+    if (blackout.fromGameDate >= date) return [];
+    if (blackout.untilGameDate < date) return [blackout];
+    return [{ ...blackout, untilGameDate: gameDayKey(dateStart(date) - DAY_MS) }];
+  });
   const candidates = [
     ...state.known,
     ...estimateCertifiedSoloRounds({
@@ -109,9 +115,7 @@ function announcementRound(
       cadence: state.cadence,
       count: 12,
       offsetDays,
-      ...(input.soloBlackoutPeriods?.length
-        ? { blackoutPeriods: input.soloBlackoutPeriods }
-        : {}),
+      ...(blackoutPeriods?.length ? { blackoutPeriods } : {}),
     }),
   ];
   return linkCertifiedSoloAnnouncement(candidates, date);
@@ -267,16 +271,8 @@ function medianSoloLedger(
   const duration = timestamp(primary.end) - timestamp(primary.start);
   let nextStart = timestamp(primary.start);
   for (let index = 0; ; index += 1) {
-    if (index > 0) {
-      nextStart += primary.intervalDays * DAY_MS;
-      if (input.soloBlackoutPeriods?.length) {
-        nextStart = deferSoloRaidWindowPastBlackouts(
-          nextStart,
-          nextStart + duration,
-          input.soloBlackoutPeriods,
-        ).start;
-      }
-    }
+    if (index > 0)
+      nextStart = nextMedianSoloStart(nextStart, primary.intervalDays, duration, input.soloBlackoutPeriods);
     const start = nextStart;
     if (start >= window.until) break;
     const end = start + duration;
@@ -598,6 +594,9 @@ export function buildSnapshot(
     laws: JSON.parse(JSON.stringify(input.laws ?? CERTIFIED_SUPPLY_LAWS)) as CertifiedSupplyLaw[],
     events,
     soloRounds,
+    ...(state.cadence.version === "observed-median-v2" && input.soloBlackoutPeriods?.length
+      ? { soloBlackoutPeriods: input.soloBlackoutPeriods.map((period) => ({ ...period })) }
+      : {}),
     cadence: state.cadence,
     delayState,
     coverage: {
