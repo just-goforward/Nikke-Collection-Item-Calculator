@@ -10,7 +10,7 @@ import type { ServiceCertifiedResult } from "../hooks/serviceCertifiedTypes";
 import type { SolverInput } from "../types";
 import type { DetailView, ResultView } from "../ui-types";
 import { isBGuardOutput } from "./types";
-import { bGuardViews, bGuardWaitDays, type BGuardCertifiedResult } from "./uiPresentation";
+import { bGuardViews, bGuardWaitAt, bGuardWaitDays, type BGuardCertifiedResult } from "./uiPresentation";
 
 export { previewStopMessage, projectServiceCertifiedResult, withoutRecommendedWait };
 
@@ -28,7 +28,7 @@ export function presentedWait(value: AnyCertifiedResult) {
       verifiedPrefix: undefined,
       adaptive: undefined,
       waitDay: bGuardWaitDays(value, value.output),
-      waitAt: undefined,
+      waitAt: bGuardWaitAt(value, value.output),
     };
   }
   return basePresentedWait(value as ServiceCertifiedResult);

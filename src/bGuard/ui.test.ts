@@ -244,10 +244,73 @@ describe("B-Guard Phase 3b UI presentation and adapter", () => {
         reason: null,
       },
     });
-    const waitVal: BGuardCertifiedResult = { output: waitOut, final: true, action: null };
+    const waitVal: BGuardCertifiedResult = {
+      output: waitOut,
+      final: true,
+      action: null,
+      waitAsOf: "2026-10-13T08:00:00.000Z",
+    };
     assert.equal(bGuardWaitDays(waitVal, waitOut), 4);
     assert.equal(serviceCertifiedWaitDays(waitVal), 4);
     assert.equal(presentedWait(waitVal).waitDay, 4);
+    // 2026-10-13T05:00:00+09:00 (= 2026-10-12T20:00:00.000Z) + 4 game days = 2026-10-16T20:00:00.000Z
+    assert.equal(presentedWait(waitVal).waitAt, "2026-10-16T20:00:00.000Z");
+
+    // Pre-05:00 KST (2026-10-13T04:30:00+09:00 = 2026-10-12T19:30:00.000Z) belongs to game day 2026-10-12
+    assert.equal(
+      presentedWait({ ...waitVal, waitAsOf: "2026-10-12T19:30:00.000Z" }).waitAt,
+      "2026-10-15T20:00:00.000Z",
+    );
+    // Exact 05:00 KST reset starts game day 2026-10-13
+    assert.equal(
+      presentedWait({ ...waitVal, waitAsOf: "2026-10-12T20:00:00.000Z" }).waitAt,
+      "2026-10-16T20:00:00.000Z",
+    );
+    // Missing or invalid waitAsOf yields undefined waitAt without throwing
+    const waitWithoutAsOf: BGuardCertifiedResult = { output: waitOut, final: true, action: null };
+    assert.equal(presentedWait(waitWithoutAsOf).waitAt, undefined);
+    assert.equal(presentedWait({ ...waitVal, waitAsOf: "not-a-date" }).waitAt, undefined);
+    const missingAsOfViews = serviceCertifiedViews(BASE_INPUT, waitWithoutAsOf);
+    assert.equal(missingAsOfViews.detail.type, "metrics");
+    assert.equal(missingAsOfViews.detail.recommendedWaitAt, undefined);
+
+    // Off-reset arrival (e.g., Solo Raid at 11:00 KST) overrides the earlier 05:00 KST reset on the same wait day
+    const day3WaitOut = makeOutput({
+      decision: {
+        status: "wait",
+        day: 3,
+        waitCertified: true,
+        candidateDays: [3],
+        maxW: { estimate: 0.03, lower: 0.028, upper: 0.032 },
+        horizon: 14,
+        reason: null,
+      },
+    });
+    const offResetProjected = projectBGuardResult(
+      BASE_INPUT,
+      day3WaitOut,
+      true,
+      "2026-10-13T08:00:00.000Z",
+      [
+        "2026-10-15T20:00:00.000Z", // 10-16 05:00 KST (day 3 reset)
+        "2026-10-16T02:00:00.000Z", // 10-16 11:00 KST (day 3 off-reset solo)
+        "2026-10-16T20:00:00.000Z", // 10-17 05:00 KST (day 4, must not be selected)
+      ],
+    );
+    assert.equal(presentedWait(offResetProjected.result.certified).waitAt, "2026-10-16T02:00:00.000Z");
+    const offResetViews = serviceCertifiedViews(BASE_INPUT, offResetProjected.result.certified);
+    assert.equal(offResetViews.detail.type, "metrics");
+    assert.equal(offResetViews.detail.recommendedWaitAt, "2026-10-16T02:00:00.000Z");
+
+    // Checkpoints never emit waitAt even when arrival timestamps are supplied
+    const checkpointOffReset = projectBGuardResult(
+      BASE_INPUT,
+      day3WaitOut,
+      false,
+      "2026-10-13T08:00:00.000Z",
+      ["2026-10-16T02:00:00.000Z"],
+    );
+    assert.equal(presentedWait(checkpointOffReset.result.certified).waitAt, undefined);
 
     // Prefix-only witness must never promote to H14 waitDay
     const prefixOut = makeOutput({
@@ -307,12 +370,13 @@ describe("B-Guard Phase 3b UI presentation and adapter", () => {
         reason: null,
       },
     });
-    const waitProjected = projectBGuardResult(BASE_INPUT, waitOut, true);
+    const waitProjected = projectBGuardResult(BASE_INPUT, waitOut, true, "2026-10-13T08:00:00.000Z");
     const waitViews = serviceCertifiedViews(BASE_INPUT, waitProjected.result.certified);
     assert.equal(waitViews.result.type, "recommendation");
     assert.equal(waitViews.result.conditionalAction, true);
     assert.equal(waitViews.detail.type, "metrics");
     assert.equal(waitViews.detail.recommendedWaitDays, 4);
+    assert.equal(waitViews.detail.recommendedWaitAt, "2026-10-16T20:00:00.000Z");
     assert.deepEqual(waitViews.detail.waitingLabel, { key: "detail.wait.nextSupply" });
 
     // Preserve + no_action (P3 fix behavior)
@@ -574,6 +638,112 @@ describe("B-Guard Phase 3b UI presentation and adapter", () => {
     await validPrefixAdapter.dispose();
     await badPartialAdapter.dispose();
     await cancelAdapter.dispose();
+  });
+
+  test("createBGuardUiAdapter populates recommendedWaitAt from actual wait-day arrival and falls back to asOf", async () => {
+    const baseSnapshot = makeSnapshot();
+    const rule = baseSnapshot.rules[0]!;
+    const snapshot: CertifiedSupplySnapshot = {
+      ...baseSnapshot,
+      events: [
+        ...baseSnapshot.events,
+        {
+          id: "ev-day3-reset",
+          gameDate: "2026-10-16",
+          at: "2026-10-15T20:00:00.000Z",
+          ruleId: rule.id,
+          status: "confirmed",
+          kind: "dispatch",
+          refs: [{ lawId: "regular-box-v1", count: 1 }],
+        },
+        {
+          id: "ev-day3-solo-off-reset",
+          gameDate: "2026-10-16",
+          at: "2026-10-16T02:00:00.000Z",
+          ruleId: rule.id,
+          status: "confirmed",
+          kind: "solo",
+          round: 44,
+          refs: [{ lawId: "regular-box-v1", count: 1 }],
+        },
+        {
+          id: "ev-day4-reset",
+          gameDate: "2026-10-17",
+          at: "2026-10-16T20:00:00.000Z",
+          ruleId: rule.id,
+          status: "confirmed",
+          kind: "dispatch",
+          refs: [{ lawId: "regular-box-v1", count: 1 }],
+        },
+      ],
+    };
+
+    const waitDay3Out = makeOutput({
+      decision: {
+        status: "wait",
+        day: 3,
+        waitCertified: true,
+        candidateDays: [3],
+        maxW: { estimate: 0.04, lower: 0.038, upper: 0.042 },
+        horizon: 14,
+        reason: null,
+      },
+    });
+    const checkpointWaitAts: (string | undefined)[] = [];
+    const arrivalAdapter = createBGuardUiAdapter(undefined, {
+      asOf: () => snapshot.asOf,
+      prepareForecast: async () => ({ snapshot, forecastSource: "local" }),
+      createClient: () => ({
+        async request(_input, options) {
+          options?.onCurrent?.(makeOutput({ status: "incomplete", records: makeRecords(1) }));
+          return { output: waitDay3Out, receipt: makeReceipt(waitDay3Out) };
+        },
+        async dispose() {},
+      }),
+    });
+
+    const arrivalOutcome = await arrivalAdapter.solveBestAvailable(BASE_INPUT, (cp) => {
+      checkpointWaitAts.push(cp.certified ? presentedWait(cp.certified).waitAt : undefined);
+    });
+    assert.deepEqual(checkpointWaitAts, [undefined]);
+    assert.equal(presentedWait(arrivalOutcome.result.certified).waitDay, 3);
+    assert.equal(presentedWait(arrivalOutcome.result.certified).waitAt, "2026-10-16T02:00:00.000Z");
+    const arrivalViews = serviceCertifiedViews(BASE_INPUT, arrivalOutcome.result.certified);
+    assert.equal(arrivalViews.detail.type, "metrics");
+    assert.equal(arrivalViews.detail.recommendedWaitDays, 3);
+    assert.equal(arrivalViews.detail.recommendedWaitAt, "2026-10-16T02:00:00.000Z");
+
+    // When a snapshot has no modeled event on the wait day, adapter still forwards asOf for game-day fallback
+    const waitDay6Out = makeOutput({
+      decision: {
+        status: "wait",
+        day: 6,
+        waitCertified: true,
+        candidateDays: [6],
+        maxW: { estimate: 0.04, lower: 0.038, upper: 0.042 },
+        horizon: 14,
+        reason: null,
+      },
+    });
+    const fallbackAdapter = createBGuardUiAdapter(undefined, {
+      asOf: () => "2026-10-12T19:30:00.000Z", // 2026-10-13T04:30:00+09:00 (pre-05:00 KST, game day 2026-10-12)
+      prepareForecast: async () => ({ snapshot, forecastSource: "local" }),
+      createClient: () => ({
+        async request() {
+          return { output: waitDay6Out, receipt: makeReceipt(waitDay6Out) };
+        },
+        async dispose() {},
+      }),
+    });
+    const fallbackOutcome = await fallbackAdapter.solveBestAvailable(BASE_INPUT);
+    // 2026-10-12T05:00:00+09:00 (= 2026-10-11T20:00:00.000Z) + 6 game days = 2026-10-17T20:00:00.000Z
+    assert.equal(presentedWait(fallbackOutcome.result.certified).waitAt, "2026-10-17T20:00:00.000Z");
+    const fallbackViews = serviceCertifiedViews(BASE_INPUT, fallbackOutcome.result.certified);
+    assert.equal(fallbackViews.detail.type, "metrics");
+    assert.equal(fallbackViews.detail.recommendedWaitAt, "2026-10-17T20:00:00.000Z");
+
+    await arrivalAdapter.dispose();
+    await fallbackAdapter.dispose();
   });
 
   test("createBGuardUiAdapter end-to-end with real Node B-Guard Worker and bundled forecast", async () => {

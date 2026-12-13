@@ -1,5 +1,6 @@
 import { isCertifiedEventClaimable, type CertifiedSupplySnapshot } from "../../shared/certifiedSupply";
 import type { PublicationBytes } from "../../shared/forecastPublicationBytes";
+import { futureEvents } from "../certified/events";
 import { awaitCertifiedRunPreparation, cancelCertifiedRunWhenHidden } from "../certifiedUi/runVisibility";
 import { PreviewSourceError } from "../lib/previewSourceError";
 import { adaptiveShell } from "../lib/rootCandidate";
@@ -155,7 +156,7 @@ export function createBGuardUiAdapter(
           onCurrent: (output) => {
             if (legacyD0 || !acceptingCurrent || !owns() || active.signal.aborted || !checkForecastBoundary()) return;
             try {
-              checkpoint = (bindings.projectResult ?? projectBGuardResult)(input, output, false);
+              checkpoint = (bindings.projectResult ?? projectBGuardResult)(input, output, false, asOf);
               if (adaptiveShell) checkpoint.result.certified.previewSourceStatus = snapshot.sourceStatus;
               onCurrent?.(checkpoint.result);
             } catch (failure) {
@@ -193,10 +194,14 @@ export function createBGuardUiAdapter(
         if (outputMode === "result" && interruption && run.output.status === "incomplete" && !prefix) {
           throw new BGuardRuntimeError("binding", "b_guard_partial_receipt_mismatch");
         }
+        const finalComplete = outputMode === "result" && (interruption === null || prefix);
+        const arrivalAts = !legacyD0 && finalComplete ? futureEvents(requestInput).map((event) => event.at) : undefined;
         const final = (bindings.projectResult ?? projectBGuardResult)(
           input,
           run.output,
-          outputMode === "result" && (interruption === null || prefix),
+          finalComplete,
+          asOf,
+          arrivalAts,
         );
         if (legacyD0) final.result.certified.previewLegacyD0 = true;
         if (interruption) {

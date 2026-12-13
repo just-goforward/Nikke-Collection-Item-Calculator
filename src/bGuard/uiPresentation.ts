@@ -1,4 +1,6 @@
 import { KIT_ORDER, REQUIRED_EXP } from "../../shared/game";
+import { GAME_DAY_MS, gameDayStartMs } from "../../shared/gameDay";
+import { receiptDay } from "../../shared/receiptClock";
 import { message } from "../i18n/locale";
 import { adaptiveShell } from "../lib/rootCandidate";
 import type { SolverInput } from "../types";
@@ -11,12 +13,33 @@ import { B_GUARD_POLICY, type BGuardOutput } from "./types";
 
 const B_GUARD_UI_BATCH_LIMIT = 15;
 
-export type BGuardCertifiedResult = Omit<ServiceCertifiedResult, "output"> & { output: BGuardOutput };
+export type BGuardCertifiedResult = Omit<ServiceCertifiedResult, "output"> & {
+  output: BGuardOutput;
+  waitAsOf?: string;
+  waitArrivalAt?: string;
+};
+
+function lastWaitArrivalAt(
+  asOfMs: number,
+  waitDay: number,
+  arrivalAts?: readonly string[],
+): string | undefined {
+  if (!Number.isFinite(asOfMs) || !arrivalAts?.length) return undefined;
+  let latest = -Infinity;
+  for (const at of arrivalAts) {
+    const atMs = Date.parse(at);
+    if (!Number.isFinite(atMs) || atMs <= asOfMs) continue;
+    if (receiptDay(asOfMs, atMs) === waitDay && atMs > latest) latest = atMs;
+  }
+  return Number.isFinite(latest) ? new Date(latest).toISOString() : undefined;
+}
 
 export function projectBGuardResult(
   input: SolverInput,
   output: BGuardOutput,
   final: boolean,
+  asOf?: string,
+  arrivalAts?: readonly string[],
 ): ServiceCertifiedSolveOutcome {
   let action: ServiceCertifiedResult["action"] = null;
   const current = output.current;
@@ -56,7 +79,13 @@ export function projectBGuardResult(
     if (!run || run.count !== uses) throw new Error("b_guard_ui_run_count_mismatch");
     action = { kit, run };
   }
-  const certified: BGuardCertifiedResult = { output, final, action };
+  const baseCertified: BGuardCertifiedResult = { output, final, action, ...(asOf ? { waitAsOf: asOf } : {}) };
+  const waitDay = bGuardWaitDays(baseCertified, output);
+  const waitArrivalAt =
+    waitDay !== undefined && typeof asOf === "string"
+      ? lastWaitArrivalAt(Date.parse(asOf), waitDay, arrivalAts)
+      : undefined;
+  const certified: BGuardCertifiedResult = waitArrivalAt ? { ...baseCertified, waitArrivalAt } : baseCertified;
   return {
     kind: "service-certified",
     result: { input, certified: certified as unknown as ServiceCertifiedResult },
@@ -89,6 +118,21 @@ export function bGuardWaitDays(value: BGuardCertifiedResult | ServiceCertifiedRe
     decision.day <= 14
     ? decision.day
     : undefined;
+}
+
+export function bGuardWaitAt(value: BGuardCertifiedResult | ServiceCertifiedResult, output: BGuardOutput): string | undefined {
+  const waitDay = bGuardWaitDays(value, output);
+  if (waitDay === undefined) return undefined;
+  const arrivalAt = "waitArrivalAt" in value ? value.waitArrivalAt : undefined;
+  if (typeof arrivalAt === "string") {
+    const parsedArrival = Date.parse(arrivalAt);
+    if (Number.isFinite(parsedArrival)) return new Date(parsedArrival).toISOString();
+  }
+  const asOf = "waitAsOf" in value ? value.waitAsOf : undefined;
+  if (typeof asOf !== "string") return undefined;
+  const parsed = Date.parse(asOf);
+  if (!Number.isFinite(parsed)) return undefined;
+  return new Date(gameDayStartMs(parsed) + waitDay * GAME_DAY_MS).toISOString();
 }
 
 function bGuardStopMessage(stop: string | undefined, followUp = false) {
@@ -199,6 +243,7 @@ export function bGuardViews(
 ): { result: ResultView; detail: DetailView } {
   const views = bGuardBaseViews(input, value, output);
   const waitDay = bGuardWaitDays(value, output);
+  const waitAt = bGuardWaitAt(value, output);
   const legacyD0 = value.previewLegacyD0 === true;
   const partial =
     !!output.current &&
@@ -237,6 +282,7 @@ export function bGuardViews(
   if (views.detail.type === "metrics" && status === "date" && waitDay !== undefined) {
     views.detail.waitingLabel = message("detail.wait.nextSupply");
     views.detail.recommendedWaitDays = waitDay;
+    if (waitAt !== undefined) views.detail.recommendedWaitAt = waitAt;
   } else if (views.detail.type !== "loading" && status !== "date") {
     views.detail = { ...views.detail, waitingLabel: message(`detail.wait.${status}`) };
   }
