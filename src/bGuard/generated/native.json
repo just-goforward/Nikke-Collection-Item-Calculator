@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 1,
+  "profileId": "service-b-guard-v1",
+  "status": "ISOLATED_B_GUARD_CANDIDATE",
+  "publicationApproved": false,
+  "abi": {
+    "base": 1
+  },
+  "sourceHash": "4244c49d8a16823d299856979453a4a154fa82bc3084890ffbd063c857d004a4",
+  "sources": [
+    {
+      "path": "rust/b-guard/Cargo.lock",
+      "sha256": "98068d0902dfb6befca52b2fe483352a1f04f33fddaf6c8a66703f0343bb23d5"
+    },
+    {
+      "path": "rust/b-guard/Cargo.toml",
+      "sha256": "55cdc43f1a7dfac55975ede6c3565efedc8f9c68bc6c920c4a218780169426f8"
+    },
+    {
+      "path": "rust/b-guard/build.rs",
+      "sha256": "c933b659b5e96f8d8e2e286d61609460ea6200ffadc5099b9591eb4e5b142286"
+    },
+    {
+      "path": "rust/b-guard/src/allocation.rs",
+      "sha256": "7d049741f6743b162f0599d65ce80944583bbe59dd94023adf05512832efc309"
+    },
+    {
+      "path": "rust/b-guard/src/bounds.rs",
+      "sha256": "e1046500ecf03f1213cd39214800b3f88c06a29955bb4ace26a2aa352919e922"
+    },
+    {
+      "path": "rust/b-guard/src/bounds/fixed_witness.rs",
+      "sha256": "cd37c0a9d27f25e7ed05a13f1a977240f7e74d33d72835ba34d1eef0b76dbc6b"
+    },
+    {
+      "path": "rust/b-guard/src/budget.rs",
+      "sha256": "5be300e6072db53b347122f5a021be25d11e58b47688b94f363c58aa36bd41b3"
+    },
+    {
+      "path": "rust/b-guard/src/game.rs",
+      "sha256": "7b5b0eff50761f732990b4e33a23ad5894a505be163bddc902b29c0fe8a324ce"
+    },
+    {
+      "path": "rust/b-guard/src/grid.rs",
+      "sha256": "9db7ae13737b1ce34f376dc0b060ee8aa61ca0e4f5a094cfbbd91d4d42e284f3"
+    },
+    {
+      "path": "rust/b-guard/src/lib.rs",
+      "sha256": "031bf1bcfd9be6e0361855e6a5128f7bccf3b7894241b3e40ca49d084dc640f5"
+    },
+    {
+      "path": "rust/b-guard/src/main.rs",
+      "sha256": "5448325c785ba0ad028ecc0574054a32bb4a04061983860e06921f592cc4f9ea"
+    },
+    {
+      "path": "rust/b-guard/src/policy.rs",
+      "sha256": "21ab0b7acb609d9a72e139f59104cbbc947d719e73716213ee7618f648a1d009"
+    },
+    {
+      "path": "rust/b-guard/src/policy/rank_table.rs",
+      "sha256": "12af15f158d31345b4e58a8c656e1e17138f2161e43c6b1984e61214653861e5"
+    },
+    {
+      "path": "rust/b-guard/src/policy/stripe.rs",
+      "sha256": "096e066647ce325538ed0b6b70b99c197c61631097d28aa2842815ca92d2dff4"
+    },
+    {
+      "path": "rust/b-guard/src/prices.rs",
+      "sha256": "5abebae7786822cf3137cec8614e35ef48e32fcd3d62274adf9debd1a76427f4"
+    },
+    {
+      "path": "rust/b-guard/src/primary.rs",
+      "sha256": "62a0e3e27bad308470df58fa6771741456194db7cf7a6debf96681aa9e7c2743"
+    },
+    {
+      "path": "rust/b-guard/src/replay.rs",
+      "sha256": "26cba75c59888d0d76b4c820c247887e43da80093905ba142cd001a077532f52"
+    },
+    {
+      "path": "rust/b-guard/src/wasm.rs",
+      "sha256": "ffba1073f9ef8eaaf0486fa73125142a7e5b7e25521933598eb2297fdae5c673"
+    },
+    {
+      "path": "scripts/b-guard-native-build.ts",
+      "sha256": "69423584cf792fb75c8cf2e926f2d44db2e2f19475d0dca3b316fab49cc4bc43"
+    },
+    {
+      "path": "scripts/b-guard-native-integrity.ts",
+      "sha256": "7224e437221059d6ed707ce667a2a5ff0c1c294928ee6abbef705b2f45dd9165"
+    },
+    {
+      "path": "src/bGuard/moduleContract.ts",
+      "sha256": "cc1921175636fa42bc67b96ec0c4e8585a0df8a64c55f927a6e857223887da46"
+    }
+  ],
+  "wasm": {
+    "sha256": "5b6541d4d4ff9459e8345b8e5623537403e42f8758bed4afa9e28c018a4e35f1",
+    "byteLength": 534518,
+    "relativePath": "./b-guard-5b6541d4d4ff9459e8345b8e5623537403e42f8758bed4afa9e28c018a4e35f1.wasm"
+  },
+  "toolchain": {
+    "rust": "1.100.1",
+    "node": "26.14.0",
+    "target": "wasm32-unknown-unknown",
+    "profile": "release",
+    "offline": true,
+    "locked": true
+  }
+}
