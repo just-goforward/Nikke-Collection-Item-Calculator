@@ -21,6 +21,7 @@ export type BGuardProfile = {
   nativeSourceHash: string;
   bGuardWasmHash: string;
   h14WasmHash: string;
+  codeHash: string;
 };
 
 export type BGuardInput = ServiceH14Input;
@@ -95,7 +96,12 @@ export type BGuardOutput = BGuardComputation & {
   current: BGuardCurrent | null;
   status: 'complete' | 'incomplete' | 'withheld' | 'claim_required' | 'error';
   elapsedMs: number;
+  adaptive?: undefined;
 };
+export function isBGuardOutput(value: unknown): value is BGuardOutput {
+  return typeof value === 'object' && value !== null &&
+    (value as { profile?: { id?: unknown } }).profile?.id === B_GUARD_PROFILE_ID;
+}
 export type BGuardWorkerMessage = Omit<ServiceH14WorkerMessage, 'output'> & { output: BGuardOutput };
 export type BGuardReceipt = ServiceH14Receipt;
 export type BGuardClientResult = { output: BGuardOutput; receipt: BGuardReceipt };
