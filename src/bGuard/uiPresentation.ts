@@ -305,6 +305,7 @@ export function bGuardViews(
             })),
           }
         : {}),
+      ...(value.previewConditional ? { conditional: true as const } : {}),
       ...(legacyD0 ? { legacyD0: true as const } : {}),
       action:
         (!partial || value.final) && current?.status === "use_certified" && current.kit

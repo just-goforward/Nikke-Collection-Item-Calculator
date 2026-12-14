@@ -7,6 +7,7 @@ import previewTrust from "../preview-gateway/trust.json" with { type: "json" };
 import { SITE_LEGAL_PAGES, SITE_ORIGIN } from "../shared/siteLocales.ts";
 import legacyTrust from "../site-worker/production-forecast.proposed.json" with { type: "json" };
 import bGuardNative from "../src/bGuard/generated/native.json" with { type: "json" };
+import serviceH14Native from "../src/serviceH14/generated/native.json" with { type: "json" };
 import { portablePath, portablePins } from "../src/serviceH14/portablePins.ts";
 import base from "./b-guard.vite.config.ts";
 
@@ -15,6 +16,7 @@ export const B_GUARD_STAGING_ORIGIN = "https://staging.nikkecollection.com";
 const root = resolve(import.meta.dirname, "..");
 const out = join(root, ".tmp", "b-guard-staging");
 const bGuardWasmPrefix = bGuardNative.wasm.relativePath.replace(/^\.\//, "").replace(/\.wasm$/, "");
+const h14WasmPath = serviceH14Native.wasm.assetPath.replace(/^\//, "");
 
 export async function copyBGuardStagingPublicAssets(destination: string) {
   for (const assetPath of [
@@ -22,6 +24,7 @@ export async function copyBGuardStagingPublicAssets(destination: string) {
     "og",
     "favicon-32.png",
     "icon-192.png",
+    h14WasmPath,
     ...portablePins.map(portablePath),
   ]) {
     await cp(join(root, "public", assetPath), join(destination, assetPath), { recursive: true });
@@ -44,6 +47,7 @@ export async function writeBGuardStagingHeaders(
       .sort()
       .map((file) => `/assets/${file}`),
     `/assets/${bGuardWasmFile}`,
+    `/${h14WasmPath}`,
     ...portablePins.map((pin) => `/${portablePath(pin)}`),
     "/fonts/*",
   ]
@@ -202,8 +206,15 @@ export default defineConfig({
           bGuardNative.wasm.sha256,
           "B-Guard WASM sha256 mismatch",
         );
+        const h14WasmBytes = await readFile(join(out, h14WasmPath));
+        assert.equal(h14WasmBytes.byteLength, serviceH14Native.wasm.byteLength, "H14 WASM byteLength mismatch");
+        assert.equal(
+          createHash("sha256").update(h14WasmBytes).digest("hex"),
+          serviceH14Native.wasm.sha256,
+          "H14 WASM sha256 mismatch",
+        );
         for (const file of assets) {
-          assert.ok(!file.includes("service-fused-h14"), `Unexpected Solver A WASM asset: ${file}`);
+          assert.ok(!file.includes("service-fused-h14"), `Unexpected duplicate H14 WASM in assets/: ${file}`);
           if (file.endsWith(".js")) {
             const code = await readFile(join(out, "assets", file), "utf8");
             assert.ok(!code.includes("/preview/"), `Unexpected /preview/ reference in ${file}`);

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { createServer } from "vite";
 import bGuardNative from "../src/bGuard/generated/native.json" with { type: "json" };
+import serviceH14Native from "../src/serviceH14/generated/native.json" with { type: "json" };
 
-test("b-guard staging copies public assets without Solver A WASM and caches only immutable assets", async (t) => {
+test("b-guard staging ships exact H14 WASM without legacy solvers and caches only immutable assets", async (t) => {
   const { copyBGuardStagingPublicAssets, writeBGuardStagingHeaders } = await import(
     "./b-guard-staging.vite.config.ts"
   );
@@ -15,9 +17,12 @@ test("b-guard staging copies public assets without Solver A WASM and caches only
   await copyBGuardStagingPublicAssets(destination);
 
   const rootEntries = await readdir(destination);
-  assert.equal(rootEntries.includes("wasm"), false);
   assert.equal(rootEntries.includes("certified_solver.wasm"), false);
   assert.equal(rootEntries.includes("solver_rs.wasm"), false);
+  assert.deepEqual(await readdir(join(destination, "wasm")), [basename(serviceH14Native.wasm.assetPath)]);
+  const h14Bytes = await readFile(join(destination, serviceH14Native.wasm.assetPath));
+  assert.equal(h14Bytes.byteLength, serviceH14Native.wasm.byteLength);
+  assert.equal(createHash("sha256").update(h14Bytes).digest("hex"), serviceH14Native.wasm.sha256);
   const proofs = await readdir(join(destination, "proofs"));
   assert.ok(proofs.length > 0);
 
@@ -42,6 +47,7 @@ test("b-guard staging copies public assets without Solver A WASM and caches only
     "/assets/index-Ab12cd34.js",
     "/assets/styles-56Ef78gh.css",
     `/assets/${wasmFile}`,
+    serviceH14Native.wasm.assetPath,
     "/fonts/*",
     ...proofs.map((file) => `/proofs/${file}`),
   ]) {
@@ -112,4 +118,186 @@ test("b-guard staging root enables adaptiveShell, keeps stats disabled, and uses
     assert.equal(stats.statsRuntimeMode(), "disabled");
     assert.equal(stats.statsSubmissionConfig(), null);
   }
+});
+
+test("b-guard staging runs conditional H14 waiting on timed-v1 off + joint-supply/v2 and falls back to legacyD0 when joint is null", async (t) => {
+  const server = await createServer({
+    configFile: "scripts/b-guard-staging.vite.config.ts",
+    configLoader: "native",
+    appType: "custom",
+    server: { middlewareMode: true, hmr: false, watch: null },
+  });
+  t.after(() => server.close());
+
+  const load = (path) => server.ssrLoadModule(path);
+  const { createBGuardUiAdapter } = await load("/src/bGuard/uiAdapter.ts");
+  const { serviceCertifiedViews } = await load("/src/bGuard/uiPresentationBridge.ts");
+  const { B_GUARD_NUMERICAL_CONTRACT } = await load("/src/bGuard/types.ts");
+  const { B_GUARD_PROFILE } = await load("/src/bGuard/profile.ts");
+  const { prepareCertifiedForecast } = await load("/src/lib/certifiedForecast.ts");
+
+  const asOf = "2026-12-14T02:00:00.000Z";
+  const baseSnapshot = await prepareCertifiedForecast(asOf);
+  const ruleId = baseSnapshot.rules[0].id;
+  const jointSnapshot = {
+    ...baseSnapshot,
+    revision: "preview-conditional-100",
+    sourceStatus: "uncertain",
+    events: [
+      {
+        id: "joint-day2-solo",
+        gameDate: "2026-12-16",
+        at: "2026-12-15T20:00:00.000Z",
+        ruleId,
+        status: "confirmed",
+        kind: "solo",
+        refs: [{ lawId: "box-ii-v1", count: 12 }],
+      },
+    ],
+    warnings: ["outside-conditional-model"],
+  };
+  const makePub = (seq, artifact = null) => ({
+    pointer: { statement: JSON.stringify({ sequence: seq }), signature: "sig" },
+    artifact,
+  });
+  const legacyPub = makePub(10, { authorization: { signature: "auth-sig" } });
+  const timedOff = makePub(100, null);
+  const waitDay2Output = {
+    schemaVersion: 1,
+    numericalContract: B_GUARD_NUMERICAL_CONTRACT,
+    profile: B_GUARD_PROFILE,
+    request: { id: 1, generation: 1, sessionId: "s" },
+    inputSha256: "a".repeat(64),
+    forecastIdentity: {
+      forecastId: "f",
+      snapshotRevision: jointSnapshot.revision,
+      sourceHash: jointSnapshot.sourceHash,
+      snapshotHash: "b".repeat(64),
+    },
+    current: {
+      status: "use_certified",
+      kit: "blue",
+      uses: 2,
+      pieces: 20,
+      optimalActionMask: 1,
+      h7Applied: false,
+      value: {
+        successP: { numerator: "1", denominator: "2" },
+        expectedTotalConsumptionC: { numerator: "20", denominator: "1" },
+        display: { successP: 0.5, expectedTotalConsumptionC: 20 },
+      },
+    },
+    records: Array.from({ length: 15 }, (_, day) => ({
+      day,
+      prefixKey: `day-${day}`,
+      p: { estimate: day >= 2 ? 0.6 : 0.5, lower: day >= 2 ? 0.59 : 0.5, upper: day >= 2 ? 0.61 : 0.5 },
+      w: { estimate: day >= 2 ? 0.1 : 0, lower: day >= 2 ? 0.09 : 0, upper: day >= 2 ? 0.11 : 0 },
+    })),
+    accuracy: {
+      practical: true,
+      maxProbabilityError: 0.01,
+      maxWError: 0.01,
+      sourceL1Upper: 0.005,
+      endpointHalfWidth: 0.005,
+    },
+    decision: {
+      status: "wait",
+      day: 2,
+      waitCertified: true,
+      candidateDays: [2],
+      maxW: { estimate: 0.1, lower: 0.09, upper: 0.11 },
+      horizon: 14,
+      reason: null,
+    },
+    status: "complete",
+    reason: null,
+    elapsedMs: 12,
+    diagnostics: {},
+  };
+
+  let seenRequest = null;
+  let attempts = 0;
+  const jointAdapter = createBGuardUiAdapter(undefined, {
+    asOf: () => asOf,
+    prepareForecast: async () => {
+      attempts += 1;
+      return {
+        snapshot: baseSnapshot,
+        publication: legacyPub,
+        legacyD0: { timedOff: makePub(attempts === 1 ? 100 : 101, null) },
+      };
+    },
+    readJoint: async (_base, _pub, _signal, off) => {
+      const seq = JSON.parse(off.pointer.statement).sequence;
+      if (seq === 100) throw new Error("preview_source_advanced");
+      return { snapshot: jointSnapshot, sequence: seq, until: performance.now() + 30_000, wallUntil: Date.now() + 30_000 };
+    },
+    createClient: () => ({
+      async request(req) {
+        seenRequest = req;
+        return {
+          output: waitDay2Output,
+          receipt: { outputMode: "result", interruption: null, interruptionReason: null, profile: B_GUARD_PROFILE },
+        };
+      },
+      async dispose() {},
+    }),
+  });
+  t.after(() => jointAdapter.dispose());
+
+  const solverInput = { start: { grade: "SR", level: 5, exp: 0 }, stock: { blue: 100, purple: 20, yellow: 10 } };
+  const outcome = await jointAdapter.solveBestAvailable(solverInput);
+  assert.equal(attempts, 2);
+  assert.ok(seenRequest?.previewJoint);
+  assert.equal(seenRequest.legacyD0, undefined);
+  assert.deepEqual(seenRequest.receivedEventIds, []);
+  assert.equal(seenRequest.computeWaiting, true);
+  assert.equal(seenRequest.computeMinimumWait, false);
+  assert.equal(outcome.result.certified.previewConditional, true);
+  assert.equal(outcome.result.certified.previewLegacyD0, undefined);
+  assert.equal(outcome.result.certified.previewTimedSupply?.conditional, true);
+
+  const views = serviceCertifiedViews(solverInput, outcome.result.certified);
+  assert.equal(views.detail.type, "metrics");
+  assert.equal(views.detail.recommendedWaitDays, 2);
+  assert.equal(views.detail.recommendedWaitAt, "2026-12-15T20:00:00.000Z");
+  assert.deepEqual(views.detail.waitingLabel, { key: "detail.wait.nextSupply" });
+  assert.equal(views.detail.previewEvidence?.conditional, true);
+  assert.equal(views.detail.previewEvidence?.legacyD0, undefined);
+
+  // When readJoint returns null (joint-supply/v2 unavailable), adapter falls back cleanly to legacyD0.
+  let seenFallback = null;
+  const legacyOnlyOut = {
+    ...waitDay2Output,
+    records: waitDay2Output.records.slice(0, 1),
+    status: "withheld",
+    reason: "legacy_current_only",
+    decision: { status: "unavailable", day: null, waitCertified: false, candidateDays: [], maxW: null, horizon: 0, reason: "legacy_current_only" },
+  };
+  const fallbackAdapter = createBGuardUiAdapter(undefined, {
+    asOf: () => asOf,
+    prepareForecast: async () => ({ snapshot: baseSnapshot, publication: legacyPub, legacyD0: { timedOff } }),
+    readJoint: async () => null,
+    createClient: () => ({
+      async request(req) {
+        seenFallback = req;
+        return {
+          output: legacyOnlyOut,
+          receipt: { outputMode: "result", interruption: null, interruptionReason: null, profile: B_GUARD_PROFILE },
+        };
+      },
+      async dispose() {},
+    }),
+  });
+  t.after(() => fallbackAdapter.dispose());
+
+  const fallbackOutcome = await fallbackAdapter.solveBestAvailable(solverInput);
+  assert.equal(seenFallback?.previewJoint, undefined);
+  assert.ok(seenFallback?.legacyD0);
+  assert.equal(seenFallback.computeWaiting, false);
+  assert.equal(fallbackOutcome.result.certified.previewLegacyD0, true);
+  assert.equal(fallbackOutcome.result.certified.previewConditional, undefined);
+  const fallbackViews = serviceCertifiedViews(solverInput, fallbackOutcome.result.certified);
+  assert.equal(fallbackViews.detail.type, "metrics");
+  assert.deepEqual(fallbackViews.detail.waitingLabel, { key: "detail.wait.d0Only" });
 });

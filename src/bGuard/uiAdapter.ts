@@ -2,13 +2,14 @@ import { isCertifiedEventClaimable, type CertifiedSupplySnapshot } from "../../s
 import type { PublicationBytes } from "../../shared/forecastPublicationBytes";
 import { futureEvents } from "../certified/events";
 import { awaitCertifiedRunPreparation, cancelCertifiedRunWhenHidden } from "../certifiedUi/runVisibility";
+import { readPreviewJoint } from "../lib/previewJoint";
 import { PreviewSourceError } from "../lib/previewSourceError";
-import { adaptiveShell } from "../lib/rootCandidate";
+import { adaptiveShell, rootCandidate } from "../lib/rootCandidate";
 import { serviceH14DeadlineMs } from "../serviceH14/deadline";
 import type { SolverInput } from "../types";
 import type { SolverResult } from "../hooks/calculatorShared";
 import { previewTimedSupply } from "../hooks/previewExpectedSupply";
-import { createServiceForecastLifecycle, prepareServiceForecast } from "../hooks/serviceCertifiedForecast";
+import { createServiceForecastLifecycle, prepareServiceForecast, verifiedSequence } from "../hooks/serviceCertifiedForecast";
 import {
   PreviewCalculationError,
   PreviewSolverResourceError,
@@ -19,6 +20,20 @@ import {
 import { createBGuardClient, isBGuardInterruption, BGuardRuntimeError, type BGuardClient } from "./browserClient";
 import type { BGuardInput } from "./types";
 import { projectBGuardResult } from "./uiPresentation";
+
+type SourceStamp = { timed: number; legacy?: number; joint?: number; requiresJoint?: true };
+
+function advancedSource(previous: SourceStamp, next: SourceStamp) {
+  if (!(next.timed >= previous.timed)) return false;
+  if (next.legacy === undefined) return next.timed > previous.timed;
+  if ((previous.requiresJoint || previous.joint !== undefined) && next.joint === undefined) return false;
+  if (previous.legacy !== undefined && next.legacy < previous.legacy) return false;
+  return (
+    next.timed > previous.timed ||
+    (previous.legacy !== undefined && next.legacy > previous.legacy) ||
+    (next.joint !== undefined && previous.joint !== undefined && next.joint > previous.joint)
+  );
+}
 
 export function bGuardUiInput(
   input: SolverInput,
@@ -50,6 +65,7 @@ export function createBGuardUiAdapter(
   onForecastInvalidated?: () => void,
   bindings: {
     prepareForecast?: typeof prepareServiceForecast;
+    readJoint?: typeof readPreviewJoint;
     createClient?: () => Pick<BGuardClient, "request" | "dispose">;
     projectResult?: typeof projectBGuardResult;
     projectInput?: typeof bGuardUiInput;
@@ -82,19 +98,20 @@ export function createBGuardUiAdapter(
       forecast?.dispose();
       await client?.dispose();
     },
-    async solveBestAvailable(
+    solveBestAvailable: async function solve(
       source: SolverInput,
       onCurrent?: (result: SolverResult) => void,
       submitted = performance.now(),
       parentInputHash?: string,
       submittedEpoch = Date.now(),
+      retryOf?: { stamp?: SourceStamp; requireAdvance: boolean; input: SolverInput },
     ): Promise<ServiceCertifiedSolveOutcome> {
       if (disposed) throw new ServiceCertifiedCancelled(true);
       const ticket = ++generation;
       controller?.abort("service_new_request");
       const active = new AbortController();
       controller = active;
-      const input = structuredClone(source);
+      const input = retryOf?.input ?? structuredClone(source);
       const deadline = submitted + serviceH14DeadlineMs(input.start);
       const wallDeadline = submittedEpoch + serviceH14DeadlineMs(input.start);
       const remainingMs = () => Math.min(deadline - performance.now(), wallDeadline - Date.now());
@@ -103,6 +120,8 @@ export function createBGuardUiAdapter(
       let checkpoint: ServiceCertifiedSolveOutcome | undefined;
       let projectionFailure: unknown;
       let acceptingCurrent = true;
+      let acquired: SourceStamp | undefined;
+      let submittedToClient = false;
       try {
         if (remainingMs() <= 0) throw new Error("certified_total_deadline");
         active.signal.throwIfAborted();
@@ -120,7 +139,7 @@ export function createBGuardUiAdapter(
           if (!owns()) throw new ServiceCertifiedCancelled(disposed);
           forecast?.forget();
         }
-        const { snapshot, publication, forecastSource, legacyD0 } = await awaitCertifiedRunPreparation(
+        const { snapshot, publication, forecastSource, legacyD0, rootConditional } = await awaitCertifiedRunPreparation(
           (bindings.prepareForecast ?? prepareServiceForecast)(asOf, active.signal),
           active.signal,
           remainingMs(),
@@ -129,6 +148,12 @@ export function createBGuardUiAdapter(
         active.signal.throwIfAborted();
         if (preview && (!publication || forecastSource)) throw new Error("forecast_unavailable");
         if (legacyD0 && !preview) throw new Error("forecast_unavailable");
+        if (preview && publication) {
+          acquired = {
+            timed: verifiedSequence(legacyD0?.timedOff ?? publication),
+            ...(legacyD0 ? { legacy: verifiedSequence(publication) } : {}),
+          };
+        }
         if (forecast && publication) {
           const bound = await awaitCertifiedRunPreparation(
             forecast.bind({ snapshot, publication }),
@@ -137,27 +162,58 @@ export function createBGuardUiAdapter(
           );
           if (!owns() || !bound) throw new ServiceCertifiedCancelled(disposed);
         }
+        let joint = null;
+        if ((legacyD0 || rootConditional) && publication && preview) {
+          if (acquired) acquired.requiresJoint = true;
+          joint = await awaitCertifiedRunPreparation(
+            (bindings.readJoint ?? readPreviewJoint)(snapshot, publication, active.signal, legacyD0?.timedOff ?? null),
+            active.signal,
+            remainingMs(),
+          );
+          if (rootCandidate && !joint) throw new PreviewSourceError("joint", "missing");
+          if (acquired && !joint) delete acquired.requiresJoint;
+        }
+        if (!owns()) throw new ServiceCertifiedCancelled(disposed);
+        if (acquired && joint) acquired.joint = joint.sequence;
+        if (retryOf?.stamp) {
+          const before = retryOf.stamp;
+          if (
+            !acquired ||
+            (retryOf.requireAdvance && !advancedSource(before, acquired)) ||
+            (before.requiresJoint && acquired.legacy !== undefined && acquired.joint === undefined)
+          ) {
+            throw new PreviewSourceError("admission", "changed");
+          }
+        }
         client ??= (bindings.createClient ?? createBGuardClient)();
         const requestInput = (bindings.projectInput ?? bGuardUiInput)(
           input,
-          snapshot,
+          joint?.snapshot ?? snapshot,
           asOf,
           publication,
           forecastSource,
-          legacyD0,
+          joint ? undefined : legacyD0,
         );
+        if (joint && (legacyD0 || rootConditional)) {
+          requestInput.previewJoint = legacyD0 ?? { timedOff: null };
+          requestInput.receivedEventIds = [];
+          requestInput.computeMinimumWait = false;
+          requestInput.computeWaiting = true;
+        }
         const remaining = remainingMs();
         if (remaining <= 0) throw new Error("certified_total_deadline");
+        submittedToClient = true;
         const run = await client.request(requestInput, {
           sessionId,
           ...(parentInputHash ? { parentInputHash } : {}),
           signal: active.signal,
           totalDeadlineMs: remaining,
           onCurrent: (output) => {
-            if (legacyD0 || !acceptingCurrent || !owns() || active.signal.aborted || !checkForecastBoundary()) return;
+            if ((legacyD0 && !joint) || !acceptingCurrent || !owns() || active.signal.aborted || !checkForecastBoundary()) return;
             try {
               checkpoint = (bindings.projectResult ?? projectBGuardResult)(input, output, false, asOf);
-              if (adaptiveShell) checkpoint.result.certified.previewSourceStatus = snapshot.sourceStatus;
+              if (joint) checkpoint.result.certified.previewConditional = true;
+              if (adaptiveShell) checkpoint.result.certified.previewSourceStatus = (joint?.snapshot ?? snapshot).sourceStatus;
               onCurrent?.(checkpoint.result);
             } catch (failure) {
               checkpoint = undefined;
@@ -174,7 +230,7 @@ export function createBGuardUiAdapter(
           }
           throw new ServiceCertifiedCancelled();
         }
-        if (legacyD0 && (run.receipt.outputMode !== "result" || run.receipt.interruption !== null)) {
+        if (legacyD0 && !joint && (run.receipt.outputMode !== "result" || run.receipt.interruption !== null)) {
           throw new BGuardRuntimeError(
             run.receipt.interruption ?? "binding",
             run.receipt.interruptionReason ?? "b_guard_interrupted_legacy",
@@ -195,7 +251,7 @@ export function createBGuardUiAdapter(
           throw new BGuardRuntimeError("binding", "b_guard_partial_receipt_mismatch");
         }
         const finalComplete = outputMode === "result" && (interruption === null || prefix);
-        const arrivalAts = !legacyD0 && finalComplete ? futureEvents(requestInput).map((event) => event.at) : undefined;
+        const arrivalAts = (!legacyD0 || joint) && finalComplete ? futureEvents(requestInput).map((event) => event.at) : undefined;
         const final = (bindings.projectResult ?? projectBGuardResult)(
           input,
           run.output,
@@ -203,13 +259,14 @@ export function createBGuardUiAdapter(
           asOf,
           arrivalAts,
         );
-        if (legacyD0) final.result.certified.previewLegacyD0 = true;
+        if (joint) final.result.certified.previewConditional = true;
+        else if (legacyD0) final.result.certified.previewLegacyD0 = true;
         if (interruption) {
           final.result.certified.interruption = interruption;
           if (interruptionReason) final.result.certified.interruptionReason = interruptionReason;
         }
-        if (adaptiveShell) final.result.certified.previewSourceStatus = snapshot.sourceStatus;
-        if (!legacyD0 && adaptiveShell && final.result.certified.final && run.output.status === "complete") {
+        if (adaptiveShell) final.result.certified.previewSourceStatus = (joint?.snapshot ?? snapshot).sourceStatus;
+        if ((!legacyD0 || joint) && adaptiveShell && final.result.certified.final && run.output.status === "complete") {
           final.result.certified.previewTimedSupply = previewTimedSupply(requestInput);
         }
         return final;
@@ -217,6 +274,23 @@ export function createBGuardUiAdapter(
         if (!owns()) throw new ServiceCertifiedCancelled(disposed);
         checkForecastBoundary();
         if (!owns()) throw new ServiceCertifiedCancelled(disposed);
+        const rotated = submittedToClient
+          ? failure instanceof BGuardRuntimeError && failure.code === "source_advanced"
+          : failure instanceof Error && failure.message === "preview_source_advanced";
+        const reacquire =
+          !submittedToClient && failure instanceof PreviewSourceError && (failure.renewable || failure.reason === "changed");
+        if (preview && !retryOf && ((acquired && rotated) || reacquire) && !active.signal.aborted) {
+          if (remainingMs() <= 0) throw new Error("certified_total_deadline");
+          return solve(
+            source,
+            onCurrent,
+            submitted,
+            submittedToClient ? undefined : parentInputHash,
+            submittedEpoch,
+            { ...(acquired ? { stamp: acquired } : {}), requireAdvance: rotated, input },
+          );
+        }
+        if (preview && rotated) throw new PreviewSourceError("admission", "changed");
         if (projectionFailure) throw projectionFailure;
         if (checkpoint && (isBGuardInterruption(failure) || (visibility?.cause && failure === active.signal.reason))) {
           if (failure instanceof BGuardRuntimeError) checkpoint.result.certified.interruptionReason = failure.message;
