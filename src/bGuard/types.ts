@@ -45,6 +45,14 @@ export type BGuardCurrent = {
 };
 
 export type SignedBound = { estimate: number; lower: number; upper: number };
+export type BGuardFuturePBound = { day: number; lower: number; upper: number };
+export type BGuardEarlyCertification =
+  | { kind: 'terminal_complete'; certifiedThrough: 0 }
+  | { kind: 'p0_ceiling'; certifiedThrough: 0 }
+  | { kind: 'zero_gain_support'; certifiedThrough: 0 }
+  | { kind: 'unreachable_support'; certifiedThrough: 0 }
+  | { kind: 'online_tail_bound'; certifiedThrough: number }
+  | { kind: 'marginal_1d_envelope'; certifiedThrough: number; futurePBounds: BGuardFuturePBound[] };
 export type BGuardH14Date = {
   day: number;
   prefixKey: string;
@@ -80,6 +88,7 @@ export type BGuardComputation = {
   accuracy: BGuardAccuracy;
   decision: BGuardH14Decision;
   prefixDecision?: BGuardPrefixDecision;
+  earlyCertification?: BGuardEarlyCertification;
   diagnostics: ApproxDiagnostics;
   reason: string | null;
   certificate?: ApproxDeterministicCertificate;

@@ -261,7 +261,7 @@ async function registerTests() {
   }
 
   for (const input of [first, second]) {
-    test(`signed ${input.snapshot.revision} binds both WASMs, D0, W and the early checkpoint`, () => run(async (client, workers) => {
+    test(`signed ${input.snapshot.revision} binds D0, W and the early checkpoint`, () => run(async (client, workers) => {
       const state: BGuardInput = { ...input, stock: [10, 0, 0], exp: 0 };
       const order: string[] = [];
       let partial: BGuardOutput | undefined;
@@ -272,18 +272,25 @@ async function registerTests() {
       assert.deepEqual(order, ['current', 'result']);
       assert.equal(receipt.interruption, null);
       assert.equal(output.status, 'complete', output.reason ?? 'incomplete H14');
-      assert.equal(output.records.length, 15);
-      assert.deepEqual(output.records.map(row => row.day), Array.from({ length: 15 }, (_, d) => d));
       assert.equal(output.current?.h7Applied, false);
       assert.equal(output.diagnostics['h7Applied'], false);
-      assert.equal(output.diagnostics['h14Loaded'], true);
       assert.ok(Number(output.diagnostics['bGuardLinearBytes']) > 0);
-      assert.ok(Number(output.diagnostics['h14WasmLinearBytes']) > 0);
-      assert.ok([...workers[0]!.counters].every(count => count > 0));
+      if (input === second) {
+        assert.equal(output.records.length, 15);
+        assert.deepEqual(output.records.map(row => row.day), Array.from({ length: 15 }, (_, d) => d));
+        assert.equal(output.diagnostics['h14Loaded'], true);
+        assert.ok(Number(output.diagnostics['h14WasmLinearBytes']) > 0);
+        assert.ok([...workers[0]!.counters].every(count => count > 0));
+      } else {
+        assert.equal(output.earlyCertification?.kind, 'marginal_1d_envelope');
+        assert.equal(output.records.length, 1);
+        assert.equal(output.diagnostics['h14Loaded'], false);
+        assert.deepEqual([...workers[0]!.counters], [0, 0]);
+      }
       assert.deepEqual(output.records[0]!.exactP, primary(state));
       assert.deepEqual(output.records[0]!.exactP, wire(1, 10));
       assert.deepEqual(output.current.value.successP, output.records[0]!.exactP);
-      assert.deepEqual(output.decision, classifyProbabilityOnlyH14(output.records, output.current, null));
+      assert.deepEqual(output.decision, classifyProbabilityOnlyH14(output.records, output.current, null, output.earlyCertification));
       assert.equal(partial?.records.length, 1);
       assert.deepEqual(partial.current, output.current);
       assert.deepEqual(partial.records[0], output.records[0]);
@@ -454,9 +461,25 @@ async function registerTests() {
     });
   });
 
+  const h14First: BGuardInput = { ...second, stock: [10, 20, 0], exp: 0 };
+  const h14Child = (input: BGuardInput): BGuardInput => ({ ...input, stock: [10, 10, 0], exp: 500 });
+
+  test('p0 = 1 certifies immediately at D0 without loading fused H14 WASM', () => run(async (client, workers) => {
+    const { output, receipt } = await client.request(first, session);
+    assert.equal(receipt.interruption, null);
+    assert.equal(output.status, 'complete');
+    assert.equal(output.records.length, 1);
+    assert.equal(output.decision.status, 'use_now');
+    assert.equal(output.decision.horizon, 14);
+    assert.equal(output.earlyCertification?.kind, 'p0_ceiling');
+    assert.equal(output.diagnostics['h14Loaded'], false);
+    assert.equal(output.diagnostics['h14WasmLinearBytes'], 0);
+    assert.deepEqual([...workers[0]!.counters], [0, 0]);
+  }));
+
   for (const kind of ['throw', 'reject']) {
     test(`observer ${kind} and mutation cannot change validated Current`, () => run(async client => {
-      const result = await client.request(first, {
+      const result = await client.request(h14First, {
         ...session, onCurrent(output) {
           output.current!.kit = 'yellow';
           output.records.length = 0;
@@ -501,7 +524,7 @@ async function registerTests() {
     test(`${fault} terminates cleanly; only a committed orderly prefix carries price authority`, () => run(async (client, workers) => {
       const reason = fault === 'current-trap' ? 'b_guard_wasm_allocation_trap'
         : fault === 'future-trap' ? 'certified_wasm_allocation_trap' : 'managed_payload_ceiling';
-      const pending = client.request(first, session);
+      const pending = client.request(h14First, session);
       const authorized = fault === 'future-refusal';
       let hash: string | undefined;
       if (fault.startsWith('current')) {
@@ -519,11 +542,11 @@ async function registerTests() {
       assert.equal(workers[0]!.exited, true);
       assert.deepEqual(workers[0]!.final, { price: authorized, prefix: authorized, reason });
       if (!authorized && hash) {
-        await assert.rejects(client.request(child(first), { ...session, parentInputHash: hash }), /b_guard_price_parent_mismatch/);
+        await assert.rejects(client.request(h14Child(h14First), { ...session, parentInputHash: hash }), /b_guard_price_parent_mismatch/);
       }
       const recovered = authorized && hash
-        ? await client.request(child(first), { ...session, parentInputHash: hash })
-        : await client.request(first, session);
+        ? await client.request(h14Child(h14First), { ...session, parentInputHash: hash })
+        : await client.request(h14First, session);
       assert.equal(recovered.receipt.generation, 2);
       assert.equal(recovered.receipt.interruption, null);
       assert.equal(recovered.output.status, 'complete');

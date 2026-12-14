@@ -1,7 +1,7 @@
 import { assertCertifiedForecastIdentity, sameCertifiedForecastIdentity } from '../../shared/certifiedForecastIdentity.ts';
 import { add, cmp, fromBinary64, ONE, q, toNumber, ZERO, type Q } from '../../shared/certifiedRational.ts';
 import { isCertifiedEventClaimable } from '../../shared/certifiedSupply.ts';
-import { CAPS, encode, KIT_INDICES, TERMINAL, type StateId } from '../certified/game.ts';
+import { CAPS, encode, KIT_INDICES, minPositiveUses, TERMINAL, type StateId } from '../certified/game.ts';
 import type { CertifiedEvidenceBudget } from '../certified/types.ts';
 import { CERTIFIED_RESPONSE_PAYLOAD_CEILING, CERTIFIED_RUNTIME_PAYLOAD_CEILING } from '../certifiedRuntime/protocol.ts';
 import { scanServiceJson, type ServiceH14Admission } from '../serviceH14/admission.ts';
@@ -10,14 +10,16 @@ import { ServiceH14DeadlineError, serviceH14DeadlineMs } from '../serviceH14/dea
 import { down, up } from '../serviceH14/numeric.ts';
 import { isCertifiedPrefixStop } from '../serviceH14/source.ts';
 import { assertJointSourceCertificate, certifyJointSourcePlan } from '../serviceH14/sourcePlan.ts';
-import type { Bound, JointDatePlan } from '../serviceH14/types.ts';
+import type { Bound, JointDatePlan, JointSourcePlan } from '../serviceH14/types.ts';
+import { compute1DMarginalBounds } from './earlyCertification.ts';
 import {
   assessProbabilityAccuracy, bGuardCurrentDate, classifyProbabilityOnlyH14, classifyProbabilityPrefixH14,
-  computeWBound, parseBGuardWire,
+  computeWBound, isCertifiedEarlyDecision, parseBGuardWire,
 } from './h14Probability.ts';
 import { assertBGuardProfile } from './profile.ts';
 import {
-  B_GUARD_NUMERICAL_CONTRACT, type BGuardCurrent, type BGuardH14Date, type BGuardInput, type BGuardOutput, type BGuardRequest,
+  B_GUARD_NUMERICAL_CONTRACT, type BGuardCurrent, type BGuardEarlyCertification, type BGuardH14Date,
+  type BGuardInput, type BGuardOutput, type BGuardRequest,
 } from './types.ts';
 
 const VALIDATION_SCRATCH = 8 * 1024 * 1024;
@@ -152,6 +154,57 @@ export function bGuardClaimRequired(input: BGuardInput, admission: ServiceH14Adm
   return claimable.size > 0;
 }
 
+function validateEarlyCertification(
+  early: BGuardEarlyCertification,
+  records: readonly BGuardH14Date[],
+  current: BGuardCurrent,
+  p0: Q,
+  sid: number,
+  plan: JointSourcePlan,
+  priors: readonly Q[],
+  audit: CertifiedEvidenceBudget,
+): void {
+  requireThat(early !== null && typeof early === 'object' && Object.getPrototypeOf(early) === Object.prototype, 'early_object');
+  const kind = (early as { kind?: unknown }).kind;
+  requireThat(
+    kind === 'terminal_complete' || kind === 'p0_ceiling' || kind === 'zero_gain_support' ||
+    kind === 'unreachable_support' || kind === 'online_tail_bound' || kind === 'marginal_1d_envelope',
+    'early_kind',
+  );
+  if (kind === 'marginal_1d_envelope') keys(early, ['kind', 'certifiedThrough', 'futurePBounds']);
+  else keys(early, ['kind', 'certifiedThrough']);
+  const through = early.certifiedThrough;
+  requireThat(Number.isSafeInteger(through) && through >= 0 && through <= 13 && through === records.length - 1, 'early_day');
+  if (early.kind === 'terminal_complete') {
+    requireThat(through === 0 && sid === TERMINAL && current.status === 'complete', 'early_terminal');
+  } else if (early.kind === 'p0_ceiling') {
+    requireThat(through === 0 && cmp(p0, q(397, 400)) >= 0, 'early_p0_ceiling');
+  } else if (early.kind === 'zero_gain_support') {
+    const d0 = plan.dates[0], d14 = plan.dates[14];
+    requireThat(through === 0 && !!d0 && !!d14 &&
+      KIT_INDICES.every(k => d14.minUnits[k] === d0.minUnits[k] && d14.maxUnits[k] === d0.minUnits[k]), 'early_zero_gain');
+  } else if (early.kind === 'unreachable_support') {
+    const d14 = plan.dates[14];
+    requireThat(through === 0 && sid !== TERMINAL && !!d14 &&
+      d14.maxUnits[0] + d14.maxUnits[1] + d14.maxUnits[2] < minPositiveUses(sid), 'early_unreachable');
+  } else if (early.kind === 'online_tail_bound') {
+    requireThat(through >= 1 && through <= 13, 'early_online_day');
+  } else {
+    requireThat(Array.isArray(early.futurePBounds) && early.futurePBounds.length === 14 - through, 'early_marginal_length');
+    for (let i = 0; i < early.futurePBounds.length; i++) {
+      const row = early.futurePBounds[i]!;
+      keys(row, ['day', 'lower', 'upper']);
+      requireThat(row.day === through + 1 + i && typeof row.lower === 'number' && typeof row.upper === 'number' &&
+        0 <= row.lower && row.lower <= row.upper && row.upper <= 1, 'early_marginal_bound');
+    }
+    audit.release(VALIDATION_SCRATCH);
+    const expected = compute1DMarginalBounds(plan, priors, sid, p0, audit);
+    audit.reserve(VALIDATION_SCRATCH);
+    requireThat(expected !== null && same(early.futurePBounds, expected.slice(through)), 'early_marginal_mismatch');
+  }
+  requireThat(isCertifiedEarlyDecision(classifyProbabilityOnlyH14(records, current, null, early)), 'early_uncertified');
+}
+
 function validateScope(output: BGuardOutput, input: BGuardInput, admission: ServiceH14Admission,
   mode: 'current' | 'final', check: () => void): void {
   const conditional = admission.conditionalUntil !== undefined, legacy = admission.legacyLeaseUntil !== undefined;
@@ -159,10 +212,10 @@ function validateScope(output: BGuardOutput, input: BGuardInput, admission: Serv
   const claim = bGuardClaimRequired(input, admission, check);
   const healthy = conditional || (input.snapshot.sourceStatus === 'healthy' && input.snapshot.warnings.length === 0);
   const covered = conditional || input.snapshot.coverage.future.complete;
-  const { current, status, records, reason } = output;
+  const { current, status, records, reason, earlyCertification } = output;
   requireThat(mode === 'current' || mode === 'final', 'mode');
   if (mode === 'current') requireThat(records.length === (current ? 1 : 0) && output.prefixDecision === undefined &&
-    status === 'incomplete', 'current_mode');
+    earlyCertification === undefined && status === 'incomplete', 'current_mode');
   if (current === null) requireThat(status === 'incomplete' || status === 'error', 'empty_status');
   else if (status !== 'error') {
     if (claim) requireThat(status === 'claim_required', 'claim_gate');
@@ -172,8 +225,15 @@ function validateScope(output: BGuardOutput, input: BGuardInput, admission: Serv
   if (legacy) requireThat(mode === 'final' && input.computeWaiting === false && input.computeMinimumWait === false,
     'legacy_scope');
   if (records.length > 1) requireThat(!legacy && !claim && healthy && covered && input.computeWaiting !== false, 'future_scope');
+  if (earlyCertification !== undefined) {
+    requireThat(mode === 'final' && !legacy && !claim && healthy && covered && input.computeWaiting !== false &&
+      status === 'complete' && reason === null && output.prefixDecision === undefined, 'early_scope');
+  }
   if (isCertifiedPrefixStop(reason)) requireThat(status === 'incomplete', 'resource_status');
-  requireThat((status === 'complete') === (mode === 'final' && records.length === 15 && output.accuracy.practical &&
+  const fullHorizon = records.length === 15 ||
+    (earlyCertification !== undefined && records.length >= 1 && records.length <= 14 &&
+      earlyCertification.certifiedThrough === records.length - 1);
+  requireThat((status === 'complete') === (mode === 'final' && fullHorizon && output.accuracy.practical &&
     reason === null), 'completion');
   if (output.prefixDecision !== undefined) {
     requireThat(mode === 'final' && status === 'incomplete' && isCertifiedPrefixStop(reason) && records.length >= 2 &&
@@ -220,7 +280,7 @@ export function assertBGuardOutput(output: BGuardOutput, request: BGuardRequest,
     scanServiceJson(output, check, CERTIFIED_RESPONSE_PAYLOAD_CEILING);
     keys(output, ['schemaVersion', 'numericalContract', 'profile', 'inputSha256', 'forecastIdentity', 'request', 'current',
       'status', 'elapsedMs', 'records', 'accuracy', 'decision', 'diagnostics', 'reason'],
-    ['certificate', 'sourceCertificate', 'prefixDecision']);
+    ['certificate', 'sourceCertificate', 'prefixDecision', 'earlyCertification']);
     requireThat(output.schemaVersion === 1 && output.numericalContract === B_GUARD_NUMERICAL_CONTRACT &&
       same(output.profile, request.profile), 'contract');
     requireThat(output.inputSha256 === admission.inputSha256 &&
@@ -235,7 +295,8 @@ export function assertBGuardOutput(output: BGuardOutput, request: BGuardRequest,
     const { records, current } = output, { plan } = admission;
     requireThat(Array.isArray(records) && records.length <= 15 && (current === null) === (records.length === 0), 'records');
     if (current === null) {
-      requireThat(output.certificate === undefined && output.sourceCertificate === undefined, 'empty_certificate');
+      requireThat(output.certificate === undefined && output.sourceCertificate === undefined &&
+        output.earlyCertification === undefined, 'empty_certificate');
     } else {
       const { input } = request, sid = encode(input.grade, input.level, input.exp);
       requireThat(plan.sid === sid && plan.stock.every((n, k) => n === input.stock[k]), 'plan');
@@ -257,9 +318,12 @@ export function assertBGuardOutput(output: BGuardOutput, request: BGuardRequest,
         kind: 'deterministic', sourceL1UpperByDay: records.map(r => plan.dates[r.day]!.sourceL1Upper),
         endpointPruningBudget: ENDPOINT_PRUNE_BUDGET, endpointRelativeBound: 2e-13,
       }), 'certificate');
+      if (output.earlyCertification !== undefined) {
+        validateEarlyCertification(output.earlyCertification, records, current, p0, sid, plan, admission.priors, audit);
+      }
     }
     requireThat(same(output.accuracy, assessProbabilityAccuracy(records)), 'accuracy');
-    requireThat(same(output.decision, classifyProbabilityOnlyH14(records, current, output.reason)), 'decision');
+    requireThat(same(output.decision, classifyProbabilityOnlyH14(records, current, output.reason, output.earlyCertification)), 'decision');
     validateScope(output, request.input, admission, mode, check);
     check();
   } finally {

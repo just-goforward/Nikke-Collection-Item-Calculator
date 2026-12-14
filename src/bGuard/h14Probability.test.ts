@@ -206,23 +206,35 @@ async function scenario(stock: Triple, arrivals: Arrival[], level = 14) {
 test('12-hour arrival pays a full day: the small SR14 gain stays below threshold', async () => {
   const { output } = await scenario([30, 40, 0], [[12, 10]]);
   assert.deepEqual(output.records[0]!.exactP, toWire(q(149326711, 160000000)));
-  assert.deepEqual(output.records[1]!.exactP, toWire(q(1503940399, 1600000000)));
-  assert.equal(output.records[1]!.w.estimate, 0.004170805625);
+  assert.equal(output.earlyCertification?.kind, 'marginal_1d_envelope');
+  assert.equal(output.diagnostics['h14Loaded'], false);
+  const d1 = output.earlyCertification.futurePBounds[0]!;
+  const exactD1 = 1503940399 / 1600000000;
+  assert.ok(d1.lower <= exactD1 && exactD1 <= d1.upper);
   assert.equal(output.decision.status, 'use_now');
+  assert.equal(output.decision.horizon, 14);
 });
 
 test('12-hour arrival makes a second blue use available on D1, W1 = 7/80', async () => {
   const { output } = await scenario([10, 0, 0], [[12, 10]]);
-  assert.deepEqual(output.records.slice(0, 2).map(r => r.exactP), [toWire(q(1, 10)), toWire(q(19, 100))]);
-  assert.equal(output.records[1]!.w.estimate, 7 / 80);
+  assert.deepEqual(output.records[0]!.exactP, toWire(q(1, 10)));
+  assert.equal(output.earlyCertification?.kind, 'marginal_1d_envelope');
+  assert.equal(output.diagnostics['h14Loaded'], false);
+  const d1 = output.earlyCertification.futurePBounds[0]!;
+  assert.ok(d1.lower <= 0.19 && 0.19 <= d1.upper);
   assert.equal(output.decision.status, 'wait');
   assert.equal(output.decision.day, 1);
+  assert.equal(output.decision.horizon, 14);
 });
 
 test('D1 keeps one raw piece for the nine-piece receipt at the D2 cutoff', async () => {
   const { output } = await scenario([10, 0, 0], [[24, 1], [48, 9]]);
-  assert.deepEqual(output.records.slice(0, 3).map(r => r.exactP),
-    [toWire(q(1, 10)), toWire(q(1, 10)), toWire(q(19, 100))]);
+  assert.deepEqual(output.records[0]!.exactP, toWire(q(1, 10)));
+  assert.equal(output.earlyCertification?.kind, 'marginal_1d_envelope');
+  assert.equal(output.diagnostics['h14Loaded'], false);
+  const [d1, d2] = output.earlyCertification.futurePBounds;
+  assert.ok(d1!.lower <= 0.1 && 0.1 <= d1!.upper);
+  assert.ok(d2!.lower <= 0.19 && 0.19 <= d2!.upper);
   assert.equal(output.decision.status, 'wait');
   assert.equal(output.decision.day, 2);
 });
@@ -230,7 +242,11 @@ test('D1 keeps one raw piece for the nine-piece receipt at the D2 cutoff', async
 test('preserve at zero inventory still permits a certified D1 wait', async () => {
   const { output } = await scenario([0, 0, 0], [[24, 10]]);
   assert.equal(output.current?.status, 'preserve');
-  assert.deepEqual(output.records.slice(0, 2).map(r => r.exactP), [zero, toWire(q(1, 10))]);
+  assert.deepEqual(output.records[0]!.exactP, zero);
+  assert.equal(output.earlyCertification?.kind, 'marginal_1d_envelope');
+  assert.equal(output.diagnostics['h14Loaded'], false);
+  const d1 = output.earlyCertification.futurePBounds[0]!;
+  assert.ok(d1.lower <= 0.1 && 0.1 <= d1.upper);
   assert.equal(output.decision.status, 'wait');
   assert.equal(output.decision.day, 1);
 });
@@ -238,7 +254,10 @@ test('preserve at zero inventory still permits a certified D1 wait', async () =>
 test('terminal SR15 has no action even with future arrivals', async () => {
   const { output } = await scenario([10, 0, 0], [[24, 10]], 15);
   assert.equal(output.current?.status, 'complete');
+  assert.equal(output.earlyCertification?.kind, 'terminal_complete');
+  assert.equal(output.diagnostics['h14Loaded'], false);
   assert.equal(output.decision.status, 'no_action');
+  assert.equal(output.decision.horizon, 14);
 });
 
 async function stream(failure: 'ack' | 'binding') {
@@ -299,7 +318,43 @@ test('source failure cannot attest an unacknowledged day', async () => {
   await assert.rejects(stream('binding'), /b_guard_source_ack_binding/);
 });
 
-const valid = await scenario([10, 0, 0], [[12, 10]]);
+async function stochasticScenario(stock: Triple, level = 14) {
+  const input: BGuardInput = {
+    grade: 'SR', level, exp: 0, stock, asOf,
+    snapshot: {
+      ...base, version: 'certified-daily-v2', warnings: [], soloRounds: [],
+      rules: [{ id: 'daily', effectiveFrom: base.coverage.from, effectiveUntil: null, provenance: [],
+        dispatch: [{ lawId: 'regular-box-v1', count: 2 }], normalShop: [], collaborationShop: [], soloDays: [] }],
+      events: Array.from({ length: 14 }, (_, i) => {
+        const at = Date.parse(asOf) + (i + 1) * 24 * 3_600_000, gameDate = gameDayKey(at);
+        return { id: `dispatch:${gameDate}`, gameDate, at: new Date(at).toISOString(), ruleId: 'daily',
+          status: 'confirmed', kind: 'dispatch', refs: [{ lawId: 'regular-box-v1', count: 2 }] };
+      }),
+    },
+  };
+  const forecastIdentity = await createCertifiedForecastIdentity(input.snapshot);
+  const inputSha256 = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+  const priors = certifiedCohortWeights(undefined, input.snapshot.version);
+  const sid = encode(input.grade, level, 0);
+  const budget = new WorkBudget({}, performance.now());
+  const plan = await prepareJointSourcePlan(input, forecastIdentity, sid, priors, budget);
+  const admission: ServiceH14Admission = {
+    priors, forecastIdentity, inputSha256, plan, retainedBytes: budget.managedPayloadBytes, release() {},
+  };
+  const request: BGuardRequest = {
+    type: 'calculate', id: 1, generation: 1, sessionId: 'stochastic', input, inputSha256, forecastIdentity,
+    profile: B_GUARD_PROFILE, deadlineAt: Date.now() + 15_000,
+  };
+  let checkpoint: BGuardOutput | undefined;
+  const output = await runBGuardRequest(request, admission, new ServiceH14WorkBudget(input, {}, performance.now()),
+    value => { checkpoint = value; }, loaders);
+  assert.equal(output.status, 'complete', output.reason ?? 'incomplete H14');
+  assert.equal(output.records.length, 15);
+  assert.ok(checkpoint);
+  return { request, admission, output, checkpoint };
+}
+
+const valid = await stochasticScenario([10, 0, 0]);
 function audit(output: BGuardOutput, mode: 'current' | 'final', budget: CertifiedEvidenceBudget = new WorkBudget({}, performance.now())) {
   assertBGuardOutput(output, { ...valid.request, deadlineAt: Date.now() + 15_000 }, valid.admission, mode, budget);
 }
@@ -307,6 +362,124 @@ function audit(output: BGuardOutput, mode: 'current' | 'final', budget: Certifie
 test('both the Current and the final response bind to the same certified D0', () => {
   audit(valid.checkpoint, 'current');
   audit(valid.output, 'final');
+});
+
+test('output audit rejects forged earlyCertification claims across all variants', async () => {
+  const earlyDeterministic = await scenario([10, 0, 0], [[12, 10]]);
+  const auditEarly = (output: BGuardOutput, mode: 'current' | 'final' = 'final') =>
+    assertBGuardOutput(output, { ...earlyDeterministic.request, deadlineAt: Date.now() + 15_000 },
+      earlyDeterministic.admission, mode, new WorkBudget({}, performance.now()));
+  auditEarly(earlyDeterministic.output, 'final');
+
+  const forgedP0 = structuredClone(earlyDeterministic.output);
+  forgedP0.earlyCertification = { kind: 'p0_ceiling', certifiedThrough: 0 };
+  assert.throws(() => auditEarly(forgedP0), /binding_early_p0_ceiling/);
+
+  const forgedTerminal = structuredClone(earlyDeterministic.output);
+  forgedTerminal.earlyCertification = { kind: 'terminal_complete', certifiedThrough: 0 };
+  assert.throws(() => auditEarly(forgedTerminal), /binding_early_terminal/);
+
+  const forgedZeroGain = structuredClone(earlyDeterministic.output);
+  forgedZeroGain.earlyCertification = { kind: 'zero_gain_support', certifiedThrough: 0 };
+  assert.throws(() => auditEarly(forgedZeroGain), /binding_early_zero_gain/);
+
+  const forgedUnreachable = structuredClone(earlyDeterministic.output);
+  forgedUnreachable.earlyCertification = { kind: 'unreachable_support', certifiedThrough: 0 };
+  assert.throws(() => auditEarly(forgedUnreachable), /binding_early_unreachable/);
+
+  const tamperedBounds = structuredClone(earlyDeterministic.output);
+  assert.equal(tamperedBounds.earlyCertification?.kind, 'marginal_1d_envelope');
+  tamperedBounds.earlyCertification.futurePBounds[0]!.upper = Math.min(1, tamperedBounds.earlyCertification.futurePBounds[0]!.upper + 1e-6);
+  assert.throws(() => auditEarly(tamperedBounds), /binding_early_marginal_mismatch/);
+
+  const checkpointWithEarly = structuredClone(earlyDeterministic.checkpoint);
+  assert.ok(earlyDeterministic.output.earlyCertification);
+  checkpointWithEarly.earlyCertification = structuredClone(earlyDeterministic.output.earlyCertification);
+  checkpointWithEarly.decision = classifyProbabilityOnlyH14(
+    checkpointWithEarly.records, checkpointWithEarly.current, checkpointWithEarly.reason, checkpointWithEarly.earlyCertification,
+  );
+  assert.throws(() => auditEarly(checkpointWithEarly, 'current'), /binding_current_mode/);
+
+  const forgedOnline = structuredClone(valid.output);
+  forgedOnline.records = forgedOnline.records.slice(0, 3);
+  forgedOnline.sourceCertificate = {
+    ...forgedOnline.sourceCertificate!,
+    completedThrough: 2,
+    days: forgedOnline.sourceCertificate!.days.slice(0, 3),
+  };
+  forgedOnline.certificate = {
+    ...forgedOnline.certificate!,
+    sourceL1UpperByDay: forgedOnline.certificate!.sourceL1UpperByDay.slice(0, 3),
+  };
+  forgedOnline.earlyCertification = { kind: 'online_tail_bound', certifiedThrough: 2 };
+  forgedOnline.decision = classifyProbabilityOnlyH14(forgedOnline.records, forgedOnline.current, null, forgedOnline.earlyCertification);
+  assert.throws(() => audit(forgedOnline, 'final'), /binding_early_uncertified/);
+
+  const forgedScope = structuredClone(earlyDeterministic.output);
+  forgedScope.status = 'incomplete';
+  forgedScope.reason = 'request_budget_exhausted';
+  forgedScope.decision = classifyProbabilityOnlyH14(
+    forgedScope.records, forgedScope.current, forgedScope.reason, forgedScope.earlyCertification,
+  );
+  assert.throws(() => auditEarly(forgedScope), /binding_early_scope/);
+
+  const forgedThrough = structuredClone(earlyDeterministic.output);
+  forgedThrough.earlyCertification = { kind: 'marginal_1d_envelope', certifiedThrough: 1, futurePBounds: forgedThrough.earlyCertification!.kind === 'marginal_1d_envelope' ? forgedThrough.earlyCertification!.futurePBounds.slice(1) : [] };
+  assert.throws(() => auditEarly(forgedThrough), /binding_early_day/);
+
+  const forgedLength = structuredClone(earlyDeterministic.output);
+  assert.equal(forgedLength.earlyCertification?.kind, 'marginal_1d_envelope');
+  forgedLength.earlyCertification.futurePBounds.pop();
+  assert.throws(() => auditEarly(forgedLength), /binding_early_marginal_length/);
+
+  const forgedExtraKey = structuredClone(earlyDeterministic.output);
+  Object.assign(forgedExtraKey.earlyCertification!, { extra: 1 });
+  assert.throws(() => auditEarly(forgedExtraKey), /binding_key/);
+});
+
+test('H14 aggregator preserves exact rational D1/D2 receipt-cutoff probabilities when streamed directly', async () => {
+  const h14Module = await loadServiceH14Module(loaders.readH14WasmBytes);
+  const runDirectH14 = async (stock: Triple, arrivals: Arrival[]) => {
+    const { request: { input }, admission: { priors, plan }, output } = await scenario(stock, arrivals);
+    const sid = encode(input.grade, input.level, 0);
+    const budget = new ServiceH14WorkBudget(input, {}, performance.now());
+    const kernel = new WasmKernel(h14Module, budget);
+    try {
+      const pricing = kernel.prepare(input, sid, priors);
+      kernel.initialize(pricing.weights.map(fromWire) as [Q, Q, Q]);
+      kernel.current(sid, input);
+      const p0 = fromWire(output.current!.value.successP);
+      const endpoints = createFusedEndpointSolver(kernel, sid, plan.maxUnits);
+      const source = openJointSource(kernel, plan);
+      try {
+        return aggregateBGuardH14Probability(
+          { sid, current: output.current!, p0, budget, endpoints, plan },
+          source,
+          [bGuardCurrentDate(output.current!, p0, plan.dates[0]!.prefixKey)],
+          null,
+        );
+      } finally {
+        source.dispose();
+        endpoints.dispose();
+      }
+    } finally {
+      kernel.finishSourceRequest();
+      kernel.dispose();
+    }
+  };
+
+  const smallGain = await runDirectH14([30, 40, 0], [[12, 10]]);
+  assert.deepEqual(smallGain.records[1]!.exactP, toWire(q(1503940399, 1600000000)));
+  assert.ok(Math.abs(smallGain.records[1]!.w.estimate - 0.004170805625) < 1e-12);
+
+  const secondBlue = await runDirectH14([10, 0, 0], [[12, 10]]);
+  assert.deepEqual(secondBlue.records[1]!.exactP, toWire(q(19, 100)));
+  assert.ok(Math.abs(secondBlue.records[1]!.w.estimate - 7 / 80) < 1e-12);
+
+  const receiptCutoff = await runDirectH14([10, 0, 0], [[24, 1], [48, 9]]);
+  assert.deepEqual(receiptCutoff.records[1]!.exactP, toWire(q(1, 10)));
+  assert.deepEqual(receiptCutoff.records[2]!.exactP, toWire(q(19, 100)));
+  assert.ok(Math.abs(receiptCutoff.records[2]!.w.estimate - 17 / 200) < 1e-12);
 });
 
 const corruptions: [string, (output: BGuardOutput) => void, RegExp][] = [

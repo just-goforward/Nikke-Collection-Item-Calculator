@@ -1,6 +1,6 @@
 import { fromWire, type Q } from '../../shared/certifiedRational.ts';
 import type { CohortTuple } from '../../shared/certifiedSupplyLaws.ts';
-import { CertifiedLimit, reserveTargetPayload } from '../certified/budget.ts';
+import { CertifiedLimit, evidenceBudgetView, reserveTargetPayload } from '../certified/budget.ts';
 import { encode } from '../certified/game.ts';
 import { calculatePricing } from '../certified/pricing.ts';
 import { WasmKernel } from '../certified/wasmBackend.ts';
@@ -12,13 +12,16 @@ import { openJointSource } from '../serviceH14/source.ts';
 import type { EndpointSolver, JointSource } from '../serviceH14/types.ts';
 import type { ServiceH14WorkBudget } from '../serviceH14/workBudget.ts';
 import { bGuardClaimRequired } from './binding.ts';
+import { compute1DMarginalBounds, evaluateZeroDistributionCertification } from './earlyCertification.ts';
 import {
   aggregateBGuardH14Probability, assessProbabilityAccuracy, bGuardCurrentDate, classifyProbabilityOnlyH14,
-  finalizeBGuardH14Probability, parseBGuardWire,
+  finalizeBGuardH14Probability, parseBGuardWire, tryOnlineEarlyCertification,
 } from './h14Probability.ts';
 import { loadBGuardModule } from './loader.ts';
 import { B_GUARD_PROFILE } from './profile.ts';
-import { B_GUARD_NUMERICAL_CONTRACT, type BGuardH14Date, type BGuardOutput, type BGuardRequest } from './types.ts';
+import {
+  B_GUARD_NUMERICAL_CONTRACT, type BGuardFuturePBound, type BGuardH14Date, type BGuardOutput, type BGuardRequest,
+} from './types.ts';
 import { solveBGuardWasm } from './wasmBackend.ts';
 
 export type BGuardLoaders = {
@@ -57,6 +60,7 @@ export async function runBGuardRequest(request: BGuardRequest, admission: Servic
   };
   const refresh = (reason: string) => {
     delete output.prefixDecision;
+    delete output.earlyCertification;
     if (output.current) Object.assign(output, finalizeBGuardH14Probability({ current: output.current, plan, budget },
       records, output.diagnostics, reason));
     else {
@@ -103,38 +107,52 @@ export async function runBGuardRequest(request: BGuardRequest, admission: Servic
         : !conditional && !input.snapshot.coverage.future.complete ? 'future_coverage_incomplete' : null;
       if (stop) refresh(stop);
       else {
-        // Dropping the first instance does not guarantee reclamation of its linear memory.
-        reserveTargetPayload(budget, wasmLinearBytes);
-        budget.checkNumerical();
-        const h14 = await compiled(B_GUARD_PROFILE.h14WasmHash, () => loadServiceH14Module(loaders.readH14WasmBytes, budget));
-        budget.checkNumerical();
-        output.diagnostics['h14Loaded'] = true;
         const sid = encode(input.grade, input.level, input.exp);
-        const kernel = new WasmKernel(h14, budget);
-        let endpoints: EndpointSolver | undefined, source: JointSource | undefined;
-        try {
-          const pricing = kernel.prepare(input, sid, admission.priors);
-          if (!tsPricing.recurringRate.every((rate, k) => rate.numerator === pricing.recurringRate[k]?.numerator &&
-              rate.denominator === pricing.recurringRate[k]?.denominator)) throw new Error('b_guard_rate_parity_mismatch');
-          kernel.initialize(pricing.weights.map(fromWire) as [Q, Q, Q]);
-          // The joint source requires the fused Engine's own Current request.
-          const primary = kernel.current(sid, input).value.successP;
-          if (primary.numerator !== current.value.successP.numerator || primary.denominator !== current.value.successP.denominator)
-            throw new Error('b_guard_primary_p_mismatch');
-          endpoints = createFusedEndpointSolver(kernel, sid, plan.maxUnits);
-          source = openJointSource(kernel, plan);
-          const result = aggregateBGuardH14Probability({ sid, current, p0, budget, endpoints, plan }, source, records);
+        let d0Early = evaluateZeroDistributionCertification(current, p0, sid, plan);
+        let marginalBounds: BGuardFuturePBound[] | null = null;
+        if (!d0Early) {
+          marginalBounds = compute1DMarginalBounds(plan, admission.priors, sid, p0, evidenceBudgetView(budget));
+          if (marginalBounds) d0Early = tryOnlineEarlyCertification(records, current, marginalBounds);
+        }
+        if (d0Early) {
+          delete output.prefixDecision;
+          const result = finalizeBGuardH14Probability({ current, plan, budget }, records, output.diagnostics, null, d0Early);
           Object.assign(output, result, { diagnostics: { ...output.diagnostics, ...result.diagnostics } });
-          if (result.reason === null && result.accuracy.practical && records.length === 15) output.status = 'complete';
-        } finally {
+          if (result.reason === null && result.accuracy.practical && result.earlyCertification !== undefined) output.status = 'complete';
+        } else {
+          // Dropping the first instance does not guarantee reclamation of its linear memory.
+          reserveTargetPayload(budget, wasmLinearBytes);
+          budget.checkNumerical();
+          const h14 = await compiled(B_GUARD_PROFILE.h14WasmHash, () => loadServiceH14Module(loaders.readH14WasmBytes, budget));
+          budget.checkNumerical();
+          output.diagnostics['h14Loaded'] = true;
+          const kernel = new WasmKernel(h14, budget);
+          let endpoints: EndpointSolver | undefined, source: JointSource | undefined;
           try {
-            output.diagnostics['h14WasmLinearBytes'] = kernel.memoryBytes;
-            Object.assign(output.diagnostics, endpoints?.diagnostics());
+            const pricing = kernel.prepare(input, sid, admission.priors);
+            if (!tsPricing.recurringRate.every((rate, k) => rate.numerator === pricing.recurringRate[k]?.numerator &&
+                rate.denominator === pricing.recurringRate[k]?.denominator)) throw new Error('b_guard_rate_parity_mismatch');
+            kernel.initialize(pricing.weights.map(fromWire) as [Q, Q, Q]);
+            // The joint source requires the fused Engine's own Current request.
+            const primary = kernel.current(sid, input).value.successP;
+            if (primary.numerator !== current.value.successP.numerator || primary.denominator !== current.value.successP.denominator)
+              throw new Error('b_guard_primary_p_mismatch');
+            endpoints = createFusedEndpointSolver(kernel, sid, plan.maxUnits);
+            source = openJointSource(kernel, plan);
+            const result = aggregateBGuardH14Probability({ sid, current, p0, budget, endpoints, plan }, source, records, marginalBounds);
+            Object.assign(output, result, { diagnostics: { ...output.diagnostics, ...result.diagnostics } });
+            if (result.reason === null && result.accuracy.practical &&
+                (records.length === 15 || result.earlyCertification !== undefined)) output.status = 'complete';
           } finally {
-            try { source?.dispose(); }
-            finally {
-              try { endpoints?.dispose(); }
-              finally { try { kernel.finishSourceRequest(); } finally { kernel.dispose(); } }
+            try {
+              output.diagnostics['h14WasmLinearBytes'] = kernel.memoryBytes;
+              Object.assign(output.diagnostics, endpoints?.diagnostics());
+            } finally {
+              try { source?.dispose(); }
+              finally {
+                try { endpoints?.dispose(); }
+                finally { try { kernel.finishSourceRequest(); } finally { kernel.dispose(); } }
+              }
             }
           }
         }

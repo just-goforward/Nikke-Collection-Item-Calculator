@@ -93,13 +93,20 @@ export function projectBGuardResult(
 }
 
 function hasCompleteBGuardHorizon(value: BGuardCertifiedResult | ServiceCertifiedResult, output: BGuardOutput): boolean {
+  const completeRecords =
+    output.records.length === 15 ||
+    (output.earlyCertification !== undefined &&
+      output.records.length >= 1 &&
+      output.records.length <= 14 &&
+      output.earlyCertification.certifiedThrough === output.records.length - 1 &&
+      output.decision.horizon === 14);
   return (
     value.final &&
     output.status === "complete" &&
     output.reason === null &&
     output.accuracy.practical &&
     output.profile.policy === B_GUARD_POLICY &&
-    output.records.length === 15 &&
+    completeRecords &&
     output.records.every((record, day) => record.day === day)
   );
 }
@@ -319,7 +326,12 @@ export function bGuardViews(
               pieces: current.value.display.expectedTotalConsumptionC,
             }
           : null,
-      lastDay: ordered && records.length ? records[records.length - 1]!.day : null,
+      lastDay:
+        ordered && records.length
+          ? output.status === "complete" && output.earlyCertification
+            ? output.decision.horizon
+            : records[records.length - 1]!.day
+          : null,
       complete:
         !partial &&
         (status === "date" || status === "noMaterialBenefit" || status === "preserve" || status === "complete"),

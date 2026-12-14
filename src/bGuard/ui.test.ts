@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
-import { describe, test } from "vitest";
+import { describe, test, vi } from "vitest";
 import { toWire, q } from "../../shared/certifiedRational.ts";
 import {
   buildCertifiedSupplySnapshot,
@@ -790,6 +790,65 @@ describe("B-Guard Phase 3b UI presentation and adapter", () => {
       }
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("early-certified D0 use_now and online early-stop wait both present as complete full-horizon results", async () => {
+    const d0UseNow = makeOutput({
+      records: makeRecords(1),
+      earlyCertification: { kind: "p0_ceiling", certifiedThrough: 0 },
+      decision: {
+        status: "use_now",
+        day: null,
+        waitCertified: false,
+        candidateDays: [],
+        maxW: { estimate: -0.0025, lower: -0.0025, upper: 0.001 },
+        horizon: 14,
+        reason: null,
+      },
+    });
+    const earlyWait = makeOutput({
+      records: makeRecords(4),
+      earlyCertification: { kind: "online_tail_bound", certifiedThrough: 3 },
+      decision: {
+        status: "wait",
+        day: 2,
+        waitCertified: true,
+        candidateDays: [2],
+        maxW: { estimate: 0.022, lower: 0.021, upper: 0.023 },
+        horizon: 14,
+        reason: null,
+      },
+    });
+
+    vi.resetModules();
+    vi.doMock("../lib/rootCandidate", () => ({
+      rootCandidate: false,
+      adaptiveShell: true,
+      assertRootCandidateOrigin() {},
+    }));
+    try {
+      const adaptive = await import("./uiPresentation.ts");
+      const useNowOutcome = adaptive.projectBGuardResult(BASE_INPUT, d0UseNow, true, "2026-10-13T08:00:00.000Z");
+      assert.equal(adaptive.bGuardWaitDays(useNowOutcome.result.certified, d0UseNow), undefined);
+      const useNowViews = adaptive.bGuardViews(BASE_INPUT, useNowOutcome.result.certified, d0UseNow);
+      assert.equal(useNowViews.result.type, "recommendation");
+      assert.equal(useNowViews.detail.type, "metrics");
+      assert.ok(useNowViews.detail.previewEvidence, "previewEvidence must populate under adaptiveShell");
+      assert.equal(useNowViews.detail.previewEvidence.complete, true);
+      assert.equal(useNowViews.detail.previewEvidence.lastDay, 14);
+
+      const waitOutcome = adaptive.projectBGuardResult(BASE_INPUT, earlyWait, true, "2026-10-13T08:00:00.000Z");
+      assert.equal(adaptive.bGuardWaitDays(waitOutcome.result.certified, earlyWait), 2);
+      const waitViews = adaptive.bGuardViews(BASE_INPUT, waitOutcome.result.certified, earlyWait);
+      assert.equal(waitViews.detail.type, "metrics");
+      assert.equal(waitViews.detail.recommendedWaitDays, 2);
+      assert.ok(waitViews.detail.previewEvidence, "previewEvidence must populate under adaptiveShell");
+      assert.equal(waitViews.detail.previewEvidence.complete, true);
+      assert.equal(waitViews.detail.previewEvidence.lastDay, 14);
+    } finally {
+      vi.doUnmock("../lib/rootCandidate");
+      vi.resetModules();
     }
   });
 });

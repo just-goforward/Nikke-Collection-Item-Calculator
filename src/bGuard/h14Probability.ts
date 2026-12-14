@@ -11,9 +11,10 @@ import { deriveJointSourceCertificate } from '../serviceH14/sourcePlan.ts';
 import {
   PRACTICAL_TARGETS, STRICT_TARGETS, type ApproxDiagnostics, type Bound, type JointDatePlan, type JointSource,
 } from '../serviceH14/types.ts';
+import { tailBoundsForEarlyCertification } from './earlyCertification.ts';
 import type {
-  BGuardAccuracy, BGuardComputation, BGuardCurrent, BGuardH14Date, BGuardH14Decision,
-  BGuardPrefixDecision, BGuardRunContext, SignedBound,
+  BGuardAccuracy, BGuardComputation, BGuardCurrent, BGuardEarlyCertification, BGuardFuturePBound, BGuardH14Date,
+  BGuardH14Decision, BGuardPrefixDecision, BGuardRunContext, SignedBound,
 } from './types.ts';
 
 const TAU = q(1, 200);
@@ -80,16 +81,22 @@ export function assessProbabilityAccuracy(records: readonly BGuardH14Date[]): BG
   };
 }
 
-function waitWindow(records: readonly BGuardH14Date[], current: BGuardCurrent) {
+function waitWindow(records: readonly BGuardH14Date[], current: BGuardCurrent, early?: BGuardEarlyCertification) {
   const p0 = parseBGuardWire(current.value.successP, () => {});
-  const future = records.slice(1).map(({ day, p, exactP, w }) => ({
+  const computed = records.slice(1).map(({ day, p, exactP, w }) => ({
     day, estimate: w.estimate, ...rationalW(p, p0, day, exactP && fromWire(exactP)),
   }));
+  const tail = early ? tailBoundsForEarlyCertification(early, p0).map(({ day, lower, upper, exactP }) => {
+    const bound: Bound = { estimate: Math.max(lower, Math.min(upper, 0.5 * (lower + upper))), lower, upper };
+    const w = computeWBound(bound, p0, day, exactP);
+    return { day, estimate: w.estimate, ...rationalW(bound, p0, day, exactP) };
+  }) : [];
+  const future = [...computed, ...tail];
   const maximum = (a: Q, b: Q) => cmp(a, b) >= 0 ? a : b;
   const bestLower = future.map(row => row.lo).reduce(maximum);
   const bestUpper = future.map(row => row.hi).reduce(maximum);
   const maxW = {
-    estimate: Math.max(...future.map(row => row.estimate)),
+    estimate: Math.max(qInterval(bestLower).lo, Math.min(qInterval(bestUpper).hi, Math.max(...future.map(row => row.estimate)))),
     lower: qInterval(bestLower).lo,
     upper: qInterval(bestUpper).hi,
   };
@@ -105,18 +112,47 @@ function waitWindow(records: readonly BGuardH14Date[], current: BGuardCurrent) {
 }
 
 export function classifyProbabilityOnlyH14(records: readonly BGuardH14Date[], current: BGuardCurrent | null,
-  reason: string | null): BGuardH14Decision {
-  const empty = { day: null, waitCertified: false, candidateDays: [], maxW: null, horizon: records.length - 1, reason };
-  if (!current || reason !== null || records.length !== 15 || records.some((r, day) => r.day !== day))
+  reason: string | null, early?: BGuardEarlyCertification): BGuardH14Decision {
+  const fullByEarly = early !== undefined && records.length >= 1 && records.length <= 14 &&
+    early.certifiedThrough === records.length - 1;
+  const horizon = fullByEarly ? 14 : records.length - 1;
+  const empty = { day: null, waitCertified: false, candidateDays: [], maxW: null, horizon, reason };
+  if (!current || reason !== null || (!fullByEarly && records.length !== 15) || records.some((r, day) => r.day !== day))
     return { ...empty, status: 'unavailable' };
   if (current.status === 'complete') return { ...empty, status: 'no_action' };
   if (!assessProbabilityAccuracy(records).practical) return { ...empty, status: 'unavailable', reason: 'accuracy_not_met' };
-  const { maxW, candidateDays, waitCertified, useNow, earliest } = waitWindow(records, current);
+  const { maxW, candidateDays, waitCertified, useNow, earliest } = waitWindow(records, current, early);
   const decision = { ...empty, maxW, candidateDays, waitCertified };
   if (useNow) return { ...decision, status: current.status === 'preserve' ? 'no_action' : 'use_now' };
   if (!waitCertified) return { ...decision, status: 'unresolved', reason: 'threshold_unresolved' };
   return earliest !== null ? { ...decision, status: 'wait', day: earliest, candidateDays: [earliest] }
     : { ...decision, status: 'unresolved', reason: 'argmax_day_unresolved' };
+}
+
+export function isCertifiedEarlyDecision(decision: BGuardH14Decision): boolean {
+  return decision.status === 'use_now' || decision.status === 'wait' || decision.status === 'no_action';
+}
+
+export function tryOnlineEarlyCertification(
+  records: readonly BGuardH14Date[],
+  current: BGuardCurrent,
+  marginalBounds?: readonly BGuardFuturePBound[] | null,
+): BGuardEarlyCertification | null {
+  const certifiedThrough = records.length - 1;
+  if (certifiedThrough < 0 || certifiedThrough >= 14) return null;
+  if (certifiedThrough >= 1) {
+    const universal: BGuardEarlyCertification = { kind: 'online_tail_bound', certifiedThrough };
+    if (isCertifiedEarlyDecision(classifyProbabilityOnlyH14(records, current, null, universal))) return universal;
+  }
+  if (marginalBounds && marginalBounds.length === 14) {
+    const envelope: BGuardEarlyCertification = {
+      kind: 'marginal_1d_envelope',
+      certifiedThrough,
+      futurePBounds: marginalBounds.slice(certifiedThrough).map(({ day, lower, upper }) => ({ day, lower, upper })),
+    };
+    if (isCertifiedEarlyDecision(classifyProbabilityOnlyH14(records, current, null, envelope))) return envelope;
+  }
+  return null;
 }
 
 export function classifyProbabilityPrefixH14(records: readonly BGuardH14Date[], current: BGuardCurrent | null,
@@ -132,14 +168,19 @@ export function classifyProbabilityPrefixH14(records: readonly BGuardH14Date[], 
 }
 
 export function finalizeBGuardH14Probability(ctx: Pick<BGuardRunContext, 'current' | 'plan' | 'budget'>,
-  records: BGuardH14Date[], diagnostics: ApproxDiagnostics, reason: string | null = null): BGuardComputation {
+  records: BGuardH14Date[], diagnostics: ApproxDiagnostics, reason: string | null = null,
+  earlyCertification?: BGuardEarlyCertification): BGuardComputation {
   ctx.budget.check();
   const accuracy = assessProbabilityAccuracy(records);
-  const failure = reason ?? (records.length !== 15 ? 'all_dates_not_completed' : !accuracy.practical ? 'accuracy_not_met' : null);
+  const earlyValid = earlyCertification !== undefined && reason === null && records.length >= 1 && records.length <= 14 &&
+    earlyCertification.certifiedThrough === records.length - 1;
+  const failure = reason ?? ((!earlyValid && records.length !== 15) ? 'all_dates_not_completed' : !accuracy.practical ? 'accuracy_not_met' : null);
+  const effectiveEarly = failure === null && earlyValid ? earlyCertification : undefined;
   const prefixDecision = classifyProbabilityPrefixH14(records, ctx.current, failure);
   return {
-    records, accuracy, reason: failure, decision: classifyProbabilityOnlyH14(records, ctx.current, failure),
+    records, accuracy, reason: failure, decision: classifyProbabilityOnlyH14(records, ctx.current, failure, effectiveEarly),
     ...(prefixDecision ? { prefixDecision } : {}),
+    ...(effectiveEarly ? { earlyCertification: effectiveEarly } : {}),
     diagnostics: { ...diagnostics, ...ctx.plan.hostWork, hostPerformedWork: ctx.plan.hostPerformedWork,
       hostComplexMacWork: Math.ceil(ctx.plan.hostPerformedWork / 8), sourceWorkUnit: 'complex_mac_200m' },
     certificate: { kind: 'deterministic', sourceL1UpperByDay: records.map(r => ctx.plan.dates[r.day]!.sourceL1Upper),
@@ -181,7 +222,12 @@ function futureDate(ctx: BGuardRunContext, date: JointDatePlan, channels: Channe
   };
 }
 
-export function aggregateBGuardH14Probability(ctx: BGuardRunContext, source: JointSource, records: BGuardH14Date[]): BGuardComputation {
+export function aggregateBGuardH14Probability(
+  ctx: BGuardRunContext,
+  source: JointSource,
+  records: BGuardH14Date[],
+  marginalBounds?: readonly BGuardFuturePBound[] | null,
+): BGuardComputation {
   const { budget, endpoints, plan } = ctx;
   if (records.length !== 1 || records[0]?.day !== 0 || records[0].prefixKey !== plan.dates[0]?.prefixKey)
     throw new Error('b_guard_source_d0');
@@ -189,6 +235,7 @@ export function aggregateBGuardH14Probability(ctx: BGuardRunContext, source: Joi
   let date: JointDatePlan | undefined, initialized = false, done = false, mixtureOpen = false;
   let channels: Channels | undefined, expectedRows = 0, seenRows = 0, mass = 0, datePrunedMass = 0;
   let prunedRows = 0, prunedMass = 0, reason: string | null = null;
+  let earlyCertification: BGuardEarlyCertification | undefined;
   const sums = new Float64Array(3), lo = new Float64Array(3), hi = new Float64Array(3);
   let threshold: Q, thresholdBound: Bound;
   try {
@@ -295,6 +342,13 @@ export function aggregateBGuardH14Probability(ctx: BGuardRunContext, source: Joi
         try { source.ackDate(date.day); }
         catch (error) { records.pop(); throw error; }
         date = undefined;
+        if (records.length < 15) {
+          const certified = tryOnlineEarlyCertification(records, ctx.current, marginalBounds);
+          if (certified) {
+            earlyCertification = certified;
+            done = true;
+          }
+        }
       });
       if (read === 'done' && !done) throw new Error('b_guard_source_missing_done');
     }
@@ -308,5 +362,5 @@ export function aggregateBGuardH14Probability(ctx: BGuardRunContext, source: Joi
   budget.beginFinalization();
   return finalizeBGuardH14Probability(ctx, records, {
     sourcePrunedRows: prunedRows, sourcePrunedMassUpperSum: prunedMass, endpointPruningBudget: ENDPOINT_PRUNE_BUDGET,
-  }, reason);
+  }, reason, earlyCertification);
 }
