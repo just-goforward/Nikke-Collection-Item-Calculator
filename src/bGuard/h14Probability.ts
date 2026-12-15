@@ -1,21 +1,34 @@
 import { add, cmp, fromBinary64, fromWire, q, qInterval, sub, toNumber, type Q, type WireQ } from '../../shared/certifiedRational.ts';
 import { CertifiedLimit, evidenceBudgetView, reserveTargetPayload } from '../certified/budget.ts';
 import { KIT_INDICES } from '../certified/game.ts';
-import type { Triple } from '../certified/types.ts';
+import type { CertifiedEvidenceBudget, Triple } from '../certified/types.ts';
 import { payloadBytes } from '../certifiedRuntime/protocol.ts';
+import type { ServiceH14Admission } from '../serviceH14/admission.ts';
 import { complementBound, ENDPOINT_PRUNE_BUDGET } from '../serviceH14/aggregate.ts';
 import { FUSED_BATCH_SIZE, solveEndpointEvidence, withEndpointBatch } from '../serviceH14/fusedEndpoint.ts';
 import { down, rationalBound, up } from '../serviceH14/numeric.ts';
 import { isCertifiedPrefixStop, isJointSourceLimitReason } from '../serviceH14/source.ts';
 import { deriveJointSourceCertificate } from '../serviceH14/sourcePlan.ts';
 import {
-  PRACTICAL_TARGETS, STRICT_TARGETS, type ApproxDiagnostics, type Bound, type JointDatePlan, type JointSource,
+  PRACTICAL_TARGETS, STRICT_TARGETS, type ApproxDiagnostics, type BatchEvidence, type Bound, type JointDatePlan,
+  type JointSource,
 } from '../serviceH14/types.ts';
+import { bGuardAdaptiveDecision, isCertifiedEarlyAdaptive } from './adaptiveDecision.ts';
 import { tailBoundsForEarlyCertification } from './earlyCertification.ts';
+import type { RescueLowerWitness } from './rescueWitness.ts';
 import type {
   BGuardAccuracy, BGuardComputation, BGuardCurrent, BGuardEarlyCertification, BGuardFuturePBound, BGuardH14Date,
-  BGuardH14Decision, BGuardPrefixDecision, BGuardRunContext, SignedBound,
+  BGuardH14Decision, BGuardInput, BGuardPrefixDecision, BGuardRunContext, SignedBound,
 } from './types.ts';
+
+export type BGuardAdaptiveContext = {
+  input: BGuardInput;
+  admission: ServiceH14Admission;
+  budget: CertifiedEvidenceBudget;
+  usePortable: boolean;
+  exchangeCache?: Map<number, number>;
+  rescueCache?: Map<string, RescueLowerWitness | null>;
+};
 
 const TAU = q(1, 200);
 const CERTAIN = q(397, 400);
@@ -133,16 +146,36 @@ export function isCertifiedEarlyDecision(decision: BGuardH14Decision): boolean {
   return decision.status === 'use_now' || decision.status === 'wait' || decision.status === 'no_action';
 }
 
+function earlyCandidateCertified(
+  records: readonly BGuardH14Date[],
+  current: BGuardCurrent,
+  candidate: BGuardEarlyCertification,
+  adaptiveCtx?: BGuardAdaptiveContext,
+): boolean {
+  if (adaptiveCtx) {
+    const adaptive = bGuardAdaptiveDecision(
+      adaptiveCtx.input, adaptiveCtx.admission, records, current, adaptiveCtx.budget,
+      {
+        early: candidate, usePortable: adaptiveCtx.usePortable,
+        exchangeCache: adaptiveCtx.exchangeCache, rescueCache: adaptiveCtx.rescueCache,
+      },
+    );
+    if (adaptive !== undefined) return isCertifiedEarlyAdaptive(adaptive, current);
+  }
+  return isCertifiedEarlyDecision(classifyProbabilityOnlyH14(records, current, null, candidate));
+}
+
 export function tryOnlineEarlyCertification(
   records: readonly BGuardH14Date[],
   current: BGuardCurrent,
   marginalBounds?: readonly BGuardFuturePBound[] | null,
+  adaptiveCtx?: BGuardAdaptiveContext,
 ): BGuardEarlyCertification | null {
   const certifiedThrough = records.length - 1;
   if (certifiedThrough < 0 || certifiedThrough >= 14) return null;
   if (certifiedThrough >= 1) {
     const universal: BGuardEarlyCertification = { kind: 'online_tail_bound', certifiedThrough };
-    if (isCertifiedEarlyDecision(classifyProbabilityOnlyH14(records, current, null, universal))) return universal;
+    if (earlyCandidateCertified(records, current, universal, adaptiveCtx)) return universal;
   }
   if (marginalBounds && marginalBounds.length === 14) {
     const envelope: BGuardEarlyCertification = {
@@ -150,7 +183,7 @@ export function tryOnlineEarlyCertification(
       certifiedThrough,
       futurePBounds: marginalBounds.slice(certifiedThrough).map(({ day, lower, upper }) => ({ day, lower, upper })),
     };
-    if (isCertifiedEarlyDecision(classifyProbabilityOnlyH14(records, current, null, envelope))) return envelope;
+    if (earlyCandidateCertified(records, current, envelope, adaptiveCtx)) return envelope;
   }
   return null;
 }
@@ -197,10 +230,15 @@ function probability(estimate: number, lower: number, upper: number): Bound {
   return { estimate: Math.max(lower, Math.min(estimate, upper)), lower, upper };
 }
 
-type Channels = [Bound, Bound, Bound];
+type Channels = {
+  p: Bound;
+  insufficient: Bound;
+  certified: Bound;
+  batchEvidence?: BatchEvidence;
+};
 
 function futureDate(ctx: BGuardRunContext, date: JointDatePlan, channels: Channels, threshold: Q): BGuardH14Date {
-  let [p, insufficient, certified] = channels;
+  let { p, insufficient, certified } = channels;
   let equalityKey: string | null = null, exactP: WireQ | undefined, exact: Q | undefined;
   if (date.minUnits.every((n, k) => n === date.maxUnits[k])) {
     const root = solveEndpointEvidence(ctx.endpoints, date.minUnits);
@@ -219,6 +257,7 @@ function futureDate(ctx: BGuardRunContext, date: JointDatePlan, channels: Channe
     risk: { meanSuccessP: p, insufficientGainMass: insufficient, noFurtherWaitCertifiedMass: certified,
       renewedWaitUpperBound: complementBound(certified) },
     ...(exactP ? { exactP } : {}),
+    ...(channels.batchEvidence ? { batchEvidence: channels.batchEvidence } : {}),
   };
 }
 
@@ -227,16 +266,19 @@ export function aggregateBGuardH14Probability(
   source: JointSource,
   records: BGuardH14Date[],
   marginalBounds?: readonly BGuardFuturePBound[] | null,
+  adaptiveCtx?: BGuardAdaptiveContext,
 ): BGuardComputation {
   const { budget, endpoints, plan } = ctx;
   if (records.length !== 1 || records[0]?.day !== 0 || records[0].prefixKey !== plan.dates[0]?.prefixKey)
     throw new Error('b_guard_source_d0');
+  const kit = ctx.current.status === 'use_certified' ? ctx.current.kit : null;
+  const axis = ['blue', 'purple', 'yellow'].indexOf(kit ?? '');
   reserveTargetPayload(budget, STREAM_BYTES);
   let date: JointDatePlan | undefined, initialized = false, done = false, mixtureOpen = false;
   let channels: Channels | undefined, expectedRows = 0, seenRows = 0, mass = 0, datePrunedMass = 0;
   let prunedRows = 0, prunedMass = 0, reason: string | null = null;
   let earlyCertification: BGuardEarlyCertification | undefined;
-  const sums = new Float64Array(3), lo = new Float64Array(3), hi = new Float64Array(3);
+  const sums = new Float64Array(5), lo = new Float64Array(5), hi = new Float64Array(5);
   let threshold: Q, thresholdBound: Bound;
   try {
     while (!done) {
@@ -303,6 +345,7 @@ export function aggregateBGuardH14Probability(
           }
           if (units.length) withEndpointBatch(endpoints, units, rows => {
             if (rows.length !== units.length) throw new Error('b_guard_endpoint_count');
+            const regrets = kit ? endpoints.batchRegrets(units, date!.day, axis, ctx.current.uses, date!.thresholdTicks) : null;
             for (let i = 0; i < rows.length; i++) {
               const { p } = rows[i]!, weight = masses[i]!, root = units[i]!;
               if (!(0 <= p.lower && p.lower <= p.estimate && p.estimate <= p.upper && p.upper <= 1))
@@ -311,7 +354,14 @@ export function aggregateBGuardH14Probability(
                 : endpoints.compareProbability(root, threshold) <= 0 ? 1 : 0;
               const certified = p.lower >= CERTAIN_BOUND.upper ? 1 : p.upper < CERTAIN_BOUND.lower ? 0
                 : endpoints.compareProbability(root, CERTAIN) >= 0 ? 1 : 0;
-              const values = [p, point(insufficient), point(certified)];
+              const values: Bound[] = [p, point(insufficient), point(certified)];
+              if (regrets) {
+                const r = regrets[i]!, rMass = r.above === null ? 0.5 : r.above ? 1 : 0;
+                values.push(
+                  { lower: r.lower, upper: r.upper, estimate: (r.lower + r.upper) / 2 },
+                  { lower: r.above === true ? 1 : 0, upper: r.above === false ? 0 : 1, estimate: rMass },
+                );
+              }
               for (let k = 0; k < values.length; k++) {
                 const v = values[k]!;
                 sums[k] = sums[k]! + weight * v.estimate;
@@ -330,7 +380,22 @@ export function aggregateBGuardH14Probability(
               mass > up(1 + gamma) || Math.abs(mass - 1) > up(l1 + gamma)) throw new Error('b_guard_source_mass');
           const error = up(up(l1 + ENDPOINT_PRUNE_BUDGET) + gamma), slack = up(error);
           const channel = (k: number) => probability(sums[k]!, down(lo[k]! - slack), up(hi[k]! + slack));
-          channels = [channel(0), channel(1), channel(2)];
+          channels = {
+            p: channel(0),
+            insufficient: channel(1),
+            certified: channel(2),
+            ...(kit ? {
+              batchEvidence: {
+                thresholdTicks: date.thresholdTicks,
+                day: date.day,
+                prefixKey: date.prefixKey,
+                kit,
+                uses: ctx.current.uses,
+                mean: channel(3),
+                mass: channel(4),
+              },
+            } : {}),
+          };
           mixtureOpen = false;
           return;
         }
@@ -343,7 +408,7 @@ export function aggregateBGuardH14Probability(
         catch (error) { records.pop(); throw error; }
         date = undefined;
         if (records.length < 15) {
-          const certified = tryOnlineEarlyCertification(records, ctx.current, marginalBounds);
+          const certified = tryOnlineEarlyCertification(records, ctx.current, marginalBounds, adaptiveCtx);
           if (certified) {
             earlyCertification = certified;
             done = true;

@@ -1,4 +1,3 @@
-import { SERVICE_H14_PROFILE } from '../serviceH14/profile.ts';
 import native from './generated/native.json' with { type: 'json' };
 import { B_GUARD_ABI_VERSION } from './moduleContract.ts';
 import { B_GUARD_NUMERICAL_CONTRACT, B_GUARD_POLICY, B_GUARD_PROFILE_ID, type BGuardProfile } from './types.ts';
@@ -18,7 +17,7 @@ export const B_GUARD_PROFILE: Readonly<BGuardProfile> = Object.freeze({
   id: B_GUARD_PROFILE_ID, environment: 'isolated-candidate', policy: B_GUARD_POLICY, horizon: 14,
   currentModel: 'B-Guard', h14Mode: 'probability-only-v1', h7Mode: 'disabled-b-guard-owns-current',
   numericalContract: B_GUARD_NUMERICAL_CONTRACT, nativeSourceHash: B_GUARD_NATIVE_PIN.sourceHash,
-  bGuardWasmHash: B_GUARD_NATIVE_PIN.sha256, h14WasmHash: SERVICE_H14_PROFILE.exactWasmHash, codeHash: '',
+  bGuardWasmHash: B_GUARD_NATIVE_PIN.sha256, h14WasmHash: B_GUARD_NATIVE_PIN.sha256, codeHash: '',
 });
 
 export function assertBGuardProfile(profile: unknown): asserts profile is BGuardProfile {

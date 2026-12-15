@@ -45,7 +45,8 @@ export function createBGuardWorkerHandler(post: (message: BGuardRuntimeMessage) 
       scanned = true;
       const fields = request.type === 'init' ? ['type', 'generation', 'profile',
         ...(request.priceKey ? ['priceKey'] : []), ...(request.priceParent ? ['priceParent'] : [])]
-        : ['type', 'id', 'generation', 'sessionId', 'input', 'inputSha256', 'forecastIdentity', 'profile', 'deadlineAt'];
+        : ['type', 'id', 'generation', 'sessionId', 'input', 'inputSha256', 'forecastIdentity', 'profile', 'deadlineAt',
+          ...(request.portableTollReady !== undefined ? ['portableTollReady'] : [])];
       if (Object.keys(request).length !== fields.length || fields.some(k => !Object.hasOwn(request, k)))
         throw new Error('b_guard_request_keys');
       assertBGuardProfile(request.profile);
@@ -64,7 +65,8 @@ export function createBGuardWorkerHandler(post: (message: BGuardRuntimeMessage) 
       }
       if (request.type !== 'calculate' || request.generation !== generation || busy || !Number.isSafeInteger(request.id) ||
           request.id <= lastId || typeof request.sessionId !== 'string' || !request.sessionId || request.sessionId.length > 256 ||
-          typeof request.inputSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(request.inputSha256))
+          typeof request.inputSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(request.inputSha256) ||
+          (request.portableTollReady !== undefined && request.portableTollReady !== true))
         throw new Error('b_guard_request_protocol');
       const began = performance.now(), remaining = request.deadlineAt - Date.now();
       if (!Number.isFinite(request.deadlineAt) || remaining <= 0 || remaining > serviceH14DeadlineMs(request.input))

@@ -1,15 +1,17 @@
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 mod allocation;
 mod bounds;
 mod budget;
 mod game;
 #[cfg(all(feature = "grid", any(target_arch = "wasm32", test)))]
 mod grid;
+#[cfg(any(target_arch = "wasm32", test))]
+mod h14;
 mod policy;
 mod prices;
 mod primary;
 mod replay;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 mod wasm;
 
 use budget::Budget;

@@ -31,7 +31,7 @@ async function launch({ bGuardEntry, counters, fault }: WorkerOptions) {
   const counts = new Int32Array(counters);
   fs.readFile = new Proxy(fs.readFile, {
     apply(target, self, args) {
-      if (String(args[0]).includes('service-fused-h14-')) Atomics.add(counts, 0, 1);
+      if (String(args[0]).endsWith('.wasm')) Atomics.add(counts, 0, 1);
       return Reflect.apply(target, self, args);
     },
   });
@@ -40,8 +40,9 @@ async function launch({ bGuardEntry, counters, fault }: WorkerOptions) {
     construct(target, args) {
       const instance: WebAssembly.Instance = Reflect.construct(target, args);
       const native = instance.exports;
-      if ('certified_joint_begin' in native) Atomics.add(counts, 1, 1);
-      if (fault?.startsWith('current') && 'b_guard_solve' in native) {
+      Atomics.add(counts, 1, 1);
+      if (!('b_guard_solve' in native)) return instance;
+      if (fault?.startsWith('current')) {
         return { exports: { ...native,
           b_guard_solve() {
             if (fault === 'current-refusal') return 0;
@@ -50,23 +51,28 @@ async function launch({ bGuardEntry, counters, fault }: WorkerOptions) {
           b_guard_allocation_denied: () => 1,
         } };
       }
-      if (fault?.startsWith('future') && 'certified_joint_begin' in native) {
+      if (fault?.startsWith('future')) {
         let acked = false;
         return { exports: { ...native,
-          certified_joint_ack(day: number) {
-            const status = (native['certified_joint_ack'] as (d: number) => number)(day);
+          b_guard_h14_joint_ack(day: number, deadline: number, host: number) {
+            const status = (native['b_guard_h14_joint_ack'] as (...args: number[]) => number)(day, deadline, host);
             acked = status === 0;
             return status;
           },
-          certified_input(length: number) {
-            if (!acked) return (native['certified_input'] as (n: number) => number)(length);
+          b_guard_input(length: number) {
+            if (!acked) return (native['b_guard_input'] as (n: number) => number)(length);
             if (fault === 'future-refusal') return 0;
             throw new WebAssembly.RuntimeError('allocation denied');
           },
-          certified_allocation_denied: () => 1,
+          b_guard_allocation_denied: () => 1,
         } };
       }
-      return instance;
+      return { exports: { ...native,
+        b_guard_h14_prepare(deadline: number, host: number) {
+          Atomics.add(counts, 2, 1);
+          return (native['b_guard_h14_prepare'] as (...args: number[]) => number)(deadline, host);
+        },
+      } };
     },
   });
   await import(bGuardEntry);
@@ -151,7 +157,7 @@ function child(input: BGuardInput): BGuardInput {
 function noH14(output: BGuardOutput, worker: Observations) {
   assert.equal(output.diagnostics['h14Loaded'], false);
   assert.equal(output.diagnostics['h14WasmLinearBytes'], 0);
-  assert.deepEqual([...worker.counters], [0, 0], 'neither read nor instantiate the fused asset');
+  assert.deepEqual([...worker.counters], [1, 1, 0], 'one WASM read and instance without H14 preparation');
   assert.equal(output.records.length, 1);
   assert.equal(output.decision.status, 'unavailable');
 }
@@ -218,7 +224,7 @@ async function registerTests() {
     const workers: Observations[] = [];
     const client = new BGuardClient({
       createWorker(): BGuardWorkerPort {
-        const counters = new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT);
+        const counters = new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT);
         const state: Observations = { counters: new Int32Array(counters), exited: false };
         const worker = new Worker(new URL(import.meta.url), {
           workerData: { bGuardEntry: url('nodeWorker').href, counters, fault: workers.length ? undefined : controls.fault },
@@ -275,18 +281,15 @@ async function registerTests() {
       assert.equal(output.current?.h7Applied, false);
       assert.equal(output.diagnostics['h7Applied'], false);
       assert.ok(Number(output.diagnostics['bGuardLinearBytes']) > 0);
-      if (input === second) {
-        assert.equal(output.records.length, 15);
-        assert.deepEqual(output.records.map(row => row.day), Array.from({ length: 15 }, (_, d) => d));
-        assert.equal(output.diagnostics['h14Loaded'], true);
-        assert.ok(Number(output.diagnostics['h14WasmLinearBytes']) > 0);
-        assert.ok([...workers[0]!.counters].every(count => count > 0));
-      } else {
-        assert.equal(output.earlyCertification?.kind, 'marginal_1d_envelope');
-        assert.equal(output.records.length, 1);
-        assert.equal(output.diagnostics['h14Loaded'], false);
-        assert.deepEqual([...workers[0]!.counters], [0, 0]);
-      }
+      // Both signed SR14 fixtures certify immediately at D0 via adaptive_d0_bound (SR14 lastLevel theorem).
+      assert.equal(output.earlyCertification?.kind, 'adaptive_d0_bound');
+      assert.equal(output.records.length, 1);
+      assert.equal(output.diagnostics['h14Loaded'], false);
+      assert.deepEqual([...workers[0]!.counters], [1, 1, 0]);
+      assert.equal(output.adaptive?.mathematical, 'use_now');
+      assert.equal(output.adaptive?.actionable, 'no_material_wait');
+      assert.equal(output.adaptive?.firstKit, 'blue');
+      assert.ok(output.adaptive && output.adaptive.practicalBatchUses >= 1);
       assert.deepEqual(output.records[0]!.exactP, primary(state));
       assert.deepEqual(output.records[0]!.exactP, wire(1, 10));
       assert.deepEqual(output.current.value.successP, output.records[0]!.exactP);
@@ -316,7 +319,7 @@ async function registerTests() {
     [claim, 'claim_required', 'current_claimable_unreceived'],
     [withheld, 'withheld', 'forecast_source_withheld'],
   ] as const) {
-    test(`${reason} returns real Current without touching fused H14`, () => run(async (client, workers) => {
+    test(`${reason} returns real Current without preparing H14`, () => run(async (client, workers) => {
       const { output } = await client.request(input, session);
       assert.equal(output.status, status);
       assert.equal(output.reason, reason);
@@ -461,10 +464,10 @@ async function registerTests() {
     });
   });
 
-  const h14First: BGuardInput = { ...second, stock: [10, 20, 0], exp: 0 };
-  const h14Child = (input: BGuardInput): BGuardInput => ({ ...input, stock: [10, 10, 0], exp: 500 });
+  const h14First: BGuardInput = { ...second, grade: 'SR', level: 13, stock: [0, 30, 0], exp: 0 };
+  const h14Child = (input: BGuardInput): BGuardInput => ({ ...input, stock: [0, 20, 0], exp: 500 });
 
-  test('p0 = 1 certifies immediately at D0 without loading fused H14 WASM', () => run(async (client, workers) => {
+  test('p0 = 1 certifies immediately at D0 without preparing H14', () => run(async (client, workers) => {
     const { output, receipt } = await client.request(first, session);
     assert.equal(receipt.interruption, null);
     assert.equal(output.status, 'complete');
@@ -472,10 +475,48 @@ async function registerTests() {
     assert.equal(output.decision.status, 'use_now');
     assert.equal(output.decision.horizon, 14);
     assert.equal(output.earlyCertification?.kind, 'p0_ceiling');
+    assert.equal(output.adaptive?.actionable, 'no_material_wait');
+    assert.equal(output.adaptive?.mathematical, 'use_now');
     assert.equal(output.diagnostics['h14Loaded'], false);
     assert.equal(output.diagnostics['h14WasmLinearBytes'], 0);
-    assert.deepEqual([...workers[0]!.counters], [0, 0]);
+    assert.deepEqual([...workers[0]!.counters], [1, 1, 0]);
   }));
+
+  test('non-SR14 H14 stream emits B-Guard batchEvidence and audited adaptive verdict, rejecting adaptive/batch/portable forgeries', async () => {
+    let captured: BGuardOutput | undefined;
+    await run(async (client, workers) => {
+      const { output, receipt } = await client.request(h14First, session);
+      captured = output;
+      assert.equal(receipt.interruption, null);
+      assert.equal(output.status, 'complete');
+      assert.equal(output.diagnostics['h14Loaded'], true);
+      assert.ok(output.records.length >= 2);
+      assert.ok(output.records.slice(1).every(r => r.batchEvidence?.kit === 'purple' && r.batchEvidence.uses === 1));
+      assert.ok(output.adaptive !== undefined);
+      assert.deepEqual([...workers[0]!.counters], [1, 1, 1], 'D0 and H14 must share a single module and instance');
+    });
+    assert.ok(captured?.adaptive);
+    for (const mutate of [
+      (out: BGuardOutput) => { out.adaptive!.actionable = out.adaptive!.actionable === 'wait' ? 'no_material_wait' : 'wait'; },
+      (out: BGuardOutput) => { out.records[1]!.batchEvidence!.mean.lower = Math.min(1, out.records[1]!.batchEvidence!.mean.upper + 0.01); },
+      (out: BGuardOutput) => { out.diagnostics['portableToll'] = true; },
+    ]) {
+      await run(async client => {
+        await assert.rejects(client.request(h14First, session),
+          e => e instanceof BGuardRuntimeError && e.code === 'binding' && e.stage === 'client-audit');
+      }, {
+        deliver(message, receive) {
+          if (message.type === 'result') {
+            const forged = structuredClone(message);
+            mutate(forged.output);
+            receive(forged);
+            return;
+          }
+          receive(message);
+        },
+      });
+    }
+  });
 
   for (const kind of ['throw', 'reject']) {
     test(`observer ${kind} and mutation cannot change validated Current`, () => run(async client => {
@@ -490,7 +531,9 @@ async function registerTests() {
       assert.equal(result.receipt.observerCallbackFailureCount, 1);
       assert.equal(result.output.status, 'complete');
       assert.equal(result.output.current?.kit, 'purple');
-      assert.equal(result.output.records.length, 15);
+      assert.equal(result.output.diagnostics['h14Loaded'], true);
+      assert.ok(result.output.records.length >= 2);
+      assert.ok(result.output.adaptive !== undefined);
     }));
   }
 
@@ -522,8 +565,7 @@ async function registerTests() {
 
   for (const fault of ['current-trap', 'current-refusal', 'future-trap', 'future-refusal'] as const) {
     test(`${fault} terminates cleanly; only a committed orderly prefix carries price authority`, () => run(async (client, workers) => {
-      const reason = fault === 'current-trap' ? 'b_guard_wasm_allocation_trap'
-        : fault === 'future-trap' ? 'certified_wasm_allocation_trap' : 'managed_payload_ceiling';
+      const reason = fault.endsWith('-trap') ? 'b_guard_wasm_allocation_trap' : 'managed_payload_ceiling';
       const pending = client.request(h14First, session);
       const authorized = fault === 'future-refusal';
       let hash: string | undefined;
@@ -559,7 +601,7 @@ async function registerTests() {
     const client = new BGuardClient({
       createWorker(): BGuardWorkerPort {
         const worker = new Worker(new URL(import.meta.url), {
-          workerData: { bGuardEntry: url('nodeWorker').href, counters: new SharedArrayBuffer(8) },
+          workerData: { bGuardEntry: url('nodeWorker').href, counters: new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT) },
         });
         workers.push(worker);
         return {

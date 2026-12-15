@@ -3,7 +3,9 @@ import { gameDayStartMs } from '../../shared/gameDay.ts';
 import { receiptDay } from '../../shared/receiptClock.ts';
 import { encode, KIT_INDICES } from '../certified/game.ts';
 import { assertPhysicalChild, type PriceParent } from '../serviceH14/priceChain.ts';
-import { B_GUARD_PROFILE_ID, type BGuardInput, type BGuardOutput } from './types.ts';
+import {
+  B_GUARD_PROFILE_ID, bGuardConditionalAction, type BGuardActionChoice, type BGuardInput, type BGuardOutput,
+} from './types.ts';
 
 export type BGuardPriceParent = PriceParent & {
   engineProfileId: typeof B_GUARD_PROFILE_ID;
@@ -34,7 +36,8 @@ async function signReceipt(key: string, fields: unknown[]): Promise<string> {
 
 export function bGuardPriceSeal(key: string, parent: BGuardPriceParent): Promise<string> {
   return signReceipt(key, ['adaptive-price-chain-v4', 'engine', parent.engineProfileId, parent.id, parent.generation,
-    parent.sessionId, parent.hash, parent.authority, parent.kit, parent.maxUses, parent.batchLimit, ...parent.stock, ...parent.basis]);
+    parent.sessionId, parent.hash, parent.authority, parent.kit, parent.maxUses, parent.actionKind, parent.batchLimit,
+    ...parent.stock, ...parent.basis]);
 }
 
 export function bGuardPrefixSeal(key: string, output: BGuardOutput): Promise<string> {
@@ -44,16 +47,26 @@ export function bGuardPrefixSeal(key: string, output: BGuardOutput): Promise<str
 }
 
 export function auditedBGuardPriceParent(input: BGuardInput, output: BGuardOutput, prefixAuthority = false): BGuardPriceParent | undefined {
-  const current = output.current;
-  if (output.profile.id !== B_GUARD_PROFILE_ID || current?.status !== 'use_certified' || current.kit === null ||
-      !(current.uses > 0) || (output.status !== 'complete' && !prefixAuthority)) return;
+  const batchLimit = input.batchLimit ?? 10;
+  let action: BGuardActionChoice | null;
+  try {
+    action = bGuardConditionalAction(
+      output,
+      { grade: input.grade, level: input.level, exp: input.exp },
+      input.stock,
+      { verifiedPrefix: prefixAuthority, batchLimit },
+    );
+  } catch {
+    return;
+  }
+  if (!action) return;
   const scope = authority(input);
   if (!scope) return;
   return {
     ...output.request, engineProfileId: B_GUARD_PROFILE_ID, hash: output.inputSha256, authority: scope,
     stock: [...input.stock], basis: [...(input.priceBasisStock ?? input.stock)], sid: encode(input.grade, input.level, input.exp),
-    kit: ({ blue: 0, purple: 1, yellow: 2 } as const)[current.kit], maxUses: current.uses,
-    actionKind: 'conditional-current', batchLimit: input.batchLimit ?? 10,
+    kit: ({ blue: 0, purple: 1, yellow: 2 } as const)[action.kit], maxUses: action.uses,
+    actionKind: action.kind, batchLimit,
   };
 }
 

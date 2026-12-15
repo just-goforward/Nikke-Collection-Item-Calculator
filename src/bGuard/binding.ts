@@ -1,25 +1,33 @@
 import { assertCertifiedForecastIdentity, sameCertifiedForecastIdentity } from '../../shared/certifiedForecastIdentity.ts';
-import { add, cmp, fromBinary64, ONE, q, toNumber, ZERO, type Q } from '../../shared/certifiedRational.ts';
+import { add, cmp, fromBinary64, mul, ONE, q, sub, toNumber, ZERO, type Q } from '../../shared/certifiedRational.ts';
 import { isCertifiedEventClaimable } from '../../shared/certifiedSupply.ts';
-import { CAPS, encode, KIT_INDICES, minPositiveUses, TERMINAL, type StateId } from '../certified/game.ts';
+import { CAPS, encode, KIT_INDICES, minPositiveUses, TERMINAL, type KitIndex, type StateId } from '../certified/game.ts';
 import type { CertifiedEvidenceBudget } from '../certified/types.ts';
 import { CERTIFIED_RESPONSE_PAYLOAD_CEILING, CERTIFIED_RUNTIME_PAYLOAD_CEILING } from '../certifiedRuntime/protocol.ts';
+import { AdaptiveSourceUnavailable, createAdaptiveSource } from '../serviceH14/adaptiveSource.ts';
 import { scanServiceJson, type ServiceH14Admission } from '../serviceH14/admission.ts';
 import { complementBound, ENDPOINT_PRUNE_BUDGET } from '../serviceH14/aggregate.ts';
+import { assertBatchSourceWidth } from '../serviceH14/binding.ts';
 import { ServiceH14DeadlineError, serviceH14DeadlineMs } from '../serviceH14/deadline.ts';
 import { down, up } from '../serviceH14/numeric.ts';
 import { isCertifiedPrefixStop } from '../serviceH14/source.ts';
 import { assertJointSourceCertificate, certifyJointSourcePlan } from '../serviceH14/sourcePlan.ts';
-import type { Bound, JointDatePlan, JointSourcePlan } from '../serviceH14/types.ts';
+import type { AdaptiveDecision, Bound, JointDatePlan, JointSourcePlan } from '../serviceH14/types.ts';
+import {
+  bGuardAdaptiveDecision, bGuardAdaptivePrefixDecision, buildAdaptiveTollSchedule, buildForcedBatchPath,
+  isCertifiedEarlyAdaptive,
+} from './adaptiveDecision.ts';
+import type { BGuardAuditWorkRequest, BGuardAuditWorkResponse } from './auditWorkerHandler.ts';
 import { compute1DMarginalBounds } from './earlyCertification.ts';
 import {
   assessProbabilityAccuracy, bGuardCurrentDate, classifyProbabilityOnlyH14, classifyProbabilityPrefixH14,
   computeWBound, isCertifiedEarlyDecision, parseBGuardWire,
 } from './h14Probability.ts';
 import { assertBGuardProfile } from './profile.ts';
+import type { RescueLowerWitness } from './rescueWitness.ts';
 import {
-  B_GUARD_NUMERICAL_CONTRACT, type BGuardCurrent, type BGuardEarlyCertification, type BGuardH14Date,
-  type BGuardInput, type BGuardOutput, type BGuardRequest,
+  B_GUARD_NUMERICAL_CONTRACT, type BGuardCurrent, type BGuardEarlyCertification, type BGuardFuturePBound,
+  type BGuardH14Date, type BGuardInput, type BGuardOutput, type BGuardRequest,
 } from './types.ts';
 
 const VALIDATION_SCRATCH = 8 * 1024 * 1024;
@@ -108,8 +116,15 @@ function probability(value: Bound): void {
     0 <= value.lower && value.lower <= value.estimate && value.estimate <= value.upper && value.upper <= 1, 'probability');
 }
 
-function validateFuture(record: BGuardH14Date, date: JointDatePlan, sid: number, p0: Q, check: () => void): void {
-  keys(record, ['day', 'prefixKey', 'equalityKey', 'p', 'w', 'risk'], ['exactP']);
+function validateFuture(
+  record: BGuardH14Date,
+  date: JointDatePlan,
+  sid: number,
+  p0: Q,
+  current: BGuardCurrent,
+  check: () => void,
+): void {
+  keys(record, ['day', 'prefixKey', 'equalityKey', 'p', 'w', 'risk'], ['exactP', 'batchEvidence']);
   requireThat(record.day === date.day && record.prefixKey === date.prefixKey, 'date');
   probability(record.p);
   let exact: Q | undefined;
@@ -137,6 +152,25 @@ function validateFuture(record: BGuardH14Date, date: JointDatePlan, sid: number,
     for (const channel of [record.p, risk.insufficientGainMass, risk.noFurtherWaitCertifiedMass])
       requireThat(up(channel.upper - channel.lower) >= slack, 'source_error_underreported');
   }
+  requireThat((record.batchEvidence !== undefined) === (current.status === 'use_certified'), 'batch_scope');
+  if (record.batchEvidence !== undefined) {
+    const b = record.batchEvidence;
+    keys(b, ['thresholdTicks', 'day', 'prefixKey', 'kit', 'uses', 'mean', 'mass']);
+    requireThat(b.thresholdTicks === date.thresholdTicks, 'batch_threshold');
+    requireThat(b.day === date.day && b.prefixKey === record.prefixKey, 'batch_date');
+    requireThat(b.kit === current.kit && b.uses === current.uses, 'batch_action');
+    probability(b.mean);
+    probability(b.mass);
+    assertBatchSourceWidth(b.mean, date.sourceL1Upper);
+    assertBatchSourceWidth(b.mass, date.sourceL1Upper);
+    const h = q(b.thresholdTicks, 10000);
+    requireThat(
+      cmp(fromBinary64(b.mean.lower), sub(fromBinary64(record.p.upper), p0)) <= 0 &&
+      cmp(mul(h, fromBinary64(b.mass.lower)), fromBinary64(b.mean.upper)) <= 0 &&
+      cmp(fromBinary64(b.mean.lower), add(h, mul(sub(ONE, h), fromBinary64(b.mass.upper)))) <= 0,
+      'batch_consistency',
+    );
+  }
   requireThat(same(record.w, computeWBound(record.p, p0, date.day, exact)), 'w');
 }
 
@@ -162,13 +196,16 @@ function validateEarlyCertification(
   sid: number,
   plan: JointSourcePlan,
   priors: readonly Q[],
+  expectedAdaptive: AdaptiveDecision | undefined,
   audit: CertifiedEvidenceBudget,
+  precomputedMarginalBounds?: BGuardFuturePBound[] | null,
 ): void {
   requireThat(early !== null && typeof early === 'object' && Object.getPrototypeOf(early) === Object.prototype, 'early_object');
   const kind = (early as { kind?: unknown }).kind;
   requireThat(
     kind === 'terminal_complete' || kind === 'p0_ceiling' || kind === 'zero_gain_support' ||
-    kind === 'unreachable_support' || kind === 'online_tail_bound' || kind === 'marginal_1d_envelope',
+    kind === 'unreachable_support' || kind === 'adaptive_d0_bound' || kind === 'online_tail_bound' ||
+    kind === 'marginal_1d_envelope',
     'early_kind',
   );
   if (kind === 'marginal_1d_envelope') keys(early, ['kind', 'certifiedThrough', 'futurePBounds']);
@@ -187,6 +224,8 @@ function validateEarlyCertification(
     const d14 = plan.dates[14];
     requireThat(through === 0 && sid !== TERMINAL && !!d14 &&
       d14.maxUnits[0] + d14.maxUnits[1] + d14.maxUnits[2] < minPositiveUses(sid), 'early_unreachable');
+  } else if (early.kind === 'adaptive_d0_bound') {
+    requireThat(through === 0 && expectedAdaptive !== undefined, 'early_adaptive_d0');
   } else if (early.kind === 'online_tail_bound') {
     requireThat(through >= 1 && through <= 13, 'early_online_day');
   } else {
@@ -197,16 +236,26 @@ function validateEarlyCertification(
       requireThat(row.day === through + 1 + i && typeof row.lower === 'number' && typeof row.upper === 'number' &&
         0 <= row.lower && row.lower <= row.upper && row.upper <= 1, 'early_marginal_bound');
     }
-    audit.release(VALIDATION_SCRATCH);
-    const expected = compute1DMarginalBounds(plan, priors, sid, p0, audit);
-    audit.reserve(VALIDATION_SCRATCH);
+    let expected: BGuardFuturePBound[] | null;
+    if (precomputedMarginalBounds !== undefined) {
+      expected = precomputedMarginalBounds;
+    } else {
+      audit.release(VALIDATION_SCRATCH);
+      expected = compute1DMarginalBounds(plan, priors, sid, p0, audit);
+      audit.reserve(VALIDATION_SCRATCH);
+    }
     requireThat(expected !== null && same(early.futurePBounds, expected.slice(through)), 'early_marginal_mismatch');
   }
-  requireThat(isCertifiedEarlyDecision(classifyProbabilityOnlyH14(records, current, null, early)), 'early_uncertified');
+  requireThat(
+    expectedAdaptive !== undefined
+      ? isCertifiedEarlyAdaptive(expectedAdaptive, current)
+      : isCertifiedEarlyDecision(classifyProbabilityOnlyH14(records, current, null, early)),
+    'early_uncertified',
+  );
 }
 
 function validateScope(output: BGuardOutput, input: BGuardInput, admission: ServiceH14Admission,
-  mode: 'current' | 'final', check: () => void): void {
+  mode: 'current' | 'final', expectedPrefix: BGuardOutput['prefixDecision'], check: () => void): void {
   const conditional = admission.conditionalUntil !== undefined, legacy = admission.legacyLeaseUntil !== undefined;
   requireThat(conditional === (input.previewJoint !== undefined) && legacy === (input.legacyD0 !== undefined), 'admission_scope');
   const claim = bGuardClaimRequired(input, admission, check);
@@ -215,7 +264,8 @@ function validateScope(output: BGuardOutput, input: BGuardInput, admission: Serv
   const { current, status, records, reason, earlyCertification } = output;
   requireThat(mode === 'current' || mode === 'final', 'mode');
   if (mode === 'current') requireThat(records.length === (current ? 1 : 0) && output.prefixDecision === undefined &&
-    earlyCertification === undefined && status === 'incomplete', 'current_mode');
+    earlyCertification === undefined && output.adaptive === undefined && !Object.hasOwn(output.diagnostics, 'portableToll') &&
+    status === 'incomplete', 'current_mode');
   if (current === null) requireThat(status === 'incomplete' || status === 'error', 'empty_status');
   else if (status !== 'error') {
     if (claim) requireThat(status === 'claim_required', 'claim_gate');
@@ -237,16 +287,26 @@ function validateScope(output: BGuardOutput, input: BGuardInput, admission: Serv
     reason === null), 'completion');
   if (output.prefixDecision !== undefined) {
     requireThat(mode === 'final' && status === 'incomplete' && isCertifiedPrefixStop(reason) && records.length >= 2 &&
-      records.length < 15 && same(output.prefixDecision, classifyProbabilityPrefixH14(records, current, reason)), 'prefix_decision');
+      records.length < 15 && expectedPrefix !== undefined && same(output.prefixDecision, expectedPrefix), 'prefix_decision');
   }
 }
 
-export function assertBGuardOutput(output: BGuardOutput, request: BGuardRequest, admission: ServiceH14Admission,
-  mode: 'current' | 'final', budget: CertifiedEvidenceBudget): void {
+export type BGuardAuditPrecomputed = {
+  rescueCache?: Map<string, RescueLowerWitness | null>;
+  exchangeCache?: Map<number, number>;
+  marginalBounds?: BGuardFuturePBound[] | null;
+};
+
+export type BGuardAuditMathPlan = {
+  rescueKey: string | null;
+  request: Omit<BGuardAuditWorkRequest, 'id' | 'maxManagedPayloadBytes'>;
+};
+
+function createAuditBudget(budget: CertifiedEvidenceBudget, deadlineAt: number) {
   let reserved = 0, refused = 0;
   const check = () => {
     budget.check();
-    if (Date.now() >= request.deadlineAt) throw new ServiceH14DeadlineError('b_guard_binding_original_deadline');
+    if (Date.now() >= deadlineAt) throw new ServiceH14DeadlineError('b_guard_binding_original_deadline');
   };
   const audit: CertifiedEvidenceBudget = {
     check,
@@ -257,17 +317,201 @@ export function assertBGuardOutput(output: BGuardOutput, request: BGuardRequest,
       if (reserved > CERTIFIED_RUNTIME_PAYLOAD_CEILING) throw new BGuardAuditBudgetError();
     },
     release(bytes) {
-      // Spectral and certificate helpers release attempted reservations in finally.
+      // Spectral, adaptive-source, and certificate helpers release attempted reservations in finally/catch.
       bytes -= refused;
       refused = 0;
       reserved -= bytes;
       if (bytes) budget.release(bytes);
     },
   };
+  const cleanup = () => {
+    if (reserved) {
+      const remaining = reserved;
+      reserved = 0;
+      budget.release(remaining);
+    }
+  };
+  return { audit, check, cleanup };
+}
+
+export function prepareBGuardAuditMath(
+  output: BGuardOutput,
+  request: BGuardRequest,
+  admission: ServiceH14Admission,
+  mode: 'current' | 'final',
+  budget: CertifiedEvidenceBudget,
+): BGuardAuditMathPlan | null {
+  if (mode !== 'final' || !output || typeof output !== 'object') return null;
+  const { current, records } = output;
+  if (!current || typeof current !== 'object' || !Array.isArray(records) || records.length < 1 || records.length > 15) {
+    return null;
+  }
+  const { audit, check, cleanup } = createAuditBudget(budget, request.deadlineAt);
+  try {
+    const { input } = request;
+    const sid = encode(input.grade, input.level, input.exp) as StateId;
+    let p0: Q;
+    try {
+      p0 = validateCurrent(current, input, sid, check);
+    } catch {
+      return null;
+    }
+    let accuracy: ReturnType<typeof assessProbabilityAccuracy>;
+    try {
+      accuracy = assessProbabilityAccuracy(records);
+    } catch {
+      return null;
+    }
+    const ready = output.status === 'complete' && output.reason === null && accuracy.practical &&
+      (records.length === 15 || (output.earlyCertification !== undefined && records.length >= 1 && records.length <= 14 &&
+        output.earlyCertification.certifiedThrough === records.length - 1));
+    const prefixHorizon = records.length - 1;
+    const prefix = !ready && output.prefixDecision !== undefined && isCertifiedPrefixStop(output.reason) &&
+      prefixHorizon >= 1 && prefixHorizon < 14;
+    if (!ready && !prefix) return null;
+
+    const horizon = ready ? 14 : prefixHorizon;
+    const needMarginalBounds = ready && output.earlyCertification?.kind === 'marginal_1d_envelope';
+    const lastLevel = input.grade === 'SR' && input.level === 14;
+    let firstDay: number | null = null;
+    let tollHiByDay: number[] | null = null;
+    let curKit: KitIndex | null = null;
+    let batchPath: BGuardAuditWorkRequest['batchPath'] = [];
+    let rescueKey: string | null = null;
+    let needRescue = false;
+    let needExchange = false;
+
+    if (current.status !== 'complete' && input.stock.some(p => p >= 10)) {
+      let source: ReturnType<typeof createAdaptiveSource> | undefined;
+      try {
+        source = createAdaptiveSource(input, admission, audit, horizon);
+      } catch (error) {
+        if (!(error instanceof AdaptiveSourceUnavailable)) throw error;
+      }
+      if (source) {
+        try {
+          if (source.epochs[0]) {
+            const schedule = buildAdaptiveTollSchedule(Date.parse(input.asOf), source.epochs, horizon);
+            firstDay = schedule.firstDay;
+            tollHiByDay = schedule.tollHiByDay;
+            const forced = buildForcedBatchPath(sid, input.exp, input.stock, current, input.batchLimit);
+            curKit = forced.curKitIndex;
+            batchPath = forced.batchPath;
+            if (!lastLevel) {
+              needRescue = true;
+              rescueKey = `${horizon}:${firstDay}:${curKit ?? 'none'}:${batchPath.length}`;
+              const adaptiveHint = ready ? output.adaptive : output.prefixDecision?.adaptive;
+              const upperHint = adaptiveHint && typeof adaptiveHint === 'object' && adaptiveHint.delta &&
+                typeof adaptiveHint.delta.upper === 'number' ? adaptiveHint.delta.upper : null;
+              needExchange = upperHint === null || !(upperHint <= 0);
+            }
+          }
+        } finally {
+          source.release();
+        }
+      }
+    }
+
+    if (!needRescue && !needExchange && !needMarginalBounds) return null;
+    return {
+      rescueKey,
+      request: {
+        type: 'auditMath',
+        deadlineAt: request.deadlineAt,
+        sid,
+        stock: input.stock,
+        plan: admission.plan,
+        priors: admission.priors,
+        p0,
+        horizon,
+        firstDay,
+        tollHiByDay,
+        curKit,
+        batchPath,
+        needRescue,
+        needExchange,
+        needMarginalBounds,
+      },
+    };
+  } finally {
+    cleanup();
+  }
+}
+
+export function validateBGuardAuditMathResponse(
+  plan: BGuardAuditMathPlan,
+  expectedId: number,
+  response: BGuardAuditWorkResponse,
+  maxManagedPayloadBytes: number,
+): BGuardAuditPrecomputed {
+  if (!response || typeof response !== 'object' || response.id !== expectedId) {
+    throw new Error('b_guard_audit_worker_response');
+  }
+  if (response.type === 'auditMathError') {
+    if (response.code === 'deadline') throw new ServiceH14DeadlineError(response.message || 'b_guard_binding_original_deadline');
+    if (response.code === 'memory') throw new BGuardAuditBudgetError();
+    throw new Error(response.message || 'b_guard_audit_worker_error');
+  }
+  if (response.type !== 'auditMathResult' || !Number.isSafeInteger(response.peakBytes) || response.peakBytes < 0) {
+    throw new Error('b_guard_audit_worker_response');
+  }
+  if (response.peakBytes > maxManagedPayloadBytes) throw new BGuardAuditBudgetError();
+
+  const out: BGuardAuditPrecomputed = {};
+  if (plan.request.needRescue && plan.rescueKey !== null) {
+    const rescue = response.rescue;
+    if (rescue !== null) {
+      if (!rescue || typeof rescue !== 'object' || !Array.isArray(rescue.firstLower) || rescue.firstLower.length !== 3 ||
+        !Array.isArray(rescue.batchLower) || rescue.batchLower.length !== plan.request.batchPath.length + 1) {
+        throw new Error('b_guard_audit_worker_rescue');
+      }
+      for (const v of rescue.firstLower) {
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1) throw new Error('b_guard_audit_worker_rescue');
+      }
+      for (const v of rescue.batchLower) {
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1) throw new Error('b_guard_audit_worker_rescue');
+      }
+    }
+    out.rescueCache = new Map([[plan.rescueKey, rescue]]);
+  }
+  if (plan.request.needExchange) {
+    if (!response.exchange || typeof response.exchange !== 'object') throw new Error('b_guard_audit_worker_exchange');
+    const exchangeCache = new Map<number, number>();
+    for (const k of KIT_INDICES) {
+      if (!Object.hasOwn(response.exchange, k)) continue;
+      const v = response.exchange[k];
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1) throw new Error('b_guard_audit_worker_exchange');
+      exchangeCache.set(k, v);
+    }
+    out.exchangeCache = exchangeCache;
+  }
+  if (plan.request.needMarginalBounds) {
+    const bounds = response.marginalBounds;
+    if (bounds === undefined) throw new Error('b_guard_audit_worker_marginals');
+    if (bounds !== null) {
+      if (!Array.isArray(bounds) || bounds.length !== 14) throw new Error('b_guard_audit_worker_marginals');
+      for (let i = 0; i < bounds.length; i++) {
+        const row = bounds[i];
+        if (!row || typeof row !== 'object' || row.day !== i + 1 ||
+          typeof row.lower !== 'number' || typeof row.upper !== 'number' ||
+          !(0 <= row.lower && row.lower <= row.upper && row.upper <= 1)) {
+          throw new Error('b_guard_audit_worker_marginals');
+        }
+      }
+    }
+    out.marginalBounds = bounds;
+  }
+  return out;
+}
+
+export function assertBGuardOutput(output: BGuardOutput, request: BGuardRequest, admission: ServiceH14Admission,
+  mode: 'current' | 'final', budget: CertifiedEvidenceBudget, precomputed?: BGuardAuditPrecomputed): void {
+  const { audit, check, cleanup } = createAuditBudget(budget, request.deadlineAt);
   try {
     budget.check();
     audit.reserve(VALIDATION_SCRATCH + 512 * 1024);
-    keys(request, ['type', 'id', 'generation', 'sessionId', 'input', 'inputSha256', 'forecastIdentity', 'profile', 'deadlineAt']);
+    keys(request, ['type', 'id', 'generation', 'sessionId', 'input', 'inputSha256', 'forecastIdentity', 'profile', 'deadlineAt'], ['portableTollReady']);
+    requireThat(!Object.hasOwn(request, 'portableTollReady') || request.portableTollReady === true, 'portable_offer');
     requireThat(request.type === 'calculate' && Number.isSafeInteger(request.id) && request.id > 0 &&
       Number.isSafeInteger(request.generation) && request.generation > 0 && typeof request.sessionId === 'string' &&
       request.sessionId.length > 0 && request.sessionId.length <= 256 && Number.isFinite(request.deadlineAt), 'request');
@@ -280,7 +524,7 @@ export function assertBGuardOutput(output: BGuardOutput, request: BGuardRequest,
     scanServiceJson(output, check, CERTIFIED_RESPONSE_PAYLOAD_CEILING);
     keys(output, ['schemaVersion', 'numericalContract', 'profile', 'inputSha256', 'forecastIdentity', 'request', 'current',
       'status', 'elapsedMs', 'records', 'accuracy', 'decision', 'diagnostics', 'reason'],
-    ['certificate', 'sourceCertificate', 'prefixDecision', 'earlyCertification']);
+    ['certificate', 'sourceCertificate', 'prefixDecision', 'earlyCertification', 'adaptive']);
     requireThat(output.schemaVersion === 1 && output.numericalContract === B_GUARD_NUMERICAL_CONTRACT &&
       same(output.profile, request.profile), 'contract');
     requireThat(output.inputSha256 === admission.inputSha256 &&
@@ -294,9 +538,12 @@ export function assertBGuardOutput(output: BGuardOutput, request: BGuardRequest,
         Number.isFinite(v)), 'diagnostics');
     const { records, current } = output, { plan } = admission;
     requireThat(Array.isArray(records) && records.length <= 15 && (current === null) === (records.length === 0), 'records');
+    let expectedAdaptive: AdaptiveDecision | undefined;
+    let expectedPrefix: BGuardOutput['prefixDecision'];
     if (current === null) {
       requireThat(output.certificate === undefined && output.sourceCertificate === undefined &&
-        output.earlyCertification === undefined, 'empty_certificate');
+        output.earlyCertification === undefined && output.adaptive === undefined &&
+        !Object.hasOwn(output.diagnostics, 'portableToll'), 'empty_certificate');
     } else {
       const { input } = request, sid = encode(input.grade, input.level, input.exp);
       requireThat(plan.sid === sid && plan.stock.every((n, k) => n === input.stock[k]), 'plan');
@@ -311,22 +558,55 @@ export function assertBGuardOutput(output: BGuardOutput, request: BGuardRequest,
       for (let day = 1; day < records.length; day++) {
         check();
         requireThat(plan.dates[day]?.day === day, 'plan_sequence');
-        validateFuture(records[day]!, plan.dates[day]!, sid, p0, check);
+        validateFuture(records[day]!, plan.dates[day]!, sid, p0, current, check);
       }
       assertJointSourceCertificate(output.sourceCertificate, plan, records.length - 1, audit);
       if (output.certificate !== undefined) requireThat(same(output.certificate, {
         kind: 'deterministic', sourceL1UpperByDay: records.map(r => plan.dates[r.day]!.sourceL1Upper),
         endpointPruningBudget: ENDPOINT_PRUNE_BUDGET, endpointRelativeBound: 2e-13,
       }), 'certificate');
+      const accuracy = assessProbabilityAccuracy(records);
+      const ready = mode === 'final' && output.status === 'complete' && output.reason === null && accuracy.practical &&
+        (records.length === 15 || (output.earlyCertification !== undefined && records.length >= 1 && records.length <= 14 &&
+          output.earlyCertification.certifiedThrough === records.length - 1));
+      const portable = output.diagnostics['portableToll'] === true;
+      requireThat(!Object.hasOwn(output.diagnostics, 'portableToll') ||
+        (portable && ready && request.portableTollReady === true && !!admission.portableToll), 'portable_scope');
+      if (ready) {
+        audit.release(VALIDATION_SCRATCH);
+        expectedAdaptive = bGuardAdaptiveDecision(input, admission, records, current, audit, {
+          early: output.earlyCertification, usePortable: portable,
+          exchangeCache: precomputed?.exchangeCache, rescueCache: precomputed?.rescueCache,
+        });
+        audit.reserve(VALIDATION_SCRATCH);
+      }
+      requireThat(Object.hasOwn(output, 'adaptive') === (expectedAdaptive !== undefined), 'adaptive_scope');
+      if (expectedAdaptive !== undefined) {
+        const actual = output.adaptive;
+        keys(actual, ['mathematical', 'actionable', 'firstKit', 'practicalFirstKit', 'practicalBatchUses', 'nextDay', 'nextAt', 'delta']);
+        keys(actual!.delta, ['lower', 'upper']);
+        requireThat(same(actual, expectedAdaptive), 'adaptive_decision');
+      }
       if (output.earlyCertification !== undefined) {
-        validateEarlyCertification(output.earlyCertification, records, current, p0, sid, plan, admission.priors, audit);
+        validateEarlyCertification(output.earlyCertification, records, current, p0, sid, plan, admission.priors,
+          expectedAdaptive, audit, precomputed?.marginalBounds);
+      }
+      if (output.prefixDecision !== undefined) {
+        const basePrefix = classifyProbabilityPrefixH14(records, current, output.reason);
+        if (basePrefix) {
+          audit.release(VALIDATION_SCRATCH);
+          const prefixAdaptive = bGuardAdaptivePrefixDecision(input, admission, records, current, output.reason, audit,
+            precomputed?.exchangeCache, precomputed?.rescueCache);
+          audit.reserve(VALIDATION_SCRATCH);
+          expectedPrefix = prefixAdaptive ? { ...basePrefix, adaptive: prefixAdaptive.verdict } : basePrefix;
+        }
       }
     }
     requireThat(same(output.accuracy, assessProbabilityAccuracy(records)), 'accuracy');
     requireThat(same(output.decision, classifyProbabilityOnlyH14(records, current, output.reason, output.earlyCertification)), 'decision');
-    validateScope(output, request.input, admission, mode, check);
+    validateScope(output, request.input, admission, mode, expectedPrefix, check);
     check();
   } finally {
-    if (reserved) budget.release(reserved);
+    cleanup();
   }
 }

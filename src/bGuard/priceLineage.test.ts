@@ -121,8 +121,9 @@ test('empty and reordered receipts normalize; adding a claim changes authority a
   assert.equal(sameBGuardPriceScope(reordered, issued), true);
   assert.equal(auditedBGuardPriceParent(reordered, output)!.authority, issued.authority);
   const reward = { ...claimed, stock: child.stock, exp: child.exp };
+  const rewardOutput: BGuardOutput = { ...output, current: cold(native(reward.stock, reward.exp)) };
   assert.equal(sameBGuardPriceScope(reward, parent), false);
-  assert.deepEqual(auditedBGuardPriceParent(reward, output)!.basis, child.stock);
+  assert.deepEqual(auditedBGuardPriceParent(reward, rewardOutput)!.basis, child.stock);
 });
 
 test('a claim must consume a known, currently claimable ID exactly once', () => {
@@ -199,4 +200,61 @@ test('post-solve refusal discards the poisoned instance before another warm solv
     WebAssembly.Instance = Instance;
     warm.dispose();
   }
+});
+
+test('preserve with p0=0 and adaptive authorizes one-use conditional-progress lineage', async () => {
+  const preserveInput: BGuardInput = { ...input, grade: 'R', level: 0, exp: 0, stock: [0, 0, 10], batchLimit: 15 };
+  const preserveCurrent = cold({ model: 'B-Guard', grade: 'R', level: 0, exp: 0, stock: [0, 0, 10], rates: [unit, unit, unit], batchLimit: 15 });
+  assert.equal(preserveCurrent.status, 'preserve');
+  assert.equal(preserveCurrent.value.successP.numerator, '0');
+  const basePreserveOut: BGuardOutput = { ...output, current: preserveCurrent };
+  assert.equal(auditedBGuardPriceParent(preserveInput, basePreserveOut), undefined);
+  const withAdaptive: BGuardOutput = {
+    ...basePreserveOut,
+    adaptive: {
+      mathematical: 'unresolved', actionable: 'unresolved', firstKit: null, practicalFirstKit: null,
+      practicalBatchUses: 0, nextDay: 1, nextAt: '2026-10-14T20:00:00.000Z', delta: { lower: -0.001, upper: 0.05 },
+    },
+  };
+  const p = auditedBGuardPriceParent(preserveInput, withAdaptive)!;
+  assert.ok(p);
+  assert.equal(p.kit, 2);
+  assert.equal(p.maxUses, 1);
+  assert.equal(p.actionKind, 'conditional-progress');
+  const s = await bGuardPriceSeal(key, p);
+  // 1 yellow use at R0 has 100% great success -> R5 exp 0; normal R1 must be rejected.
+  assertBGuardPriceChild({ ...preserveInput, level: 5, exp: 0, stock: [0, 0, 0], priceParent: s, priceBasisStock: p.basis }, next, p, s);
+  assert.throws(
+    () => assertBGuardPriceChild({ ...preserveInput, level: 1, exp: 0, stock: [0, 0, 0], priceParent: s, priceBasisStock: p.basis }, next, p, s),
+    /b_guard_price_lineage/,
+  );
+});
+
+test('adaptive proven kit overriding current.kit authorizes follow-up lineage on the shown kit', async () => {
+  const mixedInput: BGuardInput = { ...input, grade: 'SR', level: 14, exp: 0, stock: [30, 20, 0], batchLimit: 15 };
+  const cur = cold({ model: 'B-Guard', grade: 'SR', level: 14, exp: 0, stock: [30, 20, 0], rates: [unit, unit, unit], batchLimit: 15 });
+  assert.equal(cur.status, 'use_certified');
+  const altKit = cur.kit === 'blue' ? 'purple' : 'blue';
+  const altIndex = altKit === 'blue' ? 0 : 1;
+  const adaptiveOut: BGuardOutput = {
+    ...output,
+    current: cur,
+    adaptive: {
+      mathematical: 'use_now', actionable: 'no_material_wait', firstKit: altKit, practicalFirstKit: null,
+      practicalBatchUses: 1, nextDay: 1, nextAt: '2026-10-14T20:00:00.000Z', delta: { lower: -0.002, upper: -0.001 },
+    },
+  };
+  const p = auditedBGuardPriceParent(mixedInput, adaptiveOut)!;
+  assert.ok(p);
+  assert.equal(p.kit, altIndex);
+  assert.equal(p.maxUses, 1);
+  assert.equal(p.actionKind, 'strict');
+  const s = await bGuardPriceSeal(key, p);
+  const nextStock: Triple = [mixedInput.stock[0] - (altIndex === 0 ? 10 : 0), mixedInput.stock[1] - (altIndex === 1 ? 10 : 0), 0];
+  assertBGuardPriceChild({ ...mixedInput, level: 15, exp: 0, stock: nextStock, priceParent: s, priceBasisStock: p.basis }, next, p, s);
+  const wrongStock: Triple = [mixedInput.stock[0] - (altIndex === 0 ? 0 : 10), mixedInput.stock[1] - (altIndex === 1 ? 0 : 10), 0];
+  assert.throws(
+    () => assertBGuardPriceChild({ ...mixedInput, level: 15, exp: 0, stock: wrongStock, priceParent: s, priceBasisStock: p.basis }, next, p, s),
+    /b_guard_price_lineage/,
+  );
 });

@@ -67,6 +67,9 @@ function bGuardBuildGuardPlugin(): Plugin {
       if (!assets.includes(".vite/worker-boundary/src_bGuard_browserWorker.ts.json")) {
         throw new Error("b_guard_worker_boundary_missing");
       }
+      if (!assets.includes(".vite/worker-boundary/src_bGuard_browserAuditWorker.ts.json")) {
+        throw new Error("b_guard_audit_worker_boundary_missing");
+      }
       if (assets.includes(".vite/worker-boundary/src_serviceH14_browserWorker.ts.json")) {
         throw new Error("b_guard_unexpected_solver_a_worker");
       }

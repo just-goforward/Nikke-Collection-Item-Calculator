@@ -4,9 +4,9 @@
   "status": "ISOLATED_B_GUARD_CANDIDATE",
   "publicationApproved": false,
   "abi": {
-    "base": 1
+    "base": 2
   },
-  "sourceHash": "4244c49d8a16823d299856979453a4a154fa82bc3084890ffbd063c857d004a4",
+  "sourceHash": "951dee4a4ebb953b6039fe44e9fb56146e5b6ddc39e71bb2ee70ede5f840d172",
   "sources": [
     {
       "path": "rust/b-guard/Cargo.lock",
@@ -18,11 +18,11 @@
     },
     {
       "path": "rust/b-guard/build.rs",
-      "sha256": "c933b659b5e96f8d8e2e286d61609460ea6200ffadc5099b9591eb4e5b142286"
+      "sha256": "9d88e36136acc1cd8012d54a9b7d0ca112a8a727c2c19a4e53c7d1a156ad43b1"
     },
     {
       "path": "rust/b-guard/src/allocation.rs",
-      "sha256": "7d049741f6743b162f0599d65ce80944583bbe59dd94023adf05512832efc309"
+      "sha256": "9cfc767f41c7e67705e28b40c14ef9cbd5fc02d30beba9bab9ff227b33300ba2"
     },
     {
       "path": "rust/b-guard/src/bounds.rs",
@@ -45,8 +45,48 @@
       "sha256": "9db7ae13737b1ce34f376dc0b060ee8aa61ca0e4f5a094cfbbd91d4d42e284f3"
     },
     {
+      "path": "rust/b-guard/src/h14/joint_source.rs",
+      "sha256": "2674fc064900e5ce6982e8ef4379f66866ea15bf1ec9c9f99afa47f28007fd2b"
+    },
+    {
+      "path": "rust/b-guard/src/h14/mod.rs",
+      "sha256": "30cd57436e79e8cdb8dcdcb6d64a7790b79929ba66824b224394b027e506b163"
+    },
+    {
+      "path": "rust/b-guard/src/h14/prob_solver.rs",
+      "sha256": "45d33ab7682a4c9d389031750c1c9b5f7bf111d08e52f284d699c16209475faf"
+    },
+    {
+      "path": "rust/b-guard/src/h14/prob_solver/tests.rs",
+      "sha256": "a4745c1d0678aaafaade9545c99227d09c787e680d7efd4f08e87738c930664a"
+    },
+    {
+      "path": "rust/b-guard/src/h14/spectral.rs",
+      "sha256": "d0cadad3b1726b64530e33e775dac971dbeb2f756379e25ff68908892fdcc708"
+    },
+    {
+      "path": "rust/b-guard/src/h14/spectral_roots.rs",
+      "sha256": "d24eff7bd9b039aee4e05efcbae685bfec36ca99cfac69bd6cabe4a7407bb793"
+    },
+    {
+      "path": "rust/b-guard/src/h14/supply.rs",
+      "sha256": "2ccad51e48d9d1064a6a0b1b9ca0f592b68767b2a055ba94bd64e85be2171802"
+    },
+    {
+      "path": "rust/b-guard/src/h14/supply/convolve_grouping.rs",
+      "sha256": "23b2f789be9662391fbb77e0b69f1251e37377d0c56e290f817563166b8be148"
+    },
+    {
+      "path": "rust/b-guard/src/h14/supply/rates.rs",
+      "sha256": "a7b5caf9974f6c64f87284dc9391b1a5a1285cb68d05611b0b55b8cf800df159"
+    },
+    {
+      "path": "rust/b-guard/src/h14/supply/v3_gate.rs",
+      "sha256": "09210a47550bb18a044799302aa17243356422377aec6620419dc5d27049c660"
+    },
+    {
       "path": "rust/b-guard/src/lib.rs",
-      "sha256": "031bf1bcfd9be6e0361855e6a5128f7bccf3b7894241b3e40ca49d084dc640f5"
+      "sha256": "44b0be47aacdc5f462b40d3b8d67ec78c8371f78a08f0df7ed3f3fba617c8b5d"
     },
     {
       "path": "rust/b-guard/src/main.rs",
@@ -78,7 +118,11 @@
     },
     {
       "path": "rust/b-guard/src/wasm.rs",
-      "sha256": "ffba1073f9ef8eaaf0486fa73125142a7e5b7e25521933598eb2297fdae5c673"
+      "sha256": "48d8c78047437e5df0f8d04370609515697a37d7d2fdaf34a47103a6a8cf742a"
+    },
+    {
+      "path": "rust/b-guard/src/wasm/tests.rs",
+      "sha256": "bd715d261cf98e40c469bdb101c94ee20ce9eb8a862d37ffbb0e2ccc66985703"
     },
     {
       "path": "scripts/b-guard-native-build.ts",
@@ -90,13 +134,13 @@
     },
     {
       "path": "src/bGuard/moduleContract.ts",
-      "sha256": "cc1921175636fa42bc67b96ec0c4e8585a0df8a64c55f927a6e857223887da46"
+      "sha256": "efa1ddfd9ff9d12dcd8be5525f354e68322e7643baea3a684987ee8853aa3183"
     }
   ],
   "wasm": {
-    "sha256": "5b6541d4d4ff9459e8345b8e5623537403e42f8758bed4afa9e28c018a4e35f1",
-    "byteLength": 534518,
-    "relativePath": "./b-guard-5b6541d4d4ff9459e8345b8e5623537403e42f8758bed4afa9e28c018a4e35f1.wasm"
+    "sha256": "3917ea5503d2c44e7c52bbff3f726c5f5891cee5b56334da5d009b1aacaeb5e4",
+    "byteLength": 1051734,
+    "relativePath": "./b-guard-3917ea5503d2c44e7c52bbff3f726c5f5891cee5b56334da5d009b1aacaeb5e4.wasm"
   },
   "toolchain": {
     "rust": "1.100.1",

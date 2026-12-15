@@ -1,4 +1,4 @@
-import { KIT_ORDER, REQUIRED_EXP } from "../../shared/game";
+import { REQUIRED_EXP } from "../../shared/game";
 import { GAME_DAY_MS, gameDayStartMs } from "../../shared/gameDay";
 import { receiptDay } from "../../shared/receiptClock";
 import { message } from "../i18n/locale";
@@ -9,7 +9,7 @@ import { formatReadablePercent } from "../view-models/detailMetrics";
 import { makeOutcomePreview } from "../view-models/outcomePresentation";
 import { buildRecommendedRunForKit } from "../wasm/rustProductView";
 import type { ServiceCertifiedResult, ServiceCertifiedSolveOutcome } from "../hooks/serviceCertifiedTypes";
-import { B_GUARD_POLICY, type BGuardOutput } from "./types";
+import { B_GUARD_POLICY, bGuardConditionalAction, type BGuardOutput } from "./types";
 
 const B_GUARD_UI_BATCH_LIMIT = 15;
 
@@ -42,29 +42,10 @@ export function projectBGuardResult(
   arrivalAts?: readonly string[],
 ): ServiceCertifiedSolveOutcome {
   let action: ServiceCertifiedResult["action"] = null;
-  const current = output.current;
-  if (
-    final &&
-    output.profile.policy === B_GUARD_POLICY &&
-    current?.status === "use_certified" &&
-    current.kit &&
-    input.start.level < 15
-  ) {
-    const kit = current.kit;
-    const uses = current.uses;
-    const index = KIT_ORDER.indexOf(kit);
-    const stock = [input.stock.blue, input.stock.purple, input.stock.yellow];
-    if (
-      !Number.isSafeInteger(uses) ||
-      uses < 1 ||
-      uses > B_GUARD_UI_BATCH_LIMIT ||
-      current.pieces !== 10 * uses ||
-      index < 0 ||
-      !(current.optimalActionMask & (1 << index)) ||
-      stock[index]! < 10 * uses
-    ) {
-      throw new Error("b_guard_ui_action_contract");
-    }
+  const stock: [number, number, number] = [input.stock.blue, input.stock.purple, input.stock.yellow];
+  const choice = bGuardConditionalAction(output, input.start, stock, { final, batchLimit: B_GUARD_UI_BATCH_LIMIT });
+  if (choice) {
+    const { kit, uses } = choice;
     const stockUses = {
       blue: Math.floor(input.stock.blue / 10),
       purple: Math.floor(input.stock.purple / 10),
@@ -111,10 +92,41 @@ function hasCompleteBGuardHorizon(value: BGuardCertifiedResult | ServiceCertifie
   );
 }
 
-/** Full-horizon certified probability-only H14 WAIT only. Prefix evidence never promotes. */
+function certifiedBGuardAdaptive(value: BGuardCertifiedResult | ServiceCertifiedResult, output: BGuardOutput) {
+  return !value.previewLegacyD0 && !value.interruption && hasCompleteBGuardHorizon(value, output)
+    ? output.adaptive
+    : undefined;
+}
+
+function adaptiveNonDateStatus(adaptive: BGuardOutput["adaptive"]) {
+  const delta = adaptive?.delta;
+  if (!adaptive || !delta || !Number.isFinite(delta.lower) || !Number.isFinite(delta.upper) || delta.lower > delta.upper) {
+    return "comparisonUnavailable";
+  }
+  if (adaptive.actionable === "unresolved") return "benefitUncertain";
+  if (adaptive.actionable === "no_material_wait") {
+    if (adaptive.mathematical === "use_now") return "noBenefit";
+    if (adaptive.mathematical === "wait") return "smallBenefit";
+    return "noMaterialBenefit";
+  }
+  return "comparisonUnavailable";
+}
+
+/** Full-horizon certified WAIT only (adaptive when present, else probability-only H14). Prefix never promotes. */
 export function bGuardWaitDays(value: BGuardCertifiedResult | ServiceCertifiedResult, output: BGuardOutput): number | undefined {
   if (value.previewLegacyD0 || value.interruption || !hasCompleteBGuardHorizon(value, output)) {
     return undefined;
+  }
+  const adaptive = output.adaptive;
+  if (adaptive !== undefined) {
+    return adaptive.actionable === "wait" &&
+      adaptive.mathematical === "wait" &&
+      adaptive.nextDay !== null &&
+      Number.isInteger(adaptive.nextDay) &&
+      adaptive.nextDay >= 1 &&
+      adaptive.nextDay <= 14
+      ? adaptive.nextDay
+      : undefined;
   }
   const decision = output.decision;
   return decision.status === "wait" &&
@@ -130,6 +142,13 @@ export function bGuardWaitDays(value: BGuardCertifiedResult | ServiceCertifiedRe
 export function bGuardWaitAt(value: BGuardCertifiedResult | ServiceCertifiedResult, output: BGuardOutput): string | undefined {
   const waitDay = bGuardWaitDays(value, output);
   if (waitDay === undefined) return undefined;
+  const adaptiveNextAt = output.adaptive?.nextAt;
+  if (typeof adaptiveNextAt === "string") {
+    const parsedAdaptive = Date.parse(adaptiveNextAt);
+    if (Number.isFinite(parsedAdaptive) && new Date(parsedAdaptive).toISOString() === adaptiveNextAt) {
+      return adaptiveNextAt;
+    }
+  }
   const arrivalAt = "waitArrivalAt" in value ? value.waitArrivalAt : undefined;
   if (typeof arrivalAt === "string") {
     const parsedArrival = Date.parse(arrivalAt);
@@ -159,7 +178,9 @@ function bGuardBaseViews(
     ? "Rust/WASM · B-Guard D0"
     : value.interruption && output.records.length
       ? `Rust/WASM · B-Guard ${output.records.length === 1 ? "D0" : `D0–D${output.records.length - 1}`}`
-      : "Rust/WASM · B-Guard exact Current / prob-only H14";
+      : output.adaptive !== undefined
+        ? "Rust/WASM · B-Guard exact Current / adaptive H14"
+        : "Rust/WASM · B-Guard exact Current / prob-only H14";
   if (output.status === "claim_required" || (output.status === "withheld" && !value.final)) {
     const explanation = message(
       output.status === "claim_required" ? "result.certifiedClaimRequired" : "result.certifiedForecastWithheld",
@@ -219,6 +240,14 @@ function bGuardBaseViews(
       },
     };
   }
+  const adaptive = certifiedBGuardAdaptive(value, output);
+  const provenKit =
+    adaptive?.actionable === "no_material_wait"
+      ? (adaptive.mathematical === "use_now" ? adaptive.firstKit : null) ?? adaptive.practicalFirstKit
+      : null;
+  const isCertifiedImmediate = adaptive
+    ? provenKit === action.kit && adaptive.practicalBatchUses === action.run.count
+    : output.decision.status === "use_now";
   return {
     result: {
       type: "recommendation",
@@ -228,7 +257,7 @@ function bGuardBaseViews(
         ? { stockOnlyAction: true as const }
         : {}),
       ...(action.run.count > 1 ? { batchAction: true as const } : {}),
-      ...(output.decision.status !== "use_now" ? { conditionalAction: true as const } : {}),
+      ...(!isCertifiedImmediate ? { conditionalAction: true as const } : {}),
       failPreview: makeOutcomePreview(input.start, action.run.fail),
       successPreview: makeOutcomePreview(input.start, action.run.success),
     },
@@ -249,6 +278,7 @@ export function bGuardViews(
   output: BGuardOutput,
 ): { result: ResultView; detail: DetailView } {
   const views = bGuardBaseViews(input, value, output);
+  const adaptive = certifiedBGuardAdaptive(value, output);
   const waitDay = bGuardWaitDays(value, output);
   const waitAt = bGuardWaitAt(value, output);
   const legacyD0 = value.previewLegacyD0 === true;
@@ -276,15 +306,17 @@ export function bGuardViews(
                   ? "incomplete"
                   : waitDay !== undefined
                     ? "date"
-                    : output.decision.status === "use_now"
-                      ? "noMaterialBenefit"
-                      : output.decision.status === "no_action"
-                        ? output.current.status === "preserve"
-                          ? "preserve"
-                          : "unavailable"
-                        : output.decision.status === "unresolved"
-                          ? "unresolved"
-                          : "comparisonUnavailable";
+                    : adaptive !== undefined
+                      ? adaptiveNonDateStatus(adaptive)
+                      : output.decision.status === "use_now"
+                        ? "noMaterialBenefit"
+                        : output.decision.status === "no_action"
+                          ? output.current.status === "preserve"
+                            ? "preserve"
+                            : "unavailable"
+                          : output.decision.status === "unresolved"
+                            ? "unresolved"
+                            : "comparisonUnavailable";
 
   if (views.detail.type === "metrics" && status === "date" && waitDay !== undefined) {
     views.detail.waitingLabel = message("detail.wait.nextSupply");
@@ -334,11 +366,16 @@ export function bGuardViews(
           : null,
       complete:
         !partial &&
-        (status === "date" || status === "noMaterialBenefit" || status === "preserve" || status === "complete"),
+        (status === "date" ||
+          status === "noBenefit" ||
+          status === "smallBenefit" ||
+          status === "noMaterialBenefit" ||
+          status === "preserve" ||
+          status === "complete"),
       ...(partial && output.prefixDecision?.scope === "prefix-only" ? { prefixComparison: true as const } : {}),
       ...(status === "comparisonUnavailable"
         ? { comparison: "unavailable" as const }
-        : status === "unresolved"
+        : status === "unresolved" || status === "benefitUncertain"
           ? { comparison: "bounded" as const }
           : {}),
       withheld: output.status === "withheld" || output.status === "claim_required",

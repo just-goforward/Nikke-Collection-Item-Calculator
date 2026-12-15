@@ -1,14 +1,12 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 import { createServer } from "vite";
 import bGuardNative from "../src/bGuard/generated/native.json" with { type: "json" };
-import serviceH14Native from "../src/serviceH14/generated/native.json" with { type: "json" };
 
-test("b-guard staging ships exact H14 WASM without legacy solvers and caches only immutable assets", async (t) => {
+test("b-guard staging ships only the fingerprinted unified WASM and caches immutable assets and proofs", async (t) => {
   const { copyBGuardStagingPublicAssets, writeBGuardStagingHeaders } = await import(
     "./b-guard-staging.vite.config.ts"
   );
@@ -17,12 +15,8 @@ test("b-guard staging ships exact H14 WASM without legacy solvers and caches onl
   await copyBGuardStagingPublicAssets(destination);
 
   const rootEntries = await readdir(destination);
-  assert.equal(rootEntries.includes("certified_solver.wasm"), false);
-  assert.equal(rootEntries.includes("solver_rs.wasm"), false);
-  assert.deepEqual(await readdir(join(destination, "wasm")), [basename(serviceH14Native.wasm.assetPath)]);
-  const h14Bytes = await readFile(join(destination, serviceH14Native.wasm.assetPath));
-  assert.equal(h14Bytes.byteLength, serviceH14Native.wasm.byteLength);
-  assert.equal(createHash("sha256").update(h14Bytes).digest("hex"), serviceH14Native.wasm.sha256);
+  assert.equal(rootEntries.includes("wasm"), false);
+  assert.deepEqual(rootEntries.filter((file) => file.endsWith(".wasm")), []);
   const proofs = await readdir(join(destination, "proofs"));
   assert.ok(proofs.length > 0);
 
@@ -43,11 +37,11 @@ test("b-guard staging ships exact H14 WASM without legacy solvers and caches onl
       }),
   );
   const cache = "Cache-Control: public, max-age=31536000, immutable";
+  assert.deepEqual([...rules.keys()].filter((path) => path.endsWith(".wasm")), [`/assets/${wasmFile}`]);
   for (const path of [
     "/assets/index-Ab12cd34.js",
     "/assets/styles-56Ef78gh.css",
     `/assets/${wasmFile}`,
-    serviceH14Native.wasm.assetPath,
     "/fonts/*",
     ...proofs.map((file) => `/proofs/${file}`),
   ]) {

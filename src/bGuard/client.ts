@@ -9,7 +9,11 @@ import {
 import { ServiceH14DeadlineError, serviceH14DeadlineMs } from '../serviceH14/deadline.ts';
 import { assertPhysicalChild } from '../serviceH14/priceChain.ts';
 import { isCertifiedPrefixStop } from '../serviceH14/source.ts';
-import { assertBGuardOutput, BGuardAuditBudgetError, sameBGuardCurrent } from './binding.ts';
+import type { BGuardAuditWorkerPort, BGuardAuditWorkResponse } from './auditWorkerHandler.ts';
+import {
+  assertBGuardOutput, BGuardAuditBudgetError, prepareBGuardAuditMath, sameBGuardCurrent,
+  validateBGuardAuditMathResponse, type BGuardAuditMathPlan, type BGuardAuditPrecomputed,
+} from './binding.ts';
 import {
   auditedBGuardPriceParent, bGuardPrefixSeal, bGuardPriceSeal, sameBGuardPriceScope, type BGuardPriceParent,
 } from './priceLineage.ts';
@@ -75,12 +79,17 @@ type Task = {
   reject: (error: unknown) => void;
 };
 type Live = { port: BGuardWorkerPort; generation: number; ready: boolean; unlisten: () => void };
+type AuditLive = { port: BGuardAuditWorkerPort; unlisten: () => void };
+type PendingAudit = { id: number; resolve: (res: BGuardAuditWorkResponse) => void; reject: (error: unknown) => void };
 const RESPONSE_BYTES = CERTIFIED_RESPONSE_PAYLOAD_CEILING + CERTIFIED_RESPONSE_METADATA_CEILING;
 
 export class BGuardClient {
   readonly #priceKey = crypto.randomUUID();
   #priceParent: (BGuardPriceParent & { seal: string }) | undefined;
   #live: Live | undefined;
+  #auditLive: AuditLive | undefined;
+  #pendingAudit: PendingAudit | undefined;
+  #auditSeq = 0;
   #active: Task | undefined;
   #auditing: Task | undefined;
   #queue: Task[] = [];
@@ -101,7 +110,11 @@ export class BGuardClient {
   #retiredCapacity = 0;
   #bindings = new Map<Task, number>();
   #pendingBindings = new Set<Promise<ServiceH14Admission>>();
-  constructor(private readonly options: { createWorker: () => BGuardWorkerPort; idleTimeoutMs?: number }) {}
+  constructor(private readonly options: {
+    createWorker: () => BGuardWorkerPort;
+    createAuditWorker?: () => BGuardAuditWorkerPort;
+    idleTimeoutMs?: number;
+  }) {}
 
   memory = (): BGuardReceipt['memory'] => {
     const queuedPayloadBytes = this.#queue.reduce((sum, task) => sum + task.bytes, 0);
@@ -177,11 +190,88 @@ export class BGuardClient {
     });
     return this.#barrier;
   }
+  #retireAuditWorker(reason?: unknown): Promise<void> {
+    const pending = this.#pendingAudit;
+    this.#pendingAudit = undefined;
+    const old = this.#auditLive;
+    this.#auditLive = undefined;
+    let completion: unknown;
+    if (old) {
+      try {
+        try { old.unlisten(); } finally { completion = old.port.terminate(); }
+      } catch {}
+    }
+    if (pending) pending.reject(reason ?? new BGuardRuntimeError('aborted', 'b_guard_audit_aborted', 'client-audit'));
+    return Promise.resolve(completion).then(() => undefined, () => undefined);
+  }
+  #ensureAuditWorker(): AuditLive {
+    if (this.#auditLive) return this.#auditLive;
+    const port = this.options.createAuditWorker!();
+    const live: AuditLive = { port, unlisten: () => {} };
+    live.unlisten = port.listen(
+      message => {
+        if (this.#auditLive !== live) return;
+        const pending = this.#pendingAudit;
+        if (!pending) return;
+        if (!message || typeof message !== 'object' || message.id !== pending.id) {
+          void this.#retireAuditWorker(new Error('b_guard_audit_worker_response'));
+          return;
+        }
+        this.#pendingAudit = undefined;
+        pending.resolve(message);
+      },
+      error => {
+        if (this.#auditLive !== live) return;
+        void this.#retireAuditWorker(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+    this.#auditLive = live;
+    return live;
+  }
+  async #runAuditMath(task: Task, plan: BGuardAuditMathPlan): Promise<BGuardAuditPrecomputed> {
+    this.#check(task);
+    const cloneBytes = (task.admission?.retainedBytes ?? 0) + 16_384;
+    this.#reserve(cloneBytes);
+    try {
+      const mem = this.memory();
+      const maxManagedPayloadBytes = Math.max(
+        0,
+        CERTIFIED_RUNTIME_PAYLOAD_CEILING - mem.totalPayloadBytes - mem.reservedResponseCapacityBytes,
+      );
+      const live = this.#ensureAuditWorker();
+      const id = ++this.#auditSeq;
+      const response = await new Promise<BGuardAuditWorkResponse>((resolve, reject) => {
+        this.#pendingAudit = { id, resolve, reject };
+        try {
+          live.port.postMessage({ ...plan.request, id, maxManagedPayloadBytes });
+        } catch (error) {
+          void this.#retireAuditWorker(error);
+        }
+      });
+      if (task.settled || this.#active !== task || this.#disposed) {
+        throw new BGuardRuntimeError('aborted', 'b_guard_audit_aborted', 'client-audit');
+      }
+      this.#check(task);
+      try {
+        return validateBGuardAuditMathResponse(plan, id, response, maxManagedPayloadBytes);
+      } catch (error) {
+        if (!(error instanceof ServiceH14DeadlineError) && !(error instanceof BGuardAuditBudgetError)) {
+          void this.#retireAuditWorker();
+        }
+        throw error;
+      }
+    } finally {
+      this.#transientBytes -= cloneBytes;
+    }
+  }
   #cancel(task: Task, code: 'aborted' | 'superseded' | 'deadline') {
     if (task.settled) return;
     if (this.#active === task) this.#retire();
     else this.#queue = this.#queue.filter(queued => queued !== task);
     const reason = `b_guard_${code}_${task.phase}`;
+    if (this.#auditing === task || (this.#active === task && this.#pendingAudit)) {
+      void this.#retireAuditWorker(new BGuardRuntimeError(code, reason, 'client-audit'));
+    }
     if (code !== 'superseded' && task.partial) this.#finish(task, undefined, task.partial, code, reason);
     else this.#finish(task, new BGuardRuntimeError(code, reason));
     if (this.#active === task) this.#active = undefined;
@@ -223,6 +313,7 @@ export class BGuardClient {
       task.admission = admission;
       task.request.inputSha256 = admission.inputSha256;
       task.request.forecastIdentity = admission.forecastIdentity;
+      if (admission.portableToll) task.request.portableTollReady = true;
       const capacity = 6 * RESPONSE_BYTES;
       if (!this.#admits(task.bytes + capacity + bound)) throw new BGuardRuntimeError('memory', 'b_guard_worker_clone_capacity');
       this.#reservedResponseBytes = capacity;
@@ -243,13 +334,13 @@ export class BGuardClient {
     if (!Number.isSafeInteger(bytes) || bytes < 0 || !this.#admits(bytes)) throw new BGuardAuditBudgetError();
     this.#transientBytes += bytes;
   }
-  #validateOutput(task: Task, output: BGuardOutput, mode: 'current' | 'final') {
+  #validateOutput(task: Task, output: BGuardOutput, mode: 'current' | 'final', precomputed?: BGuardAuditPrecomputed) {
     if (!task.admission) throw new Error('b_guard_missing_admission');
     assertBGuardOutput(output, task.request as BGuardRequest, task.admission, mode, {
       check: () => this.#check(task),
       reserve: bytes => this.#reserve(bytes),
       release: bytes => { this.#transientBytes -= bytes; },
-    });
+    }, precomputed);
     this.#check(task);
   }
   #auditFinal(task: Task, output: BGuardOutput, seal?: string, prefixProof?: string) {
@@ -260,7 +351,19 @@ export class BGuardClient {
     this.#barrier = retirement.then(async () => {
       if (!owns()) return;
       if (this.#terminationFailure !== undefined) throw new BGuardRuntimeError('worker', 'b_guard_termination_failed');
-      this.#validateOutput(task, output, 'final');
+      let precomputed: BGuardAuditPrecomputed | undefined;
+      if (this.options.createAuditWorker && task.admission) {
+        const plan = prepareBGuardAuditMath(output, task.request as BGuardRequest, task.admission, 'final', {
+          check: () => this.#check(task),
+          reserve: bytes => this.#reserve(bytes),
+          release: bytes => { this.#transientBytes -= bytes; },
+        });
+        if (plan) {
+          precomputed = await this.#runAuditMath(task, plan);
+          if (!owns()) return;
+        }
+      }
+      this.#validateOutput(task, output, 'final', precomputed);
       if (task.partial && !sameBGuardCurrent(task.partial.current, output.current)) throw new Error('b_guard_final_current_binding');
       const reason = output.status === 'incomplete' ? output.reason : null;
       const interruption = interruptionFor(reason);
@@ -506,7 +609,8 @@ export class BGuardClient {
       this.#active = undefined;
     }
     this.#retire();
+    const auditStop = this.#retireAuditWorker(new BGuardRuntimeError('disposed', 'b_guard_client_disposed'));
     await this.#barrier;
-    await Promise.allSettled([...this.#pendingBindings]);
+    await Promise.allSettled([...this.#pendingBindings, auditStop]);
   }
 }

@@ -12,14 +12,14 @@ const MAX_DP_GRID_CELLS = 65_536;
 const MARGINAL_WORKSPACE_BYTES = 512 * 1024;
 const EPS_CANDIDATES = [0, 1e-4, 5e-4, 2e-3, 1e-2] as const;
 
-type Pmf1D = { pmf: Float64Array; l1: number; sumHi: number };
+export type Pmf1D = { pmf: Float64Array; l1: number; sumHi: number };
 type RawBoardInterval = { raw: readonly number[]; lo: number; hi: number };
 type BoardInterval = { counts: number[]; lo: number; hi: number };
 
-const plusLo = (a: number, b: number) => (a === 0 ? b : b === 0 ? a : Math.max(0, down(a + b)));
-const plusHi = (a: number, b: number) => (a === 0 ? b : b === 0 ? a : up(a + b));
-const timesLo = (a: number, b: number) => (a === 0 || b === 0 ? 0 : Math.max(0, down(a * b)));
-const timesHi = (a: number, b: number) => (a === 0 || b === 0 ? 0 : up(a * b));
+export const plusLo = (a: number, b: number) => (a === 0 ? b : b === 0 ? a : Math.max(0, down(a + b)));
+export const plusHi = (a: number, b: number) => (a === 0 ? b : b === 0 ? a : up(a + b));
+export const timesLo = (a: number, b: number) => (a === 0 || b === 0 ? 0 : Math.max(0, down(a * b)));
+export const timesHi = (a: number, b: number) => (a === 0 || b === 0 ? 0 : up(a * b));
 
 function sumUpper(arr: Float64Array): number {
   let sum = 0;
@@ -272,7 +272,7 @@ function buildExactOutcome1D(rows: readonly { pieces: Triple; mass: Q }[], color
   return { pmf, l1: Math.min(2, l1), sumHi: sumUpper(pmf) };
 }
 
-function compute1DMarginals(
+export function compute1DMarginals(
   plan: JointSourcePlan,
   pieceCaps: Triple,
   check: () => void,
@@ -354,7 +354,7 @@ function upperQuantile(dist: Pmf1D, eps: number, rawMax: number, cap: number): {
   return { pieces: 0, tailHi: Math.min(1, plusHi(tailSum, dist.l1)) };
 }
 
-function lowerQuantile(dist: Pmf1D, eps: number, rawMin: number, cap: number): { pieces: number; tailHi: number } {
+export function lowerQuantile(dist: Pmf1D, eps: number, rawMin: number, cap: number): { pieces: number; tailHi: number } {
   const floor = Math.min(rawMin, cap);
   if (eps === 0 || dist.pmf.length <= 1) return { pieces: floor, tailHi: 0 };
   let tailSum = 0;
@@ -370,7 +370,7 @@ function lowerQuantile(dist: Pmf1D, eps: number, rawMin: number, cap: number): {
   return { pieces: Math.max(floor, dist.pmf.length - 1), tailHi: Math.min(1, plusHi(tailSum, dist.l1)) };
 }
 
-function bandMilestone(s: number): number {
+export function bandMilestone(s: number): number {
   if (s >= 450) return TERMINAL;
   if (s >= 300) return 450;
   if (s >= 100) return 300;
@@ -378,7 +378,7 @@ function bandMilestone(s: number): number {
   return 50;
 }
 
-function reachableMask(sid0: number): Uint8Array {
+export function reachableMask(sid0: number): Uint8Array {
   const mask = new Uint8Array(TERMINAL + 1);
   mask[sid0] = 1;
   for (let s = sid0; s < TERMINAL; s++) {
@@ -404,9 +404,9 @@ type ProbabilityGrid = {
 // pm, qm are exact integers >= 1 so products/sums never underflow; for d >= TINY_PROB
 // division is normal, giving at most 3 roundings (1 ± u)^3 where u = EPSILON / 2.
 // Multiplying by (1 ± 4 * EPSILON) = (1 ± 8u) strictly encloses v after the 4th rounding.
-const DP_LO_SCALE = 1 - 4 * Number.EPSILON;
+export const DP_LO_SCALE = 1 - 4 * Number.EPSILON;
 const DP_HI_SCALE = 1 + 4 * Number.EPSILON;
-const DP_TINY_CUTOFF = 1e-270;
+export const DP_TINY_CUTOFF = 1e-270;
 const DP_TINY_UPPER = 1e-268;
 
 /** Sliding-window flat-array backward DP over [0..maxU] for pure SR15 probability intervals. */
@@ -740,10 +740,11 @@ export function tailBoundsForEarlyCertification(
       day: start + i, lower: 0, upper: 0, exactP: ZERO,
     }));
   }
-  if (early.kind === 'online_tail_bound') {
+  if (early.kind === 'online_tail_bound' || early.kind === 'adaptive_d0_bound') {
+    const exactOne = cmp(p0, ONE) === 0;
     const p0Lo = rationalBound(p0).lower;
     return Array.from({ length: 14 - early.certifiedThrough }, (_, i) => ({
-      day: start + i, lower: p0Lo, upper: 1,
+      day: start + i, lower: exactOne ? 1 : p0Lo, upper: 1, ...(exactOne ? { exactP: ONE } : {}),
     }));
   }
   return early.futurePBounds.map((row) => ({ day: row.day, lower: row.lower, upper: row.upper }));

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
-static LIMIT: AtomicUsize = AtomicUsize::new(192 * 1024 * 1024);
+static LIMIT: AtomicUsize = AtomicUsize::new(crate::budget::MANAGED);
 static DENIED: AtomicBool = AtomicBool::new(false);
 struct Accounted;
 unsafe impl GlobalAlloc for Accounted {
@@ -47,14 +47,28 @@ pub extern "C" fn b_guard_allocation_denied() -> bool {
 }
 #[no_mangle]
 pub extern "C" fn b_guard_heap_limit(bytes: usize) {
-    LIMIT.store(bytes.min(192 * 1024 * 1024), Relaxed);
+    LIMIT.store(bytes.min(crate::budget::MANAGED), Relaxed);
 }
 pub fn can_admit(bytes: usize) -> bool {
     LIVE.load(Relaxed).saturating_add(bytes) <= LIMIT.load(Relaxed)
 }
+
+pub(super) fn restore_handled_denial(prior: bool) {
+    if !prior {
+        DENIED.store(false, Relaxed);
+    }
+}
+
+pub(super) fn finish_fallible_retry<T, E>(prior: bool, result: Result<T, E>) -> Result<T, E> {
+    if result.is_ok() {
+        restore_handled_denial(prior);
+    }
+    result
+}
+
 #[no_mangle]
 pub extern "C" fn b_guard_reset_heap_peak() {
     PEAK.store(LIVE.load(Relaxed), Relaxed);
     DENIED.store(false, Relaxed);
-    LIMIT.store(192 * 1024 * 1024, Relaxed);
+    LIMIT.store(crate::budget::MANAGED, Relaxed);
 }

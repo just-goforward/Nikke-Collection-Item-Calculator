@@ -3,26 +3,26 @@ import type { CohortTuple } from '../../shared/certifiedSupplyLaws.ts';
 import { CertifiedLimit, evidenceBudgetView, reserveTargetPayload } from '../certified/budget.ts';
 import { encode } from '../certified/game.ts';
 import { calculatePricing } from '../certified/pricing.ts';
-import { WasmKernel } from '../certified/wasmBackend.ts';
 import { payloadBytes } from '../certifiedRuntime/protocol.ts';
 import type { ServiceH14Admission } from '../serviceH14/admission.ts';
-import { createFusedEndpointSolver } from '../serviceH14/fusedEndpoint.ts';
-import { loadServiceH14Module } from '../serviceH14/loader.ts';
-import { openJointSource } from '../serviceH14/source.ts';
-import type { EndpointSolver, JointSource } from '../serviceH14/types.ts';
+import { CurrentBatchContractError } from '../serviceH14/fusedEndpoint.ts';
+import type { AdaptiveDecision } from '../serviceH14/types.ts';
 import type { ServiceH14WorkBudget } from '../serviceH14/workBudget.ts';
+import { bGuardAdaptiveDecision, bGuardAdaptivePrefixDecision, isCertifiedEarlyAdaptive } from './adaptiveDecision.ts';
 import { bGuardClaimRequired } from './binding.ts';
 import { compute1DMarginalBounds, evaluateZeroDistributionCertification } from './earlyCertification.ts';
 import {
   aggregateBGuardH14Probability, assessProbabilityAccuracy, bGuardCurrentDate, classifyProbabilityOnlyH14,
-  finalizeBGuardH14Probability, parseBGuardWire, tryOnlineEarlyCertification,
+  finalizeBGuardH14Probability, isCertifiedEarlyDecision, parseBGuardWire, type BGuardAdaptiveContext,
 } from './h14Probability.ts';
 import { loadBGuardModule } from './loader.ts';
 import { B_GUARD_PROFILE } from './profile.ts';
+import type { RescueLowerWitness } from './rescueWitness.ts';
 import {
-  B_GUARD_NUMERICAL_CONTRACT, type BGuardFuturePBound, type BGuardH14Date, type BGuardOutput, type BGuardRequest,
+  B_GUARD_NUMERICAL_CONTRACT, type BGuardEarlyCertification, type BGuardFuturePBound, type BGuardH14Date,
+  type BGuardOutput, type BGuardRequest,
 } from './types.ts';
-import { solveBGuardWasm } from './wasmBackend.ts';
+import { createBGuardRequestSession } from './wasmBackend.ts';
 
 export type BGuardLoaders = {
   readBGuardWasmBytes?: () => Promise<Uint8Array>;
@@ -59,11 +59,20 @@ export async function runBGuardRequest(request: BGuardRequest, admission: Servic
       bGuardMemoEntries: 0, h14WasmLinearBytes: 0, physicalAggregateRam: 'UNKNOWN', numericalPayloadCeiling: budget.maxManagedPayloadBytes },
   };
   const refresh = (reason: string) => {
+    delete output.adaptive;
+    delete output.diagnostics['portableToll'];
     delete output.prefixDecision;
     delete output.earlyCertification;
-    if (output.current) Object.assign(output, finalizeBGuardH14Probability({ current: output.current, plan, budget },
-      records, output.diagnostics, reason));
-    else {
+    if (output.current) {
+      const finalized = finalizeBGuardH14Probability({ current: output.current, plan, budget },
+        records, output.diagnostics, reason);
+      if (finalized.prefixDecision) {
+        const prefixAdaptive = bGuardAdaptivePrefixDecision(input, admission, records, output.current, finalized.reason,
+          evidenceBudgetView(budget));
+        if (prefixAdaptive) finalized.prefixDecision.adaptive = prefixAdaptive.verdict;
+      }
+      Object.assign(output, finalized);
+    } else {
       output.reason = reason;
       output.decision = classifyProbabilityOnlyH14(records, null, reason);
     }
@@ -73,22 +82,20 @@ export async function runBGuardRequest(request: BGuardRequest, admission: Servic
     Object.assign(output.diagnostics, { managedPayloadPeakBytes: budget.managedPayloadPeakBytes,
       managedPayloadBytes: budget.managedPayloadBytes, exactMemoEntries: budget.memoEntries, exactTransitions: budget.exactTransitions });
   };
+  let session: ReturnType<typeof createBGuardRequestSession> | undefined;
   try {
     reserveTargetPayload(budget, payloadBytes(request) + admission.retainedBytes + 6 * 1024 * 1024);
     budget.checkNumerical();
     const { pricing: tsPricing } = calculatePricing(input, admission.priors as CohortTuple<Q>, budget);
     for (const rate of tsPricing.recurringRate) parseBGuardWire(rate, budget.checkNumerical);
-    // Rust accepts one host debit, including the pricing law cache.
-    const external = budget.hostPayloadBytes - budget.managedPayloadBytes;
-    budget.setExternalPayload(0);
-    reserveTargetPayload(budget, external);
     const module = await compiled(B_GUARD_PROFILE.bGuardWasmHash, () => loadBGuardModule(loaders.readBGuardWasmBytes, budget));
     budget.checkNumerical();
     reserveTargetPayload(budget, 65_536);
-    const { current, wasmLinearBytes, heapPeakBytes, memoEntries, managedPeakBytes } = solveBGuardWasm(module, {
+    session = createBGuardRequestSession(module, budget);
+    const { current, wasmLinearBytes, heapPeakBytes, memoEntries, managedPeakBytes } = session.solveCurrent({
       model: 'B-Guard', grade: input.grade, level: input.level, exp: input.exp, stock: input.stock,
       basis: tsPricing.basisStock, rates: tsPricing.recurringRate, batchLimit: input.batchLimit ?? 10,
-    }, budget);
+    });
     Object.assign(output.diagnostics, { bGuardLinearBytes: wasmLinearBytes, bGuardHeapPeakBytes: heapPeakBytes,
       bGuardMemoEntries: memoEntries, bGuardManagedPeakBytes: managedPeakBytes });
     const p0 = fromWire(current.value.successP);
@@ -108,62 +115,115 @@ export async function runBGuardRequest(request: BGuardRequest, admission: Servic
       if (stop) refresh(stop);
       else {
         const sid = encode(input.grade, input.level, input.exp);
-        let d0Early = evaluateZeroDistributionCertification(current, p0, sid, plan);
+        const portable = request.portableTollReady === true && !!admission.portableToll;
+        const exchangeCache = new Map<number, number>();
+        const rescueCache = new Map<string, RescueLowerWitness | null>();
+        const adaptiveCtx: BGuardAdaptiveContext = {
+          input, admission, budget: evidenceBudgetView(budget), usePortable: portable, exchangeCache, rescueCache,
+        };
+        let d0Early: BGuardEarlyCertification | null = evaluateZeroDistributionCertification(current, p0, sid, plan);
+        let d0Adaptive: AdaptiveDecision | undefined;
         let marginalBounds: BGuardFuturePBound[] | null = null;
+        if (d0Early) {
+          d0Adaptive = bGuardAdaptiveDecision(input, admission, records, current, adaptiveCtx.budget, {
+            early: d0Early, usePortable: portable, exchangeCache, rescueCache,
+          });
+          if (d0Early.kind === 'p0_ceiling' && d0Adaptive !== undefined && !isCertifiedEarlyAdaptive(d0Adaptive, current)) {
+            d0Early = null;
+            d0Adaptive = undefined;
+          }
+        }
         if (!d0Early) {
-          marginalBounds = compute1DMarginalBounds(plan, admission.priors, sid, p0, evidenceBudgetView(budget));
-          if (marginalBounds) d0Early = tryOnlineEarlyCertification(records, current, marginalBounds);
+          const d0Bound: BGuardEarlyCertification = { kind: 'adaptive_d0_bound', certifiedThrough: 0 };
+          const boundAdaptive = bGuardAdaptiveDecision(input, admission, records, current, adaptiveCtx.budget, {
+            early: d0Bound, usePortable: portable, exchangeCache, rescueCache,
+          });
+          const boundCertified = isCertifiedEarlyAdaptive(boundAdaptive, current);
+          const boundBatchFull = boundCertified && (
+            boundAdaptive!.actionable === 'wait' ||
+            current.status === 'preserve' ||
+            boundAdaptive!.practicalBatchUses >= current.uses
+          );
+          if (boundBatchFull) {
+            d0Early = d0Bound;
+            d0Adaptive = boundAdaptive;
+          } else {
+            marginalBounds = compute1DMarginalBounds(plan, admission.priors, sid, p0, adaptiveCtx.budget);
+            if (marginalBounds) {
+              const envelope: BGuardEarlyCertification = {
+                kind: 'marginal_1d_envelope', certifiedThrough: 0, futurePBounds: marginalBounds,
+              };
+              const envAdaptive = bGuardAdaptiveDecision(input, admission, records, current, adaptiveCtx.budget, {
+                early: envelope, usePortable: portable, exchangeCache, rescueCache,
+              });
+              if (envAdaptive !== undefined) {
+                if (isCertifiedEarlyAdaptive(envAdaptive, current)) {
+                  d0Early = envelope;
+                  d0Adaptive = envAdaptive;
+                }
+              } else if (isCertifiedEarlyDecision(classifyProbabilityOnlyH14(records, current, null, envelope))) {
+                d0Early = envelope;
+              }
+            }
+            if (!d0Early && boundCertified) {
+              d0Early = d0Bound;
+              d0Adaptive = boundAdaptive;
+            }
+          }
         }
         if (d0Early) {
           delete output.prefixDecision;
           const result = finalizeBGuardH14Probability({ current, plan, budget }, records, output.diagnostics, null, d0Early);
           Object.assign(output, result, { diagnostics: { ...output.diagnostics, ...result.diagnostics } });
-          if (result.reason === null && result.accuracy.practical && result.earlyCertification !== undefined) output.status = 'complete';
+          if (result.reason === null && result.accuracy.practical && result.earlyCertification !== undefined) {
+            output.status = 'complete';
+            if (d0Adaptive) {
+              output.adaptive = d0Adaptive;
+              if (portable) output.diagnostics['portableToll'] = true;
+            }
+          }
         } else {
-          // Dropping the first instance does not guarantee reclamation of its linear memory.
-          reserveTargetPayload(budget, wasmLinearBytes);
-          budget.checkNumerical();
-          const h14 = await compiled(B_GUARD_PROFILE.h14WasmHash, () => loadServiceH14Module(loaders.readH14WasmBytes, budget));
           budget.checkNumerical();
           output.diagnostics['h14Loaded'] = true;
-          const kernel = new WasmKernel(h14, budget);
-          let endpoints: EndpointSolver | undefined, source: JointSource | undefined;
+          const { endpoints, source } = session.openH14(input, sid, admission.priors, plan, tsPricing.recurringRate);
           try {
-            const pricing = kernel.prepare(input, sid, admission.priors);
-            if (!tsPricing.recurringRate.every((rate, k) => rate.numerator === pricing.recurringRate[k]?.numerator &&
-                rate.denominator === pricing.recurringRate[k]?.denominator)) throw new Error('b_guard_rate_parity_mismatch');
-            kernel.initialize(pricing.weights.map(fromWire) as [Q, Q, Q]);
-            // The joint source requires the fused Engine's own Current request.
-            const primary = kernel.current(sid, input).value.successP;
-            if (primary.numerator !== current.value.successP.numerator || primary.denominator !== current.value.successP.denominator)
-              throw new Error('b_guard_primary_p_mismatch');
-            endpoints = createFusedEndpointSolver(kernel, sid, plan.maxUnits);
-            source = openJointSource(kernel, plan);
-            const result = aggregateBGuardH14Probability({ sid, current, p0, budget, endpoints, plan }, source, records, marginalBounds);
+            const result = aggregateBGuardH14Probability(
+              { sid, current, p0, budget, endpoints, plan }, source, records, marginalBounds, adaptiveCtx,
+            );
             Object.assign(output, result, { diagnostics: { ...output.diagnostics, ...result.diagnostics } });
             if (result.reason === null && result.accuracy.practical &&
-                (records.length === 15 || result.earlyCertification !== undefined)) output.status = 'complete';
-          } finally {
-            try {
-              output.diagnostics['h14WasmLinearBytes'] = kernel.memoryBytes;
-              Object.assign(output.diagnostics, endpoints?.diagnostics());
-            } finally {
-              try { source?.dispose(); }
-              finally {
-                try { endpoints?.dispose(); }
-                finally { try { kernel.finishSourceRequest(); } finally { kernel.dispose(); } }
+                (records.length === 15 || result.earlyCertification !== undefined)) {
+              output.status = 'complete';
+              const finalAdaptive = bGuardAdaptiveDecision(input, admission, records, current, evidenceBudgetView(budget), {
+                early: result.earlyCertification, usePortable: portable, exchangeCache, rescueCache,
+              });
+              if (finalAdaptive) {
+                output.adaptive = finalAdaptive;
+                if (portable) output.diagnostics['portableToll'] = true;
               }
+            } else if (output.prefixDecision) {
+              const prefixAdaptive = bGuardAdaptivePrefixDecision(input, admission, records, current, output.reason,
+                evidenceBudgetView(budget), exchangeCache, rescueCache);
+              if (prefixAdaptive) output.prefixDecision.adaptive = prefixAdaptive.verdict;
             }
+          } finally {
+            Object.assign(output.diagnostics, endpoints.diagnostics());
+            source.dispose();
+            endpoints.dispose();
           }
         }
       }
     }
     budget.beginFinalization();
   } catch (error) {
+    if (error instanceof CurrentBatchContractError) throw error;
     if (!(error instanceof CertifiedLimit)) throw error;
     budget.beginFinalization();
     output.status = 'incomplete';
     refresh(error.reason);
+  } finally {
+    if (session && output.diagnostics['h14Loaded']) output.diagnostics['h14WasmLinearBytes'] = session.memoryBytes;
+    session?.dispose();
   }
   diagnostics();
   return output;

@@ -26,7 +26,7 @@ import {
   type BGuardReceipt,
 } from "./types.ts";
 import { bGuardUiInput, createBGuardUiAdapter } from "./uiAdapter.ts";
-import { bGuardViews, bGuardWaitDays, projectBGuardResult, type BGuardCertifiedResult } from "./uiPresentation.ts";
+import { bGuardViews, bGuardWaitAt, bGuardWaitDays, projectBGuardResult, type BGuardCertifiedResult } from "./uiPresentation.ts";
 import {
   presentedWait,
   serviceCertifiedViews,
@@ -850,5 +850,131 @@ describe("B-Guard Phase 3b UI presentation and adapter", () => {
       vi.doUnmock("../lib/rootCandidate");
       vi.resetModules();
     }
+  });
+
+  test("Plan B adaptive UI distinguishes noBenefit, smallBenefit, noMaterialBenefit, benefitUncertain, exact nextAt wait, and conditional-progress for p0=0", () => {
+    const nextAt = "2026-10-14T20:00:00.000Z";
+    const noBenefitOut = makeOutput({
+      records: makeRecords(1),
+      earlyCertification: { kind: "adaptive_d0_bound", certifiedThrough: 0 },
+      adaptive: {
+        mathematical: "use_now",
+        actionable: "no_material_wait",
+        firstKit: "blue",
+        practicalFirstKit: null,
+        practicalBatchUses: 2,
+        nextDay: 1,
+        nextAt,
+        delta: { lower: -0.005, upper: -0.001 },
+      },
+    });
+    const noBenefitOutcome = projectBGuardResult(BASE_INPUT, noBenefitOut, true, "2026-10-13T08:00:00.000Z");
+    const noBenefitViews = bGuardViews(BASE_INPUT, noBenefitOutcome.result.certified, noBenefitOut);
+    assert.equal(noBenefitViews.result.type, "recommendation");
+    assert.equal(noBenefitViews.result.conditionalAction, undefined);
+    assert.equal(noBenefitViews.detail.type, "metrics");
+    assert.deepEqual(noBenefitViews.detail.waitingLabel, { key: "detail.wait.noBenefit" });
+
+    const smallBenefitOut = makeOutput({
+      adaptive: {
+        mathematical: "wait",
+        actionable: "no_material_wait",
+        firstKit: null,
+        practicalFirstKit: "blue",
+        practicalBatchUses: 2,
+        nextDay: 1,
+        nextAt,
+        delta: { lower: 0.0005, upper: 0.002 },
+      },
+    });
+    const smallBenefitOutcome = projectBGuardResult(BASE_INPUT, smallBenefitOut, true, "2026-10-13T08:00:00.000Z");
+    const smallBenefitViews = bGuardViews(BASE_INPUT, smallBenefitOutcome.result.certified, smallBenefitOut);
+    assert.equal(smallBenefitViews.detail.type, "metrics");
+    assert.deepEqual(smallBenefitViews.detail.waitingLabel, { key: "detail.wait.smallBenefit" });
+
+    const uncertainOut = makeOutput({
+      adaptive: {
+        mathematical: "unresolved",
+        actionable: "unresolved",
+        firstKit: null,
+        practicalFirstKit: null,
+        practicalBatchUses: 0,
+        nextDay: 1,
+        nextAt,
+        delta: { lower: -0.001, upper: 0.004 },
+      },
+    });
+    const uncertainOutcome = projectBGuardResult(BASE_INPUT, uncertainOut, true, "2026-10-13T08:00:00.000Z");
+    const uncertainViews = bGuardViews(BASE_INPUT, uncertainOutcome.result.certified, uncertainOut);
+    assert.equal(uncertainViews.result.type, "recommendation");
+    assert.equal(uncertainViews.result.conditionalAction, true);
+    assert.equal(uncertainViews.detail.type, "metrics");
+    assert.deepEqual(uncertainViews.detail.waitingLabel, { key: "detail.wait.benefitUncertain" });
+
+    const waitAdaptiveOut = makeOutput({
+      records: makeRecords(3),
+      earlyCertification: { kind: "online_tail_bound", certifiedThrough: 2 },
+      decision: {
+        status: "unresolved",
+        day: null,
+        waitCertified: false,
+        candidateDays: [1, 2],
+        maxW: { estimate: 0.01, lower: 0.004, upper: 0.02 },
+        horizon: 14,
+        reason: "argmax_day_unresolved",
+      },
+      adaptive: {
+        mathematical: "wait",
+        actionable: "wait",
+        firstKit: null,
+        practicalFirstKit: null,
+        practicalBatchUses: 0,
+        nextDay: 1,
+        nextAt,
+        delta: { lower: 0.015, upper: 0.05 },
+      },
+    });
+    const waitOutcome = projectBGuardResult(BASE_INPUT, waitAdaptiveOut, true, "2026-10-13T08:00:00.000Z");
+    assert.equal(bGuardWaitDays(waitOutcome.result.certified, waitAdaptiveOut), 1);
+    assert.equal(bGuardWaitAt(waitOutcome.result.certified, waitAdaptiveOut), nextAt);
+    const waitViews = bGuardViews(BASE_INPUT, waitOutcome.result.certified, waitAdaptiveOut);
+    assert.equal(waitViews.detail.type, "metrics");
+    assert.equal(waitViews.detail.recommendedWaitDays, 1);
+    assert.equal(waitViews.detail.recommendedWaitAt, nextAt);
+    assert.deepEqual(waitViews.detail.waitingLabel, { key: "detail.wait.nextSupply" });
+
+    const preserveProgressOut = makeOutput({
+      current: makeCurrent({
+        status: "preserve",
+        kit: null,
+        optimalActionMask: 0,
+        uses: 0,
+        pieces: 0,
+        value: {
+          ...makeCurrent().value,
+          successP: ZERO,
+          expectedTotalConsumptionC: ZERO,
+          depletionRiskD: ZERO,
+          display: { successP: 0, expectedTotalConsumptionC: 0, depletionRiskD: 0 },
+        },
+      }),
+      adaptive: {
+        mathematical: "wait",
+        actionable: "wait",
+        firstKit: null,
+        practicalFirstKit: null,
+        practicalBatchUses: 0,
+        nextDay: 1,
+        nextAt,
+        delta: { lower: 0.1, upper: 0.2 },
+      },
+    });
+    const preserveOutcome = projectBGuardResult(BASE_INPUT, preserveProgressOut, true, "2026-10-13T08:00:00.000Z");
+    const preserveViews = bGuardViews(BASE_INPUT, preserveOutcome.result.certified, preserveProgressOut);
+    assert.equal(preserveViews.result.type, "recommendation");
+    assert.equal(preserveViews.result.count, 1);
+    assert.equal(preserveViews.result.conditionalAction, true);
+    assert.equal(preserveViews.detail.type, "metrics");
+    assert.equal(preserveViews.detail.recommendedWaitDays, 1);
   });
 });

@@ -11,6 +11,7 @@ import type { CertifiedEvidenceBudget, Triple } from '../certified/types.ts';
 import type { ServiceH14Admission } from '../serviceH14/admission.ts';
 import { rationalBound } from '../serviceH14/numeric.ts';
 import type { Bound, JointSource } from '../serviceH14/types.ts';
+import { prepareH14Fixture } from './h14TestFixture.ts';
 import { B_GUARD_NATIVE_PIN, B_GUARD_PROFILE } from './profile.ts';
 import type { BGuardCurrent, BGuardH14Date, BGuardInput, BGuardOutput, BGuardRequest } from './types.ts';
 
@@ -26,11 +27,9 @@ const bundle = await build({
     export * from './binding.ts';
     export * from './controller.ts';
     export * from '../certified/budget.ts';
-    export * from '../certified/wasmBackend.ts';
-    export * from '../serviceH14/fusedEndpoint.ts';
+    export * from './wasmBackend.ts';
+    export * from './loader.ts';
     export * from '../serviceH14/sourcePlan.ts';
-    export * from '../serviceH14/source.ts';
-    export * from '../serviceH14/loader.ts';
     export * from '../serviceH14/workBudget.ts';
   ` },
   bundle: true, platform: 'node', format: 'esm', write: false,
@@ -38,12 +37,11 @@ const bundle = await build({
 });
 const {
   createCertifiedForecastIdentity, aggregateBGuardH14Probability, bGuardCurrentDate, classifyProbabilityOnlyH14, classifyProbabilityPrefixH14,
-  computeWBound, assertBGuardOutput, runBGuardRequest, CertifiedLimit, WorkBudget, WasmKernel,
-  createFusedEndpointSolver, prepareJointSourcePlan, openJointSource, loadServiceH14Module, SERVICE_H14_NATIVE_PIN, ServiceH14WorkBudget,
+  computeWBound, assertBGuardOutput, runBGuardRequest, CertifiedLimit, WorkBudget,
+  createBGuardRequestSession, prepareJointSourcePlan, loadBGuardModule, ServiceH14WorkBudget,
 }: typeof import('../../shared/certifiedForecastIdentity.ts') & typeof import('./h14Probability.ts') & typeof import('./binding.ts') & typeof import('./controller.ts')
-  & typeof import('../certified/budget.ts') & typeof import('../certified/wasmBackend.ts')
-  & typeof import('../serviceH14/fusedEndpoint.ts') & typeof import('../serviceH14/sourcePlan.ts')
-  & typeof import('../serviceH14/source.ts') & typeof import('../serviceH14/loader.ts') & typeof import('../serviceH14/workBudget.ts') =
+  & typeof import('../certified/budget.ts') & typeof import('./wasmBackend.ts')
+  & typeof import('../serviceH14/sourcePlan.ts') & typeof import('./loader.ts') & typeof import('../serviceH14/workBudget.ts') =
   await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0]!.contents).toString('base64')}`);
 
 const zero = toWire(q(0)), one = toWire(q(1)), ten = toWire(q(10));
@@ -165,8 +163,9 @@ const base = buildCertifiedSupplySnapshot({
 });
 const loaders = {
   readBGuardWasmBytes: () => readFile(new URL(B_GUARD_NATIVE_PIN.relativePath, import.meta.url)),
-  readH14WasmBytes: () => readFile(`public${SERVICE_H14_NATIVE_PIN.assetPath}`),
+  readH14WasmBytes: async () => { throw new Error('unexpected_second_wasm'); },
 };
+const module = await loadBGuardModule(loaders.readBGuardWasmBytes);
 type Arrival = [hours: number, bluePieces: number];
 async function scenario(stock: Triple, arrivals: Arrival[], level = 14) {
   const input: BGuardInput = {
@@ -264,12 +263,8 @@ async function stream(failure: 'ack' | 'binding') {
   const { request: { input }, admission: { priors, plan }, checkpoint } = await scenario([10, 0, 0], [[24, 10]]);
   const { sid } = plan, current = checkpoint.current!, p0 = fromWire(current.value.successP);
   const budget = new ServiceH14WorkBudget(input, {}, performance.now());
-  const kernel = new WasmKernel(await loadServiceH14Module(loaders.readH14WasmBytes), budget);
-  const pricing = kernel.prepare(input, sid, priors);
-  kernel.initialize(pricing.weights.map(fromWire) as [Q, Q, Q]);
-  kernel.current(sid, input);
-  const endpoints = createFusedEndpointSolver(kernel, sid, plan.maxUnits);
-  const source = openJointSource(kernel, plan);
+  const session = createBGuardRequestSession(module, budget);
+  const { endpoints, source } = prepareH14Fixture(session, input, priors, plan);
   const baseline = budget.managedPayloadBytes;
   let acknowledged = 0, committed = 0;
   const interrupted: JointSource = {
@@ -300,8 +295,7 @@ async function stream(failure: 'ack' | 'binding') {
   } finally {
     source.dispose();
     endpoints.dispose();
-    kernel.finishSourceRequest();
-    kernel.dispose();
+    session.dispose();
   }
 }
 
@@ -355,6 +349,14 @@ async function stochasticScenario(stock: Triple, level = 14) {
 }
 
 const valid = await stochasticScenario([10, 0, 0]);
+test('H14 preparation rejects recurring rates that disagree with D0 pricing', () => {
+  const { request: { input }, admission: { priors, plan } } = valid;
+  const session = createBGuardRequestSession(module, new ServiceH14WorkBudget(input, {}, performance.now()));
+  try {
+    assert.throws(() => prepareH14Fixture(session, input, priors, plan, [zero, zero, zero]), /b_guard_rate_parity_mismatch/);
+  } finally { session.dispose(); }
+});
+
 function audit(output: BGuardOutput, mode: 'current' | 'final', budget: CertifiedEvidenceBudget = new WorkBudget({}, performance.now())) {
   assertBGuardOutput(output, { ...valid.request, deadlineAt: Date.now() + 15_000 }, valid.admission, mode, budget);
 }
@@ -438,19 +440,14 @@ test('output audit rejects forged earlyCertification claims across all variants'
 });
 
 test('H14 aggregator preserves exact rational D1/D2 receipt-cutoff probabilities when streamed directly', async () => {
-  const h14Module = await loadServiceH14Module(loaders.readH14WasmBytes);
   const runDirectH14 = async (stock: Triple, arrivals: Arrival[]) => {
     const { request: { input }, admission: { priors, plan }, output } = await scenario(stock, arrivals);
     const sid = encode(input.grade, input.level, 0);
     const budget = new ServiceH14WorkBudget(input, {}, performance.now());
-    const kernel = new WasmKernel(h14Module, budget);
+    const session = createBGuardRequestSession(module, budget);
     try {
-      const pricing = kernel.prepare(input, sid, priors);
-      kernel.initialize(pricing.weights.map(fromWire) as [Q, Q, Q]);
-      kernel.current(sid, input);
+      const { endpoints, source } = prepareH14Fixture(session, input, priors, plan);
       const p0 = fromWire(output.current!.value.successP);
-      const endpoints = createFusedEndpointSolver(kernel, sid, plan.maxUnits);
-      const source = openJointSource(kernel, plan);
       try {
         return aggregateBGuardH14Probability(
           { sid, current: output.current!, p0, budget, endpoints, plan },
@@ -463,8 +460,7 @@ test('H14 aggregator preserves exact rational D1/D2 receipt-cutoff probabilities
         endpoints.dispose();
       }
     } finally {
-      kernel.finishSourceRequest();
-      kernel.dispose();
+      session.dispose();
     }
   };
 

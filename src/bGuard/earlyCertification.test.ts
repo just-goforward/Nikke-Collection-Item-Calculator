@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { test as nodeTest } from 'node:test';
-import { fromWire, type Q } from '../../shared/certifiedRational.ts';
+import { fromWire } from '../../shared/certifiedRational.ts';
 import {
   buildCertifiedSupplySnapshot, certifiedCohortWeights, isCertifiedEventClaimable, type CertifiedSupplySnapshot,
 } from '../../shared/certifiedSupply.ts';
@@ -11,6 +11,7 @@ import { gameDayKey } from '../../shared/gameDay.ts';
 import { encode } from '../certified/game.ts';
 import type { Triple } from '../certified/types.ts';
 import type { ServiceH14Admission } from '../serviceH14/admission.ts';
+import { prepareH14Fixture } from './h14TestFixture.ts';
 import { B_GUARD_NATIVE_PIN, B_GUARD_PROFILE } from './profile.ts';
 import type { BGuardFuturePBound, BGuardInput, BGuardRequest } from './types.ts';
 
@@ -21,36 +22,37 @@ const { build }: typeof import('esbuild') = createRequire(import.meta.url)('esbu
 const bundle = await build({
   stdin: { resolveDir: import.meta.dirname, contents: `
     export * from '../../shared/certifiedForecastIdentity.ts';
+    export * from './adaptiveDecision.ts';
     export * from './earlyCertification.ts';
     export * from './h14Probability.ts';
     export * from './binding.ts';
     export * from './controller.ts';
     export * from '../certified/budget.ts';
-    export * from '../certified/wasmBackend.ts';
+    export * from './wasmBackend.ts';
+    export * from './loader.ts';
     export * from '../serviceH14/fusedEndpoint.ts';
     export * from '../serviceH14/numeric.ts';
     export * from '../serviceH14/sourcePlan.ts';
-    export * from '../serviceH14/source.ts';
-    export * from '../serviceH14/loader.ts';
     export * from '../serviceH14/workBudget.ts';
   ` },
   bundle: true, platform: 'node', format: 'esm', write: false,
   footer: { js: '//# sourceURL=b-guard-early-certification.mjs' },
 });
 const {
-  createCertifiedForecastIdentity, compute1DMarginalBounds,
-  assertBGuardOutput, runBGuardRequest, WorkBudget, WasmKernel, createFusedEndpointSolver, withEndpointBatch,
-  down, up, prepareJointSourcePlan, openJointSource, loadServiceH14Module, SERVICE_H14_NATIVE_PIN, ServiceH14WorkBudget,
-}: typeof import('../../shared/certifiedForecastIdentity.ts') & typeof import('./earlyCertification.ts')
+  createCertifiedForecastIdentity,
+  bGuardAdaptiveDecision, compute1DMarginalBounds, bGuardCurrentDate,
+  assertBGuardOutput, runBGuardRequest, WorkBudget, createBGuardRequestSession, withEndpointBatch,
+  down, up, prepareJointSourcePlan, loadBGuardModule, ServiceH14WorkBudget,
+}: typeof import('../../shared/certifiedForecastIdentity.ts')
+  & typeof import('./adaptiveDecision.ts') & typeof import('./earlyCertification.ts')
   & typeof import('./h14Probability.ts') & typeof import('./binding.ts') & typeof import('./controller.ts')
-  & typeof import('../certified/budget.ts') & typeof import('../certified/wasmBackend.ts')
+  & typeof import('../certified/budget.ts') & typeof import('./wasmBackend.ts')
   & typeof import('../serviceH14/fusedEndpoint.ts') & typeof import('../serviceH14/numeric.ts') & typeof import('../serviceH14/sourcePlan.ts')
-  & typeof import('../serviceH14/source.ts') & typeof import('../serviceH14/loader.ts') & typeof import('../serviceH14/workBudget.ts') =
+  & typeof import('./loader.ts') & typeof import('../serviceH14/workBudget.ts') =
   await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0]!.contents).toString('base64')}`);
 
 const loaders = {
   readBGuardWasmBytes: () => readFile(new URL(B_GUARD_NATIVE_PIN.relativePath, import.meta.url)),
-  readH14WasmBytes: () => readFile(`public${SERVICE_H14_NATIVE_PIN.assetPath}`),
 };
 
 const asOf = '2026-10-13T08:00:00.000Z';
@@ -94,7 +96,7 @@ async function runCase(grade: 'R' | 'SR', level: number, stock: Triple, snapshot
   return { input, request, admission, output };
 }
 
-test('R0 [400, 250, 50] certifies use_now at D0 via p0_ceiling without loading H14 WASM', async () => {
+test('R0 [400, 250, 50] certifies use_now at D0 via p0_ceiling without preparing H14', async () => {
   const { output } = await runCase('R', 0, [400, 250, 50], buildSnapshot(2));
   assert.equal(output.status, 'complete');
   assert.equal(output.decision.status, 'use_now');
@@ -106,7 +108,7 @@ test('R0 [400, 250, 50] certifies use_now at D0 via p0_ceiling without loading H
   assert.equal(output.diagnostics['h14WasmLinearBytes'], 0);
 });
 
-test('zero_gain_support and unreachable_support certify at D0 without loading H14 WASM', async () => {
+test('zero_gain_support and unreachable_support certify at D0 without preparing H14', async () => {
   const emptyBase = buildCertifiedSupplySnapshot({
     asOf, revision: 'no-events', sourceHash: 'f'.repeat(64), soloPeriods: [], collaborationPeriods: [], sourceStatus: 'healthy',
   });
@@ -168,7 +170,7 @@ const soundnessCases: { grade: 'R' | 'SR'; level: number; stock: Triple; soloDay
   { grade: 'SR', level: 10, stock: [100, 50, 10], soloDays: 0 },
   { grade: 'R', level: 10, stock: [150, 80, 20], soloDays: 2 },
 ];
-const sharedH14Module = await loadServiceH14Module(loaders.readH14WasmBytes);
+const module = await loadBGuardModule(loaders.readBGuardWasmBytes);
 for (const tc of soundnessCases) {
   test(`1D marginal Union Bound encloses exact H14 probabilities for ${tc.grade}${tc.level} solo=${tc.soloDays}d`, async () => {
     const snap = buildSnapshot(tc.soloDays);
@@ -183,16 +185,12 @@ for (const tc of soundnessCases) {
     const planBudget = new WorkBudget({}, performance.now());
     const plan = await prepareJointSourcePlan(input, forecastIdentity, sid, priors, planBudget);
     const budget = new ServiceH14WorkBudget(input, {}, performance.now());
-    const kernel = new WasmKernel(sharedH14Module, budget);
+    const session = createBGuardRequestSession(module, budget);
     try {
-      const pricing = kernel.prepare(input, sid, priors);
-      kernel.initialize(pricing.weights.map(fromWire) as [Q, Q, Q]);
-      const exactCurrent = kernel.current(sid, input);
-      const p0 = fromWire(exactCurrent.value.successP);
+      const { current, endpoints, source } = prepareH14Fixture(session, input, priors, plan);
+      const p0 = fromWire(current.value.successP);
       const bounds: BGuardFuturePBound[] | null = compute1DMarginalBounds(plan, priors, sid, p0, new WorkBudget({}, performance.now()));
       assert.ok(bounds && bounds.length === 14);
-      const endpoints = createFusedEndpointSolver(kernel, sid, plan.maxUnits);
-      const source = openJointSource(kernel, plan);
       try {
         // Consume every H14 date D1..D14 directly (no early stop) so all 14 bounds are verified.
         let currentDay = 0;
@@ -252,8 +250,7 @@ for (const tc of soundnessCases) {
         endpoints.dispose();
       }
     } finally {
-      kernel.finishSourceRequest();
-      kernel.dispose();
+      session.dispose();
     }
   });
 }
@@ -278,3 +275,129 @@ test('compute1DMarginalBounds releases attempted budget reservations when reserv
   assert.throws(() => compute1DMarginalBounds(plan, priors, sid, { n: 0n, d: 1n }, tight2), /managed_payload_ceiling/);
   assert.equal(tight2.managedPayloadBytes, 0);
 });
+
+const adaptiveParityCases: { label: string; grade: 'R' | 'SR'; level: number; stock: Triple; soloDays: number }[] = [
+  { label: 'SR14 [40,20,0] quiet', grade: 'SR', level: 14, stock: [40, 20, 0], soloDays: 0 },
+  { label: 'SR13 [100,60,20] quiet (p0_ceiling)', grade: 'SR', level: 13, stock: [100, 60, 20], soloDays: 0 },
+  { label: 'SR13 [10,0,0] solo2d', grade: 'SR', level: 13, stock: [10, 0, 0], soloDays: 2 },
+  { label: 'SR10 [20,10,0] solo2d', grade: 'SR', level: 10, stock: [20, 10, 0], soloDays: 2 },
+  { label: 'R0 [0,0,10] solo2d preserve p0=0', grade: 'R', level: 0, stock: [0, 0, 10], soloDays: 2 },
+];
+
+for (const tc of adaptiveParityCases) {
+  test(`early-certified B-Guard adaptiveDecision encloses and agrees with full 15-day H14 (${tc.label})`, async () => {
+    const admittedPublication = {
+      pointer: { statement: '{}', signature: '' },
+      artifact: { candidate: '{}', authorization: { statement: '{}', signature: '' } },
+    };
+    const snap = buildSnapshot(tc.soloDays);
+    const input: BGuardInput = {
+      grade: tc.grade, level: tc.level, exp: 0, stock: tc.stock, asOf, snapshot: snap,
+      forecastPublication: admittedPublication,
+      receivedEventIds: snap.events.filter(e => isCertifiedEventClaimable(snap, e, asOf)).map(e => e.id),
+      computeWaiting: true, computeMinimumWait: false, batchLimit: 15, riskSummary: true,
+    };
+    const fi = await createCertifiedForecastIdentity(snap);
+    const priors = certifiedCohortWeights(undefined, snap.version);
+    const sid = encode(input.grade, input.level, 0);
+    const plan = await prepareJointSourcePlan(input, fi, sid, priors, new WorkBudget({}, performance.now()));
+    const admission: ServiceH14Admission = {
+      inputSha256: createHash('sha256').update(JSON.stringify(input)).digest('hex'),
+      forecastIdentity: fi, priors, plan, retainedBytes: 65_536, release() {},
+    };
+    const request: BGuardRequest = {
+      type: 'calculate', id: 1, generation: 1, sessionId: `planb-parity-${tc.label}`,
+      input, inputSha256: admission.inputSha256, forecastIdentity: fi,
+      profile: B_GUARD_PROFILE, deadlineAt: Date.now() + 60_000,
+    };
+    const out = await runBGuardRequest(request, admission, new ServiceH14WorkBudget(input, {}, performance.now()), undefined, loaders);
+    assert.equal(out.status, 'complete', `${tc.label}: ${out.reason}`);
+    assert.ok(out.adaptive !== undefined, `${tc.label}: adaptive must be present`);
+    assertBGuardOutput(out, request, admission, 'final', new WorkBudget({}, performance.now()));
+
+    // Force full 15-day H14 stream (disabling early stop) to verify interval enclosure & decision parity.
+    const budget = new ServiceH14WorkBudget(input, {}, performance.now());
+    const session = createBGuardRequestSession(module, budget);
+    try {
+      const { current, endpoints, source } = prepareH14Fixture(session, input, priors, plan);
+      assert.deepEqual(current, out.current);
+      const p0 = fromWire(current.value.successP);
+      try {
+        const kit = current.status === 'use_certified' ? current.kit : null;
+        const axis = ['blue', 'purple', 'yellow'].indexOf(kit ?? '');
+        const fullRecords = [bGuardCurrentDate(current, p0, plan.dates[0]!.prefixKey)];
+        let day = 0, expectedRows = 0, datePrunedMass = 0, pSum = 0, pLo = 0, pHi = 0, mSum = 0, mLo = 0, mHi = 0, massSum = 0, massLo = 0, massHi = 0, done = false;
+        while (!done) {
+          const read = source.read(event => {
+            if (event.kind === 'error') throw new Error(`oracle_source_error:${event.reason}`);
+            if (event.kind === 'done') { done = true; return; }
+            if (event.kind === 'date_begin') { day = event.day; return; }
+            if (event.kind === 'mixture_begin') { expectedRows = event.rowCount; datePrunedMass = pSum = pLo = pHi = mSum = mLo = mHi = massSum = massLo = massHi = 0; return; }
+            if (event.kind === 'rows') {
+              const units: Triple[] = [], masses: number[] = [];
+              for (const r of event.rows) {
+                const nextPruned = up(datePrunedMass + r.mass);
+                if (nextPruned <= 1e-6) { datePrunedMass = nextPruned; continue; }
+                units.push(r.units);
+                masses.push(r.mass);
+              }
+              if (units.length) withEndpointBatch(endpoints, units, rows => {
+                const regrets = kit ? endpoints.batchRegrets(units, day, axis, current.uses, plan.dates[day]!.thresholdTicks) : null;
+                for (let i = 0; i < rows.length; i++) {
+                  const w = masses[i]!, p = rows[i]!.p;
+                  pSum += w * p.estimate; pLo = down(pLo + down(w * p.lower)); pHi = up(pHi + up(w * p.upper));
+                  if (regrets) {
+                    const r = regrets[i]!, rMass = r.above === null ? 0.5 : r.above ? 1 : 0;
+                    mSum += w * ((r.lower + r.upper) / 2); mLo = down(mLo + down(w * r.lower)); mHi = up(mHi + up(w * r.upper));
+                    massSum += w * rMass; massLo = down(massLo + down(w * (r.above === true ? 1 : 0))); massHi = up(massHi + up(w * (r.above === false ? 0 : 1)));
+                  }
+                }
+              });
+              return;
+            }
+            if (event.kind === 'date_end') {
+              const nu = up((8 * expectedRows + 64) * 2 ** -53);
+              const gamma = up(nu / down(1 - nu));
+              const datePlan = plan.dates[day]!;
+              const slack = up(up(datePlan.sourceL1Upper + 1e-6) + gamma);
+              const mk = (s: number, l: number, h: number) => {
+                const lo = Math.max(0, down(l - slack)), hi = Math.min(1, up(h + slack));
+                return { estimate: Math.max(lo, Math.min(hi, s)), lower: lo, upper: hi };
+              };
+              const p = mk(pSum, pLo, pHi);
+              fullRecords.push({
+                day, prefixKey: datePlan.prefixKey, equalityKey: null, p,
+                w: { estimate: 0, lower: 0, upper: 0 },
+                risk: { meanSuccessP: p, insufficientGainMass: p, noFurtherWaitCertifiedMass: p, renewedWaitUpperBound: p },
+                ...(kit ? {
+                  batchEvidence: {
+                    thresholdTicks: datePlan.thresholdTicks, day, prefixKey: datePlan.prefixKey,
+                    kit, uses: current.uses, mean: mk(mSum, mLo, mHi), mass: mk(massSum, massLo, massHi),
+                  },
+                } : {}),
+              });
+              source.ackDate(day);
+            }
+          });
+          if (read === 'done' && !done) throw new Error('oracle_unexpected_eof');
+        }
+        assert.equal(fullRecords.length, 15);
+        const fullAdaptive = bGuardAdaptiveDecision(input, admission, fullRecords, current, new WorkBudget({}, performance.now()));
+        assert.ok(fullAdaptive !== undefined, `${tc.label}: full adaptive missing`);
+        assert.equal(out.adaptive.actionable, fullAdaptive.actionable, `${tc.label}: actionable mismatch`);
+        assert.ok(out.adaptive.delta.lower <= fullAdaptive.delta.lower + 1e-15, `${tc.label}: lower enclosure violated`);
+        assert.ok(out.adaptive.delta.upper + 1e-15 >= fullAdaptive.delta.upper, `${tc.label}: upper enclosure violated`);
+        if (out.adaptive.actionable === 'wait') {
+          assert.equal(out.adaptive.mathematical, 'wait');
+          assert.equal(out.adaptive.nextDay, fullAdaptive.nextDay);
+          assert.equal(out.adaptive.nextAt, fullAdaptive.nextAt);
+        }
+      } finally {
+        source.dispose();
+        endpoints.dispose();
+      }
+    } finally {
+      session.dispose();
+    }
+  });
+}
