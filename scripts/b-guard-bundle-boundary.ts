@@ -111,7 +111,7 @@ type Chunk = {
 };
 
 function forbiddenInitialModule(id: string): boolean {
-  return /(?:^|\/)(?:src\/(?:certified|certifiedRuntime|certifiedUi)\/|src\/bGuard\/(?!(?:uiPresentation|uiPresentationBridge|uiHook|types)\.ts$)|src\/serviceH14\/(?!(?:presentation|deadline)\.ts$)|src\/lib\/certifiedForecast[^/]*\.[^/]+|shared\/certified[^/]*\.[^/]+|shared\/generated\/certified[^/]*\.[^/]+)/.test(
+  return /(?:^|\/)(?:src\/(?:certified|certifiedRuntime|certifiedUi)\/|src\/bGuard\/(?!(?:uiPresentation|uiPresentationBridge|uiHook|disabledOutcomePort|types)\.ts$)|src\/serviceH14\/(?!(?:presentation|deadline)\.ts$)|src\/lib\/certifiedForecast[^/]*\.[^/]+|shared\/certified[^/]*\.[^/]+|shared\/generated\/certified[^/]*\.[^/]+)/.test(
     id.replaceAll("\\", "/"),
   );
 }

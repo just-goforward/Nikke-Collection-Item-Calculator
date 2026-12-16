@@ -5,7 +5,13 @@ import { LEGAL_CHROME } from "../shared/legal/chrome.ts";
 import { LICENSES } from "../shared/legal/licenses.ts";
 import { PRIVACY_POLICY } from "../shared/legal/privacy.ts";
 import { TERMS_OF_SERVICE } from "../shared/legal/terms.ts";
-import type { LegalBlock, LegalDocument, LegalSection, LegalText } from "../shared/legal/types.ts";
+import type {
+  LegalBlock,
+  LegalDocument,
+  LegalSection,
+  LegalText,
+  LocalizedLegalDocument,
+} from "../shared/legal/types.ts";
 import {
   SITE_LEGAL_PAGES,
   SITE_LOCALE_ORDER,
@@ -120,8 +126,12 @@ function renderRustCrates(
   return `${tableRegion(heading, table)}\n${texts}`;
 }
 
-function legalDocument(page: SiteLegalPage, locale: SiteLocale): LegalDocument {
-  if (page === "privacy") return PRIVACY_POLICY[locale];
+function legalDocument(
+  page: SiteLegalPage,
+  locale: SiteLocale,
+  privacyPolicy: LocalizedLegalDocument = PRIVACY_POLICY,
+): LegalDocument {
+  if (page === "privacy") return privacyPolicy[locale];
   if (page === "terms") return TERMS_OF_SERVICE[locale];
   return LICENSES[locale].document;
 }
@@ -165,9 +175,14 @@ mark.placeholder{background:#ffe08a;color:#172534;padding:0 3px;border-radius:3p
 .license-text{white-space:pre-wrap;font-size:12px;line-height:1.5;background:var(--surface-strong);border:1px solid var(--line);border-radius:8px;padding:12px;overflow-x:auto}
 @media (max-width:600px){main{padding:16px 10px 32px}article{padding:18px 14px}h1{font-size:1.35rem}}`;
 
-export function renderLegalPage(page: SiteLegalPage, locale: SiteLocale, inputs: LegalPageInputs) {
+export function renderLegalPage(
+  page: SiteLegalPage,
+  locale: SiteLocale,
+  inputs: LegalPageInputs,
+  options?: { privacyPolicy?: LocalizedLegalDocument },
+) {
   const metadata = SITE_LOCALES[locale];
-  const document = legalDocument(page, locale);
+  const document = legalDocument(page, locale, options?.privacyPolicy);
   const title = `${document.title} - ${metadata.title}`;
   const alternates = SITE_LOCALE_ORDER.map(
     (alternate) =>

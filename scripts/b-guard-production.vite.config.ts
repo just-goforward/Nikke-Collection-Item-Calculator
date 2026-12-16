@@ -8,22 +8,28 @@ import { assertProductionKey } from "./root-release-custody.mjs";
 export const PRODUCTION_STATS_INLINE_SCRIPT =
   'window.COLLECTION_STATS_CONFIG={endpoint:"https://nikkecollection.com",turnstileSiteKey:"0x4AAAAAADJiF42vmIlh7EOp"};';
 
-/** Alias rootCandidate to productionRootOrigin in both the page and Worker graphs. */
+/** Alias rootCandidate and disable optional detailed outcome consent in B-Guard production. */
 function bGuardProductionOriginAliasPlugin(): Plugin {
   let rootCandidateFile = "";
   let productionOriginFile = "";
+  let outcomePortSource = "";
+  let disabledOutcomePortTarget = "";
   return {
     name: "b-guard-production-origin-alias",
     enforce: "pre",
     configResolved(config) {
       rootCandidateFile = resolve(config.root, "src/lib/rootCandidate.ts").replaceAll("\\", "/");
       productionOriginFile = resolve(config.root, "src/lib/productionRootOrigin.ts").replaceAll("\\", "/");
+      outcomePortSource = resolve(config.root, "src/analytics/useBOutcomePort.ts").replaceAll("\\", "/");
+      disabledOutcomePortTarget = resolve(config.root, "src/bGuard/disabledOutcomePort.ts").replaceAll("\\", "/");
     },
     async resolveId(source, importer, options) {
       if (!importer || source.startsWith("\0")) return null;
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
       if (!resolved) return null;
-      if (resolved.id.replaceAll("\\", "/") === rootCandidateFile) return productionOriginFile;
+      const target = resolved.id.replaceAll("\\", "/");
+      if (target === rootCandidateFile) return productionOriginFile;
+      if (target === outcomePortSource) return disabledOutcomePortTarget;
       return null;
     },
   };
