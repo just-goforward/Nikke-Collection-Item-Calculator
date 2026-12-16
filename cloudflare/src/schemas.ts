@@ -97,8 +97,9 @@ const StatsLocaleSchema = z.enum(STATS_LOCALES);
 const SolverBackendSchema = z.enum(["js-phase2", "rust-phase2", "rust-min-ef"]);
 const SolverRecoveryExitSchema = z.enum(["not_attempted", "success", ...WORKER_ERROR_CODES]);
 
-// Live Site natural batch limit is 15; kept local to Stats so sealed v2 Site codeHash stays intact.
+// Keep the live batch limit and profile allowlist local to Stats to preserve the sealed v2 Site codeHash.
 const B_CALCULATION_INGEST_MAX_USES = 15;
+const B_CALCULATION_INGEST_ENGINE_PROFILES = [B_CALCULATION_ENGINE_PROFILE, "service-b-guard-v1"] as const;
 
 const BCalculationEventSchema = z.strictObject({
   kind: z.literal("b_calculation"),
@@ -107,7 +108,7 @@ const BCalculationEventSchema = z.strictObject({
   level: z.int().check(z.minimum(0), z.maximum(15)),
   kit: z.nullable(KitSchema),
   recommendedUses: z.int().check(z.minimum(0), z.maximum(B_CALCULATION_INGEST_MAX_USES)),
-  engineProfile: z.literal(B_CALCULATION_ENGINE_PROFILE),
+  engineProfile: z.enum(B_CALCULATION_INGEST_ENGINE_PROFILES),
   forecastStatus: z.enum(B_CALCULATION_FORECAST_STATUSES),
   solveMsBucket: SolveMsBucketSchema,
 }).check(z.refine((event) =>
@@ -221,6 +222,7 @@ export const EventSubmissionSchema = z.looseObject({
 
 export type EventSubmission = z.infer<typeof EventSubmissionSchema>;
 type EventSubmissionEvent = EventSubmission["event"];
+export type BCalculationEventInput = Extract<EventSubmissionEvent, { kind: "b_calculation" }>;
 export type KitResultEventInput = Extract<EventSubmissionEvent, { kind: "kit_result" }>;
 export type SolverDiagnosticEventInput = Extract<
   EventSubmissionEvent,

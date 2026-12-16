@@ -4,18 +4,18 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { Manifest } from "vite";
 import previewTrust from "../preview-gateway/trust.json" with { type: "json" };
-import retention from "../rollback/production/retained.json" with { type: "json" };
+import retention from "../rollback/b-guard-production/retained.json" with { type: "json" };
 import enrollment from "../site-worker/production-root-release-v1.json" with { type: "json" };
+import { SERVICE_H14_BUILD } from "../src/serviceH14/generated/build.ts";
 import { portablePath, portablePins } from "../src/serviceH14/portablePins.ts";
 import type { BGuardWorkerChunkGraph } from "./b-guard-bundle-boundary.ts";
 import { assertBGuardNative } from "./b-guard-native-integrity.ts";
 import { renderSitemap } from "./localized-pages.ts";
-import { retainedAssetPins } from "./production-asset-coexistence.ts";
 import target from "./root-conditional-target.json" with { type: "json" };
 
 type RootStatsProductModule = {
@@ -41,7 +41,10 @@ const ROOT = resolve(import.meta.dirname, "..");
 const ASSETS_IGNORE = "/.vite/\n";
 const IMMUTABLE = "Cache-Control: public, max-age=31536000, immutable";
 const ORPHAN_RE = /^(?:worker|previewCalendar|previewTimedSupplyReader)-[\w-]+\.js$/;
-const FINGERPRINTED_ASSET_RE = /^assets\/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css)$/;
+const FINGERPRINTED_ASSET_RE = /^assets\/[\w-]+-[\w-]{8}\.(?:js|css)$/;
+const CONTENT_ADDRESSED_WASM_RE = /^wasm\/[^/]+-[0-9a-f]{64}\.wasm$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
 
 const REQUIRED_SOLVER_WORKER_MODULES = [
   "src/bGuard/browserWorker.ts",
@@ -78,9 +81,6 @@ const FORBIDDEN_MARKERS = [
   "nikke.preview.conditional-joint-supply.v2",
   target.isolatedCandidatePublicKeyBase64,
   "root_candidate_local_origin_required",
-  '"/wasm/service-fused-h14-',
-  "'/wasm/service-fused-h14-",
-  "`/wasm/service-fused-h14-",
   "BEGIN PRIVATE KEY",
   "CLOUDFLARE_API_TOKEN=",
   "NPM_TOKEN=",
@@ -90,6 +90,72 @@ const FORBIDDEN_MARKERS = [
 ] as const;
 
 export type BGuardProductionFilePin = { bytes: number; sha256: string };
+
+function retainedAssetPins(): Map<string, BGuardProductionFilePin> {
+  if (retention.version !== 1 || !Array.isArray(retention.generations) || !retention.generations.length) {
+    throw new Error("b_guard_production_retention_invalid");
+  }
+  const pins = new Map<string, BGuardProductionFilePin>();
+  for (const generation of retention.generations) {
+    const ids = generation.sharedFrontendVersionIds;
+    if (
+      !["current", "previous"].includes(generation.role) ||
+      generation.worker !== PRODUCTION_SITE_WORKER ||
+      !UUID_RE.test(generation.workerVersionId) ||
+      !UUID_RE.test(generation.deploymentId) ||
+      !Array.isArray(ids) || !ids.includes(generation.workerVersionId) ||
+      !ids.every((id) => UUID_RE.test(id)) || new Set(ids).size !== ids.length ||
+      generation.engineProfile !== "service-fused-h14-v1" ||
+      !SHA256_RE.test(generation.serviceCodeHash) ||
+      !SHA256_RE.test(generation.wasmSha256) ||
+      !Array.isArray(generation.assets)
+    ) {
+      throw new Error("b_guard_production_retained_generation_invalid");
+    }
+    const wasm = `/wasm/service-fused-h14-${generation.wasmSha256}.wasm`;
+    if (!generation.assets.some((pin) => pin.url === wasm && pin.sha256 === generation.wasmSha256)) {
+      throw new Error("b_guard_production_retained_wasm_invalid");
+    }
+    for (const { url, bytes, sha256 } of generation.assets) {
+      if (
+        !url.startsWith("/") || (url !== wasm && !FINGERPRINTED_ASSET_RE.test(url.slice(1))) ||
+        !Number.isSafeInteger(bytes) || bytes < 1 || !SHA256_RE.test(sha256)
+      ) {
+        throw new Error(`b_guard_production_retained_pin_invalid:${url}`);
+      }
+      const rel = url.slice(1);
+      const previous = pins.get(rel);
+      if (previous && (previous.bytes !== bytes || previous.sha256 !== sha256)) {
+        throw new Error(`b_guard_production_asset_url_conflict:${url}`);
+      }
+      pins.set(rel, { bytes, sha256 });
+    }
+  }
+  return pins;
+}
+
+const retainedPins = retainedAssetPins();
+const retainedReferences = new Set([
+  "service-fused-h14-",
+  SERVICE_H14_BUILD.codeHash,
+  ...retention.generations.map((generation) => generation.serviceCodeHash),
+  ...[...retainedPins.keys()].map((rel) => basename(rel)),
+]);
+
+function assertActiveFile(rel: string, bytes: Buffer, wasmAssetFile: string): void {
+  if (retainedPins.has(rel)) throw new Error(`b_guard_production_asset_url_conflict:/${rel}`);
+  if (rel.includes("service-fused-h14-")) {
+    throw new Error(`b_guard_production_solver_a_file_packaged:${rel}`);
+  }
+  if (/\.wasm$/i.test(rel) && rel !== wasmAssetFile) {
+    throw new Error(`b_guard_production_unexpected_wasm:${rel}`);
+  }
+  for (const marker of retainedReferences) {
+    if (bytes.includes(marker)) {
+      throw new Error(`b_guard_production_retained_reference:${rel}:${marker}`);
+    }
+  }
+}
 
 export type BGuardProductionReceiptBody = {
   version: 1;
@@ -152,7 +218,7 @@ function computeReceiptSha256(body: BGuardProductionReceiptBody): string {
   return sha256(JSON.stringify(body));
 }
 
-async function regularBytes(path: string): Promise<Uint8Array> {
+async function regularBytes(path: string): Promise<Buffer> {
   const stat = await lstat(path);
   if (!stat.isFile() || stat.isSymbolicLink()) {
     throw new Error(`b_guard_production_not_regular:${path}`);
@@ -238,14 +304,12 @@ function assertDualWorkerBoundary(
 function buildProductionHeaders(
   packagedFiles: readonly string[],
   bGuardWasmAsset: string,
-  retainedAssets: readonly string[],
 ): string {
   const immutable = new Set<string>();
   for (const file of packagedFiles) {
-    if (FINGERPRINTED_ASSET_RE.test(file)) immutable.add(`/${file}`);
-  }
-  for (const file of retainedAssets) {
-    if (FINGERPRINTED_ASSET_RE.test(file)) immutable.add(`/${file}`);
+    if (FINGERPRINTED_ASSET_RE.test(file) || CONTENT_ADDRESSED_WASM_RE.test(file)) {
+      immutable.add(`/${file}`);
+    }
   }
   immutable.add(`/${bGuardWasmAsset}`);
   for (const pin of portablePins) immutable.add(`/${portablePath(pin)}`);
@@ -293,6 +357,21 @@ export function assertSafeOutDir(outDirInput: string, rootDir = ROOT): string {
     }
   }
   return resolved;
+}
+
+// Vite otherwise emits identical shared chunks at live B-1 URLs. Keep [name] first for lazy retries.
+export default async function bGuardProductionViteConfig() {
+  const { default: base } = await import("./b-guard-production.vite.config.ts");
+  const { mergeConfig } = await import("vite");
+  const output = {
+    entryFileNames: "assets/[name]-bg-[hash].js",
+    chunkFileNames: "assets/[name]-bg-[hash].js",
+    assetFileNames: "assets/[name]-bg-[hash].[ext]",
+  };
+  return mergeConfig(base, {
+    build: { rolldownOptions: { output } },
+    worker: { rolldownOptions: { output } },
+  });
 }
 
 export async function buildBGuardProduction(options: {
@@ -344,7 +423,7 @@ export async function buildBGuardProduction(options: {
         "--configLoader",
         "native",
         "--config",
-        join(ROOT, "scripts/b-guard-production.vite.config.ts"),
+        import.meta.filename,
         "--outDir",
         viteBuildDir,
       ],
@@ -466,6 +545,7 @@ export async function buildBGuardProduction(options: {
           }
         }
       }
+      assertActiveFile(rel, bytes, wasmAssetFile);
       const digest = sha256(bytes);
       if (rel === wasmAssetFile) {
         assert.equal(digest, native.wasm.sha256, "b_guard_production_wasm_sha_mismatch");
@@ -482,32 +562,17 @@ export async function buildBGuardProduction(options: {
     }
 
     // Stage retained rollback runtime assets for conflict-free coexistence with open legacy tabs.
-    const retainedAssetFiles: string[] = [];
-    let retainedGenerationCount = 0;
     if (includeCoexistence) {
-      if (retention.version !== 1 || retention.generations.length !== 2) {
-        throw new Error("b_guard_production_retention_invalid");
-      }
-      retainedGenerationCount = retention.generations.length;
-      const retainedPins = retainedAssetPins(retention.generations);
-      for (const pin of retainedPins.values()) {
-        const rel = pin.url.slice(1);
-        const srcPath = join(ROOT, "rollback/production/files", rel);
+      for (const [rel, pin] of retainedPins) {
+        const srcPath = join(ROOT, "rollback/b-guard-production/files", rel);
         const bytes = await regularBytes(srcPath);
         if (bytes.byteLength !== pin.bytes || sha256(bytes) !== pin.sha256) {
-          throw new Error(`b_guard_production_retained_source_mismatch:${pin.url}`);
-        }
-        if (Object.hasOwn(fileMap, rel)) {
-          if (fileMap[rel]!.sha256 !== pin.sha256 || fileMap[rel]!.bytes !== pin.bytes) {
-            throw new Error(`b_guard_production_asset_url_conflict:${pin.url}`);
-          }
-          continue;
+          throw new Error(`b_guard_production_retained_source_mismatch:/${rel}`);
         }
         const destPath = join(outDir, rel);
         await mkdir(dirname(destPath), { recursive: true });
         await writeFile(destPath, bytes, { flag: "wx" });
         fileMap[rel] = { bytes: bytes.byteLength, sha256: pin.sha256 };
-        retainedAssetFiles.push(rel);
       }
     }
 
@@ -515,18 +580,9 @@ export async function buildBGuardProduction(options: {
     await assertRootStatsAssets(outDir, manifest, orphans);
     await assertRootStatsPrivacy(outDir);
 
-    // Verify required production runtime pins exist in emitted JS and B-Guard workers stay free of Solver A pins.
-    for (const worker of [solver, audit]) {
-      for (const chunk of worker.chunks) {
-        const body = await readFile(join(outDir, chunk.file), "utf8");
-        if (body.includes("service-fused-h14-")) {
-          throw new Error(`b_guard_production_worker_solver_a_leak:${chunk.file}`);
-        }
-      }
-    }
     const jsTexts = await Promise.all(
-      Object.keys(fileMap)
-        .filter((f) => f.startsWith("assets/") && f.endsWith(".js") && !retainedAssetFiles.includes(f))
+      baseFiles
+        .filter((f) => f.startsWith("assets/") && f.endsWith(".js"))
         .map((f) => readFile(join(outDir, f), "utf8")),
     );
     const allJs = jsTexts.join("\n");
@@ -543,7 +599,7 @@ export async function buildBGuardProduction(options: {
     }
 
     // Write _headers and .assetsignore.
-    const headers = buildProductionHeaders(Object.keys(fileMap), wasmAssetFile, retainedAssetFiles);
+    const headers = buildProductionHeaders(Object.keys(fileMap), wasmAssetFile);
     await writeFile(join(outDir, "_headers"), headers, { flag: "wx" });
     fileMap["_headers"] = { bytes: Buffer.byteLength(headers), sha256: sha256(headers) };
     await writeFile(join(outDir, ".assetsignore"), ASSETS_IGNORE, { flag: "wx" });
@@ -560,6 +616,7 @@ export async function buildBGuardProduction(options: {
       ".vite/forecast-runtime.json",
     ]) {
       const bytes = await regularBytes(join(viteBuildDir, metaFile));
+      assertActiveFile(metaFile, bytes, wasmAssetFile);
       await writeFile(join(outDir, metaFile), bytes, { flag: "wx" });
       fileMap[metaFile] = { bytes: bytes.byteLength, sha256: sha256(bytes) };
     }
@@ -596,8 +653,8 @@ export async function buildBGuardProduction(options: {
         auditEntry: audit.entryFile,
       },
       coexistence: {
-        retainedGenerationCount,
-        retainedFileCount: retainedAssetFiles.length,
+        retainedGenerationCount: includeCoexistence ? retention.generations.length : 0,
+        retainedFileCount: includeCoexistence ? retainedPins.size : 0,
       },
       orphansOmitted: orphans,
       files: sortedFiles,
@@ -667,7 +724,7 @@ export async function verifyBGuardProductionArtifact(
   const expectedFiles = Object.keys(receipt.files).sort();
   assert.deepEqual(actualFiles, expectedFiles, "b_guard_production_file_inventory_mismatch");
 
-  const bytesByFile = new Map<string, Uint8Array>();
+  const bytesByFile = new Map<string, Buffer>();
   for (const rel of actualFiles) {
     const bytes = await regularBytes(join(outDir, rel));
     const pin = receipt.files[rel]!;
@@ -683,30 +740,32 @@ export async function verifyBGuardProductionArtifact(
     throw new Error("b_guard_production_served_wasm_mismatch");
   }
 
-  // Verify retained coexistence files against rollback/production/retained.json when present.
-  const retainedPins =
-    receipt.coexistence.retainedFileCount > 0 ? retainedAssetPins(retention.generations) : new Map();
+  const includeCoexistence = receipt.coexistence.retainedFileCount > 0;
+  assert.deepEqual(
+    receipt.coexistence,
+    {
+      retainedGenerationCount: includeCoexistence ? retention.generations.length : 0,
+      retainedFileCount: includeCoexistence ? retainedPins.size : 0,
+    },
+    "b_guard_production_coexistence_mismatch",
+  );
   const retainedRelPaths = new Set<string>();
-  for (const pin of retainedPins.values()) {
-    const rel = pin.url.slice(1);
-    const bytes = bytesByFile.get(rel);
-    if (!bytes || bytes.byteLength !== pin.bytes || sha256(bytes) !== pin.sha256) {
-      throw new Error(`b_guard_production_retained_file_mismatch:${pin.url}`);
+  if (includeCoexistence) {
+    for (const [rel, pin] of retainedPins) {
+      const bytes = bytesByFile.get(rel);
+      if (!bytes || bytes.byteLength !== pin.bytes || sha256(bytes) !== pin.sha256) {
+        throw new Error(`b_guard_production_retained_file_mismatch:/${rel}`);
+      }
+      retainedRelPaths.add(rel);
     }
-    retainedRelPaths.add(rel);
   }
 
-  // Reject any unexpected WASM binary (including Solver A WASM) outside the verified B-Guard WASM & retained pins.
   for (const rel of actualFiles) {
-    if (rel.includes("service-fused-h14-")) {
-      throw new Error(`b_guard_production_solver_a_file_packaged:${rel}`);
-    }
-    if (rel.endsWith(".wasm") && rel !== receipt.bGuardNative.wasmAssetFile && !retainedRelPaths.has(rel)) {
-      throw new Error(`b_guard_production_unexpected_wasm:${rel}`);
-    }
-    if (rel.endsWith(".bin") && !retainedRelPaths.has(rel)) {
+    if (retainedRelPaths.has(rel) || rel === "_headers") continue;
+    const bytes = bytesByFile.get(rel)!;
+    assertActiveFile(rel, bytes, receipt.bGuardNative.wasmAssetFile);
+    if (rel.endsWith(".bin")) {
       const pin = portablePins.find((item) => portablePath(item) === rel);
-      const bytes = bytesByFile.get(rel)!;
       if (!pin || sha256(bytes) !== pin.sha256) {
         throw new Error(`b_guard_production_proof_pin:${rel}`);
       }
@@ -765,7 +824,6 @@ export async function verifyBGuardProductionArtifact(
   const expectedHeaders = buildProductionHeaders(
     actualFiles.filter((f) => f !== "_headers" && f !== ".assetsignore" && !f.startsWith(".vite/")),
     receipt.bGuardNative.wasmAssetFile,
-    [...retainedRelPaths],
   );
   const actualHeaders = Buffer.from(bytesByFile.get("_headers") ?? []).toString("utf8");
   assert.equal(actualHeaders, expectedHeaders, "b_guard_production_headers_mismatch");
@@ -776,7 +834,7 @@ export async function verifyBGuardProductionArtifact(
     "b_guard_production_assetsignore_mismatch",
   );
 
-  // Re-verify dual-worker boundary and zero Solver A references in either B-Guard worker bundle.
+  // Re-verify dual-worker boundary and chunk inventory.
   const boundary = JSON.parse(
     Buffer.from(bytesByFile.get(".vite/certified-boundary.json") ?? []).toString("utf8"),
   ) as { version: string; perWorker: BGuardWorkerChunkGraph[] };
@@ -785,11 +843,7 @@ export async function verifyBGuardProductionArtifact(
   assert.equal(audit.entryFile, receipt.workers.auditEntry);
   for (const worker of [solver, audit]) {
     for (const chunk of worker.chunks) {
-      const bodyText = Buffer.from(bytesByFile.get(chunk.file) ?? []).toString("utf8");
-      assert.ok(bodyText.length > 0, `b_guard_production_worker_chunk_missing:${chunk.file}`);
-      if (bodyText.includes("service-fused-h14-")) {
-        throw new Error(`b_guard_production_worker_solver_a_leak:${chunk.file}`);
-      }
+      assert.ok(bytesByFile.get(chunk.file)?.length, `b_guard_production_worker_chunk_missing:${chunk.file}`);
     }
   }
 
@@ -827,6 +881,39 @@ export async function verifyBGuardProductionArtifact(
   assert.ok(entryChunk?.isEntry, "b_guard_production_entry_missing");
   const entryJs = Buffer.from(bytesByFile.get(entryChunk.file) ?? []).toString("utf8");
   assert.ok(entryJs.includes(receipt.sourceSha), "b_guard_production_entry_sha_missing");
+
+  assert.equal(
+    Object.hasOwn(manifest, "src/incidentTransport.ts"),
+    false,
+    "b_guard_production_unaliased_incident_transport",
+  );
+  const incidentChunk = manifest["src/bGuard/incidentTransport.ts"];
+  assert.ok(incidentChunk?.file, "b_guard_production_incident_chunk_missing");
+  const incidentJs = Buffer.from(bytesByFile.get(incidentChunk.file) ?? []).toString("utf8");
+  assert.ok(
+    incidentJs.includes("/api/recalculation-incident"),
+    "b_guard_production_incident_chunk_path_missing",
+  );
+  const incidentGraphFiles = new Set<string>();
+  const visitIncidentManifest = (key: string) => {
+    const chunk = manifest[key];
+    if (!chunk?.file || incidentGraphFiles.has(chunk.file)) return;
+    incidentGraphFiles.add(chunk.file);
+    for (const dep of chunk.imports ?? []) visitIncidentManifest(dep);
+  };
+  visitIncidentManifest("src/bGuard/incidentTransport.ts");
+  const incidentGraphJs = [...incidentGraphFiles]
+    .map((f) => Buffer.from(bytesByFile.get(f) ?? []).toString("utf8"))
+    .join("\n");
+  assert.ok(
+    incidentGraphJs.includes(native.sourceHash),
+    "b_guard_production_incident_chunk_pin_missing",
+  );
+  assert.equal(
+    incidentGraphJs.includes(SERVICE_H14_BUILD.codeHash),
+    false,
+    "b_guard_production_incident_chunk_solver_a_leak",
+  );
 
   return receipt;
 }
@@ -878,6 +965,12 @@ export async function assertBGuardProductionUploadApproved(
   const receipt = await verifyBGuardProductionArtifact(outDirInput, candidate.sourceSha);
   if (receipt.gitTreeClean !== true) {
     throw new Error("b_guard_production_receipt_not_from_clean_tree");
+  }
+  if (
+    receipt.coexistence.retainedGenerationCount !== retention.generations.length ||
+    receipt.coexistence.retainedFileCount !== retainedPins.size
+  ) {
+    throw new Error("b_guard_production_coexistence_required");
   }
   if (
     candidate.receiptSha256 !== receipt.receiptSha256 ||

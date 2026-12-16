@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import migration from "../decision-analytics/0004_b_calculation_aggregates.proposed.sql?raw";
 import capMigration from "../decision-analytics/0006_b_calculation_max_uses_15.sql?raw";
+import profileMigration from "../decision-analytics/0007_b_calculation_b_guard_profile.sql?raw";
 import type { BCalculationEvent } from "../../shared/statsContract";
 import { cleanupExpiredStatistics } from "./rate-limit";
 import { EventSubmissionSchema } from "./schemas";
@@ -17,6 +18,15 @@ const payload = (eventId: string, fields: object = {}) => ({
   version: 1, eventId, turnstileToken: TEST_TURNSTILE_TOKEN, event: { ...event, ...fields },
 });
 
+async function applyRebuild(sql: string) {
+  const statements = sql
+    .split(/;\s*(?:\r?\n|$)/)
+    .map((chunk) => chunk.replace(/^--.*$/gm, "").trim())
+    .filter(Boolean);
+  expect(statements).toHaveLength(4);
+  await harness.database.batch(statements.map((statement) => harness.database.prepare(statement)));
+}
+
 beforeEach(async () => {
   await harness.setup();
   const now = Date.now();
@@ -32,6 +42,8 @@ it("accepts only bounded completed-B fields, with no fabricated legacy metrics o
     { recommendedUses: 11 }, { recommendedUses: 15 },
     { locale: "ko", grade: "R", level: 15, kit: null, recommendedUses: 0, forecastStatus: "healthy", solveMsBucket: "unknown" }]) {
     expect(EventSubmissionSchema.safeParse(payload("b-valid-fields-001", fields)).success).toBe(true);
+    const guard = payload("b-valid-fields-002", { ...fields, engineProfile: "service-b-guard-v1" });
+    expect(EventSubmissionSchema.safeParse(guard).success).toBe(true);
   }
   for (const fields of [{ locale: "fr" }, { grade: "SSR" }, { level: -1 }, { level: 16 }, { level: 1.5 },
     { kit: "none" }, { kit: null }, { recommendedUses: 0 }, { recommendedUses: 1.5 }, { recommendedUses: 16 },
@@ -118,9 +130,7 @@ it("enforces the native event limiter before Turnstile and D1", async () => {
 });
 
 it("migrates legacy cap-10 table to cap-15 without losing rows and enforces 15/16 boundary in D1", async () => {
-  const legacyDdl = migration.replace("recommended_uses BETWEEN 0 AND 15", "recommended_uses BETWEEN 0 AND 10");
-  await harness.database.prepare(`DROP TABLE ${table}`).run();
-  await harness.database.prepare(legacyDdl).run();
+  await applyRebuild(capMigration.replace("recommended_uses BETWEEN 0 AND 15", "recommended_uses BETWEEN 0 AND 10"));
 
   expect((await harness.submit(payload("b-legacy-cap-10-a", { recommendedUses: 10 }))).status).toBe(200);
   expect((await harness.submit(payload("b-legacy-cap-10-b", { recommendedUses: 10 }))).status).toBe(200);
@@ -131,12 +141,7 @@ it("migrates legacy cap-10 table to cap-15 without losing rows and enforces 15/1
   expect(preMigration.status).toBe(503);
   expect(await harness.countRows("event_ids")).toBe(3);
 
-  const statements = capMigration
-    .split(/;\s*(?:\r?\n|$)/)
-    .map((chunk) => chunk.replace(/^--.*$/gm, "").trim())
-    .filter(Boolean);
-  expect(statements).toHaveLength(4);
-  await harness.database.batch(statements.map((sql) => harness.database.prepare(sql)));
+  await applyRebuild(capMigration);
 
   const ddl = await harness.database
     .prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?")
@@ -182,5 +187,48 @@ it("migrates legacy cap-10 table to cap-15 without losing rows and enforces 15/1
          VALUES ('2026-12-04', 'ko', 'SR', 15, 'purple', 1, 'service-fused-h14-v1', 'healthy', '0_50', 1, 1)`,
       )
       .run(),
+  ).rejects.toThrow(/CHECK constraint failed/i);
+});
+
+it("preserves H14 rows across 0007 and counts retried B-Guard and H14 receipts in separate profiles", async () => {
+  const schema = harness.database.prepare("SELECT sql FROM sqlite_schema WHERE name = ?").bind(table);
+  const bootstrap = await schema.first<string>("sql");
+  await applyRebuild(capMigration);
+  const rows = harness.database.prepare(`SELECT * FROM ${table} ORDER BY recommended_uses, engine_profile`);
+  for (const seed of [
+    payload("b-profile-seed-00", { kit: null, recommendedUses: 0 }),
+    payload("b-profile-seed-15-a", { recommendedUses: 15 }),
+    payload("b-profile-seed-15-b", { recommendedUses: 15 }),
+  ]) {
+    expect((await harness.submit(seed)).status).toBe(200);
+  }
+  const existing = (await rows.all()).results;
+  expect(existing).toHaveLength(2);
+  const guard = payload("b-profile-guard-15", { engineProfile: "service-b-guard-v1", recommendedUses: 15 });
+  expect((await harness.submit(guard)).status).toBe(503);
+  expect(await harness.countRows("event_ids")).toBe(3);
+
+  await applyRebuild(profileMigration);
+  const migrated = await schema.first<string>("sql");
+  expect(migrated?.replace(`"${table}"`, table)).toBe(bootstrap);
+  expect((await rows.all()).results).toEqual(existing);
+
+  for (const submission of [guard, payload("b-profile-fused-15", { recommendedUses: 15 })]) {
+    expect(await (await harness.submit(submission)).json()).toEqual({ ok: true });
+    expect(await (await harness.submit(submission)).json()).toEqual({ ok: true, duplicate: true });
+  }
+  expect((await harness.submit(payload("b-profile-unknown", { engineProfile: "unregistered" }))).status).toBe(400);
+  expect(await harness.countRows("event_ids")).toBe(5);
+  expect((await rows.all()).results).toEqual([
+    existing[0],
+    { ...existing[1], engine_profile: "service-b-guard-v1", events: 1 },
+    { ...existing[1], engine_profile: "service-fused-h14-v1", events: 3 },
+  ]);
+  await expect(
+    harness.database.prepare(
+      `INSERT INTO ${table} (date_key, locale, grade, level, recommended_kit, recommended_uses,
+        engine_profile, forecast_status, solve_ms_bucket, events, last_seen)
+       VALUES ('2026-12-04', 'ko', 'SR', 1, 'purple', 15, 'unregistered', 'healthy', '0_50', 1, 1)`,
+    ).run(),
   ).rejects.toThrow(/CHECK constraint failed/i);
 });

@@ -12,13 +12,15 @@ import { forecastRuntimeBuildPlugin } from "./forecast-runtime-build.ts";
 import { localizedPagesPlugin } from "./localized-pages.ts";
 import { STATS_DELIVERY_HEALTH_EMIT_ENABLED } from "../shared/solverRecoveryContract.ts";
 
-/** Redirect Solver A hook/presentation imports to B-Guard modules without mutating Solver A sealed sources. */
+/** Redirect UI and incident imports without mutating sealed Solver A sources. */
 function bGuardUiAliasPlugin(): Plugin {
   let root = "";
   let hookSource = "";
   let hookTarget = "";
   let presentationSource = "";
   let presentationTarget = "";
+  let incidentSource = "";
+  let incidentTarget = "";
   return {
     name: "b-guard-ui-alias",
     enforce: "pre",
@@ -28,16 +30,19 @@ function bGuardUiAliasPlugin(): Plugin {
       hookTarget = resolve(root, "src/bGuard/uiHook.ts").replaceAll("\\", "/");
       presentationSource = resolve(root, "src/hooks/serviceCertifiedPresentation.ts").replaceAll("\\", "/");
       presentationTarget = resolve(root, "src/bGuard/uiPresentationBridge.ts").replaceAll("\\", "/");
+      incidentSource = resolve(root, "src/incidentTransport.ts").replaceAll("\\", "/");
+      incidentTarget = resolve(root, "src/bGuard/incidentTransport.ts").replaceAll("\\", "/");
     },
     async resolveId(source, importer, options) {
       if (!importer || source.startsWith("\0")) return null;
       const normalizedImporter = importer.replaceAll("\\", "/");
-      if (normalizedImporter === presentationTarget) return null;
+      if (normalizedImporter === presentationTarget || normalizedImporter === incidentTarget) return null;
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
       if (!resolved) return null;
       const target = resolved.id.replaceAll("\\", "/");
       if (target === hookSource) return hookTarget;
       if (target === presentationSource) return presentationTarget;
+      if (target === incidentSource) return incidentTarget;
       return null;
     },
   };

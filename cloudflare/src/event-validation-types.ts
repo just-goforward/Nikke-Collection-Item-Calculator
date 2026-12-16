@@ -1,7 +1,8 @@
 import type { CollectionState, Kit, KitRecord } from "../../shared/game";
 import type { StatsDeliveryHealth } from "../../shared/solverRecoveryContract";
-import type { BCalculationEvent, SolverExecutionKind, StatsLocale } from "../../shared/statsContract";
+import type { SolverExecutionKind, StatsLocale } from "../../shared/statsContract";
 import type {
+  BCalculationEventInput,
   RuntimeInvariantEventInput,
   SolverDiagnosticEventInput,
   SolverRecoveryEventInput,
@@ -88,7 +89,7 @@ export type ValidatedSubmission = {
   sourceHost: string;
   deliveryHealth: StatsDeliveryHealth | null;
   event:
-    | BCalculationEvent
+    | BCalculationEventInput
     | ValidatedKitResultEvent
     | ValidatedRuntimeInvariantEvent
     | ValidatedSolverDiagnosticEvent

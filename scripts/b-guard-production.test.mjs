@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import retention from "../rollback/b-guard-production/retained.json" with { type: "json" };
 import {
   assertBGuardProductionUploadApproved,
   assertProductionWorkerWranglerConfig,
@@ -16,6 +17,12 @@ import {
   PRODUCTION_SITE_WORKER,
   verifyBGuardProductionArtifact,
 } from "./build-b-guard-production.ts";
+
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const liveWasmSha = "21633faad7efb6d42af2b7a637b4d97c75d2efbf6adfd1951952bd2a14cb8603";
+const liveWasm = `wasm/service-fused-h14-${liveWasmSha}.wasm`;
+const liveCodeHash = "e9e2f332f9869b65f44bcb3e8ceb9e12e76916107752b7fb76fd04511802f854";
+const liveEntry = "assets/index-DNrz8std.js";
 
 test("B-Guard production packager emits verified dual-worker root artifact with B-Stats, coexistence, and fail-closed approval gate", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "b-guard-prod-test-"));
@@ -37,10 +44,22 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
   assert.equal(receipt.gitTreeClean, true);
   assert.equal(receipt.publicationApproved, false);
   assert.equal(receipt.deploymentApproved, false);
-  assert.equal(receipt.coexistence.retainedGenerationCount, 2);
-  assert.ok(receipt.coexistence.retainedFileCount > 0);
+  const retained = new Set(retention.generations[0].assets.map(({ url }) => url.slice(1)));
+  await t.test("open B-1 tabs keep their exact 22 assets from one live generation", async () => {
+    assert.equal(receipt.coexistence.retainedGenerationCount, 1);
+    assert.equal(receipt.coexistence.retainedFileCount, 22);
+    assert.equal(retained.size, 22);
+    for (const rel of retained) assert.ok(Object.hasOwn(receipt.files, rel), rel);
+    for (const [rel, digest] of [
+      [liveWasm, liveWasmSha],
+      [liveEntry, "7fef5ef0a90473ea7f353b62ee6e42362ab2bca5ab43035a997dbbe2d3f1cb2c"],
+      ["assets/browserWorker-Dp7BlEnn.js", "103538e760b4cbf1410b5320e49fa8d5beaef820936577d69a9d87cc673071de"],
+      ["assets/incidentTransport-CY4vqrCH.js", "165973de2e2acf34d04dc0d22555d1a850af82897f889941806e67cdc83e1cb0"],
+    ]) {
+      assert.equal(sha256(await readFile(join(outDir, rel))), digest, rel);
+    }
+  });
 
-  // Dual-worker boundary: both solver and audit workers present, zero Solver A worker or WASM.
   const boundary = JSON.parse(await readFile(join(outDir, ".vite/certified-boundary.json"), "utf8"));
   const workerSources = boundary.perWorker.map((w) => w.source).sort();
   assert.deepEqual(workerSources, [
@@ -48,20 +67,27 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
     "src/bGuard/browserWorker.ts",
     "src/worker.ts",
   ]);
-  assert.equal(
-    Object.keys(receipt.files).some((f) => f.includes("service-fused-h14-")),
-    false,
-    "Solver A WASM must never be packaged in B-Guard production output",
-  );
+  await t.test("B-Guard pages, chunks, workers and Vite metadata never reference retained B-1", async () => {
+    const markers = ["service-fused-h14-", liveCodeHash, ...[...retained].map((f) => f.split("/").at(-1))];
+    for (const rel of Object.keys(receipt.files)) {
+      if (retained.has(rel)) continue;
+      assert.ok(!rel.includes("service-fused-h14-"), rel);
+      if (rel.endsWith(".wasm")) assert.equal(rel, receipt.bGuardNative.wasmAssetFile);
+      if (!/\.(?:html|js|css|json)$/.test(rel)) continue;
+      const text = await readFile(join(outDir, rel), "utf8");
+      for (const marker of markers) assert.ok(!text.includes(marker), `${rel} references ${marker}`);
+    }
+  });
 
-  // _headers stays within Cloudflare 100-rule limit and includes immutable rule for B-Guard WASM.
-  const headers = await readFile(join(outDir, "_headers"), "utf8");
-  const headerPaths = headers
-    .split("\n")
-    .filter((line) => line.startsWith("/"));
-  assert.ok(headerPaths.length <= 100, `Expected <= 100 header rules, got ${headerPaths.length}`);
-  assert.ok(headerPaths.includes(`/${receipt.bGuardNative.wasmAssetFile}`));
-  assert.equal(headers.includes("noindex"), false, "Production root must remain indexable");
+  await t.test("both WASMs are immutable within the 100-rule limit", async () => {
+    const headers = await readFile(join(outDir, "_headers"), "utf8");
+    const rules = headers.trim().split("\n\n");
+    assert.ok(rules.length <= 100, `Expected <= 100 header rules, got ${rules.length}`);
+    for (const wasm of [receipt.bGuardNative.wasmAssetFile, liveWasm]) {
+      assert.ok(rules.includes(`/${wasm}\n  Cache-Control: public, max-age=31536000, immutable`), wasm);
+    }
+    assert.equal(headers.includes("noindex"), false, "Production root must remain indexable");
+  });
 
   // Re-verification succeeds on clean artifact.
   const verified = await verifyBGuardProductionArtifact(outDir, testSha);
@@ -111,50 +137,115 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
   const approved = await assertBGuardProductionUploadApproved(outDir, validApproval, { readGit: cleanGit });
   assert.equal(approved.receipt.receiptSha256, receipt.receiptSha256);
 
-  // P2 regression: swapping B-Guard WASM bytes AND rewriting receipt.files + receiptSha256 must STILL fail closed!
-  const wasmPath = join(outDir, receipt.bGuardNative.wasmAssetFile);
-  const originalWasm = await readFile(wasmPath);
-  const originalReceiptText = await readFile(join(outDir, B_GUARD_PRODUCTION_RECEIPT), "utf8");
-  const swappedWasm = Buffer.from(originalWasm);
-  swappedWasm[swappedWasm.length - 1] ^= 0xff;
-  await writeFile(wasmPath, swappedWasm);
-  const forgedBody = structuredClone(receipt);
-  delete forgedBody.receiptSha256;
-  forgedBody.files[receipt.bGuardNative.wasmAssetFile] = {
-    bytes: swappedWasm.byteLength,
-    sha256: createHash("sha256").update(swappedWasm).digest("hex"),
-  };
-  const forgedReceiptSha = createHash("sha256").update(JSON.stringify(forgedBody)).digest("hex");
-  await writeFile(
-    join(outDir, B_GUARD_PRODUCTION_RECEIPT),
-    `${JSON.stringify({ ...forgedBody, receiptSha256: forgedReceiptSha }, null, 2)}\n`,
-  );
-  await assert.rejects(
-    verifyBGuardProductionArtifact(outDir, testSha),
-    /b_guard_production_served_wasm_mismatch/,
-  );
-  await assert.rejects(
-    assertBGuardProductionUploadApproved(outDir, { ...validApproval, receiptSha256: forgedReceiptSha }, { readGit: cleanGit }),
-    /b_guard_production_served_wasm_mismatch/,
-  );
-  // Restore WASM & receipt.
-  await writeFile(wasmPath, originalWasm);
-  await writeFile(join(outDir, B_GUARD_PRODUCTION_RECEIPT), originalReceiptText);
+  const receiptPath = join(outDir, B_GUARD_PRODUCTION_RECEIPT);
+  const originalReceiptText = await readFile(receiptPath, "utf8");
+  async function forgeReceipt(change) {
+    const body = structuredClone(receipt);
+    delete body.receiptSha256;
+    change(body);
+    const receiptSha256 = sha256(JSON.stringify(body));
+    await writeFile(receiptPath, JSON.stringify({ ...body, receiptSha256 }));
+    return receiptSha256;
+  }
 
-  // P2 regression: dirty-tree build receipt (gitTreeClean: false) is rejected by upload gate even if live tree is clean.
-  const dirtyBody = structuredClone(receipt);
-  delete dirtyBody.receiptSha256;
-  dirtyBody.gitTreeClean = false;
-  const dirtyReceiptSha = createHash("sha256").update(JSON.stringify(dirtyBody)).digest("hex");
-  await writeFile(
-    join(outDir, B_GUARD_PRODUCTION_RECEIPT),
-    `${JSON.stringify({ ...dirtyBody, receiptSha256: dirtyReceiptSha }, null, 2)}\n`,
-  );
+  async function rejectForgedFile(rel, change, error) {
+    const path = join(outDir, rel);
+    const original = receipt.files[rel] && await readFile(path);
+    const bytes = change(original);
+    await mkdir(dirname(path), { recursive: true });
+    try {
+      await writeFile(path, bytes);
+      const receiptSha256 = await forgeReceipt((body) => {
+        body.files[rel] = { bytes: bytes.length, sha256: sha256(bytes) };
+      });
+      await assert.rejects(verifyBGuardProductionArtifact(outDir, testSha), error);
+      if (rel === receipt.bGuardNative.wasmAssetFile) {
+        await assert.rejects(
+          assertBGuardProductionUploadApproved(outDir, { ...validApproval, receiptSha256 }, { readGit: cleanGit }),
+          error,
+        );
+      }
+    } finally {
+      if (original) await writeFile(path, original);
+      else await rm(path);
+      await writeFile(receiptPath, originalReceiptText);
+    }
+  }
+
+  await t.test("a rewritten receipt cannot authorize a swapped B-Guard WASM", async () => {
+    await rejectForgedFile(receipt.bGuardNative.wasmAssetFile, (original) => {
+      const swapped = Buffer.from(original);
+      swapped[swapped.length - 1] ^= 0xff;
+      return swapped;
+    }, /b_guard_production_served_wasm_mismatch/);
+  });
+  await t.test("a rewritten receipt cannot authorize tampered retained B-1 bytes", async () => {
+    await rejectForgedFile(liveEntry, () => Buffer.from("tampered"), /b_guard_production_retained_file_mismatch/);
+  });
+  await t.test("a rewritten receipt cannot authorize an unpinned Solver A WASM", async () => {
+    await rejectForgedFile("wasm/service-fused-h14-fake.wasm", () => Buffer.from("fake"), /b_guard_production_solver_a_file_packaged/);
+  });
+  await t.test("a rewritten receipt cannot undercount the retained files", async () => {
+    try {
+      await forgeReceipt((body) => { body.coexistence.retainedFileCount--; });
+      await assert.rejects(verifyBGuardProductionArtifact(outDir, testSha), /b_guard_production_coexistence_mismatch/);
+    } finally {
+      await writeFile(receiptPath, originalReceiptText);
+    }
+  });
+  await t.test("a rewritten receipt cannot hide active references to B-1", async () => {
+    for (const [rel, leak] of [
+      ["index.html", `/${liveEntry}`],
+      [receipt.workers.solverEntry, "./browserWorker-Dp7BlEnn.js"],
+      [receipt.workers.auditEntry, liveCodeHash],
+      [".vite/manifest.json", "assets/incidentTransport-CY4vqrCH.js"],
+      [".vite/certified-boundary.json", "service-fused-h14-v1"],
+    ]) {
+      await rejectForgedFile(rel, (original) => rel.endsWith(".json")
+        ? Buffer.from(JSON.stringify({ ...JSON.parse(original), leak }))
+        : Buffer.from(`${original}\n/*${leak}*/`), /b_guard_production_retained_reference/);
+    }
+  });
+
+  // Dirty-tree build receipt is rejected by upload gate even if live tree is clean.
+  const dirtyReceiptSha = await forgeReceipt((body) => { body.gitTreeClean = false; });
   await assert.rejects(
     assertBGuardProductionUploadApproved(outDir, { ...validApproval, receiptSha256: dirtyReceiptSha }, { readGit: cleanGit }),
     /b_guard_production_receipt_not_from_clean_tree/,
   );
   await writeFile(join(outDir, B_GUARD_PRODUCTION_RECEIPT), originalReceiptText);
+
+  // Isolated no-coexistence artifact is rejected by upload approval gate.
+  const noCoexistDir = join(dir, "dist-no-coexistence");
+  const noCoexistReceipt = await buildBGuardProduction({
+    outDir: noCoexistDir,
+    sourceSha: testSha,
+    includeCoexistence: false,
+    readGit: cleanGit,
+  });
+  assert.equal(noCoexistReceipt.coexistence.retainedGenerationCount, 0);
+  assert.equal(noCoexistReceipt.coexistence.retainedFileCount, 0);
+  await assert.rejects(
+    assertBGuardProductionUploadApproved(
+      noCoexistDir,
+      { ...validApproval, receiptSha256: noCoexistReceipt.receiptSha256 },
+      { readGit: cleanGit },
+    ),
+    /b_guard_production_coexistence_required/,
+  );
+
+  // Lazy incident transport chunk uses B-Guard codeHash (not Solver A) and is not unaliased.
+  const manifest = JSON.parse(await readFile(join(outDir, ".vite/manifest.json"), "utf8"));
+  assert.equal(Object.hasOwn(manifest, "src/incidentTransport.ts"), false);
+  const incidentEntry = manifest["src/bGuard/incidentTransport.ts"];
+  assert.ok(incidentEntry?.file, "Expected aliased src/bGuard/incidentTransport.ts chunk in manifest");
+  const incidentChunkCode = await readFile(join(outDir, incidentEntry.file), "utf8");
+  assert.ok(incidentChunkCode.includes("/api/recalculation-incident"));
+  const incidentGraphCodes = [incidentChunkCode];
+  for (const dep of incidentEntry.imports ?? []) {
+    if (manifest[dep]?.file) incidentGraphCodes.push(await readFile(join(outDir, manifest[dep].file), "utf8"));
+  }
+  assert.ok(incidentGraphCodes.join("\n").includes(receipt.bGuardNative.sourceHash));
 
   // Tampering any packaged file invalidates both verification and upload approval.
   const indexPath = join(outDir, "index.html");
