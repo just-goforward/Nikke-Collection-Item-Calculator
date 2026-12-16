@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-export const PNPM_VERSION = '12.26.0';
+export const PNPM_VERSION = '12.29.0';
 export const PNPM_LOCKFILE = 'pnpm-lock.yaml';
 const reject = () => { throw new Error('Invalid pnpm lock provenance'); };
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -192,9 +192,9 @@ export function parsePnpmLock(input) {
         Object.keys(manager.packages).sort().join() !== expected.join() ||
         Object.keys(manager.snapshots).sort().join() !== expected.join() ||
         manager.packages[`pnpm@${PNPM_VERSION}`].integrity !==
-          'sha512-W05eCOcD3LyL/gkedH0c9ws0Sdlto5E3sFDLSQTz6qTOPPnkX7CaMpCmTwPY6LNw+VuQ75qTf9APs5+DNINFqQ==' ||
+          'sha512-3q6a4pKKUXx0tiL0aCmoYSZcAk2KJvCQDVUaiU8CaVG4w6i/oJzM2hUtNUra4p/eozZn9nrWsZwHlFClI5oocQ==' ||
         manager.packages[`@pnpm/exe.linux-x64@${PNPM_VERSION}`].integrity !==
-          'sha512-MZiMSTkC8buH3EGfkDootc2WvE/5tUzXhrM6hVcCgDWS7WbU7AefjLAp7hEjBw74E88JXglp7d+A0BSbRt91yA==') reject();
+          'sha512-mDruKCmsGUqjfdPn8UuE8f/AyzOnM4jOOcV+biMlUwTZ2JnmZJ2z0Jn0aszNxaMiBR7np8qKvUq+hp+zHYbTQQ==') reject();
   }
   return { ...app, digest: createHash('sha256').update(bytes).digest('hex'), manager };
 }
@@ -215,7 +215,7 @@ export function importerDependency(lock, importer, name) {
   return lockedPackage(lock, name, records[0].version);
 }
 
-// pnpm v12.26.0: crates/deps-path/src/dep_path_to_filename.rs and
+// pnpm v12.29.0: crates/deps-path/src/dep_path_to_filename.rs and
 // crates/crypto-hash/src/lib.rs. Only registry snapshots admitted above apply.
 export function virtualStorePackages(lock, { maxLength = process.platform === 'win32' ? 60 : 120 } = {}) {
   if (!Number.isSafeInteger(maxLength) || maxLength < 34 || maxLength > 255) reject();

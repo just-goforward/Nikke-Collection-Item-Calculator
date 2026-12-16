@@ -13,13 +13,13 @@ mkdir -p "$D/bin"
   curl -fsSL https://nodejs.org/dist/v26.14.0/SHASUMS256.txt | grep "  $archive\$" | shasum -a 256 -c -
   tar -xzf "$archive"
   ln -sf ../node-v26.14.0-darwin-arm64/bin/node bin/node
-  curl -fsSL https://registry.npmjs.org/@pnpm/exe.darwin-arm64/-/exe.darwin-arm64-12.26.0.tgz -o pnpm.tgz
-  test "$(openssl dgst -sha512 -binary pnpm.tgz | openssl base64 -A)" = 'pk0zRMEYZUf63PSn9sc9IQ8tLixHRpAGem34qyKAYtTKELcbufQ2X271MlS6EJbGiciFC21Wea3h3wWBra1vHQ=='
+  curl -fsSL https://registry.npmjs.org/@pnpm/exe.darwin-arm64/-/exe.darwin-arm64-12.29.0.tgz -o pnpm.tgz
+  test "$(openssl dgst -sha512 -binary pnpm.tgz | openssl base64 -A)" = 'TORKHG9GItCv7/14kQ6zZXSn/bygexOmhQGQnGHNVMjOZnIGO//3tgyXFJGYUhsVCst9F3JllzvWfFikxpE9HA=='
   tar -xzf pnpm.tgz package/pnpm
   ln -sf ../package/pnpm bin/pnpm
 )
 export PATH="$D/bin:$PATH" PNPM_CONFIG_STORE_DIR="$D/store" PLAYWRIGHT_BROWSERS_PATH="$D/browsers"
-test "$(node -v)/$(pnpm -v)" = v26.14.0/12.26.0
+test "$(node -v)/$(pnpm -v)" = v26.14.0/12.29.0
 if test -L node_modules; then unlink node_modules; fi
 pnpm install --frozen-lockfile
 pnpm install --frozen-lockfile --offline
@@ -36,7 +36,7 @@ To regenerate the workspace lock after intentional manifest changes, use `pnpm i
 ## Selection boundaries
 
 - Site CI, budget-watch and rollback use `.nvmrc` and the same verified Linux x64 pnpm bootstrap.
-- All eight importers use one pnpm lock. The selected runtime is `miniflare@5.20261201.0-beta` with Wrangler 4.171.0 and Cloudflare Vitest plugin 1.10.3; the older v4 `latest` tag is not their runtime.
+- All eight importers use one pnpm lock. The selected runtime is `miniflare@5.20261208.1` with Wrangler 4.173.1 and Cloudflare Vitest plugin 1.11.3; the older v4 `latest` tag is not their runtime.
 - The reference certified asset, H14 and the root default use Rust 1.100.1. Both certified Cargo locks retain `num-bigint` 0.4.8 for `num-rational` 0.4.2. Toolchain or lock changes alter native provenance: regenerate the attestation from the real Rust build, never relabel prior bytes or their historical receipt.
 - Full per-importer registry/installed inventory, all Cargo locks and per-version OSV queries are in the main evidence directory `.artifacts/production-root-candidate/dependencies/inventory.json`; `audit.json` contains the pnpm advisory results. These are point-in-time scans, not guarantees of absence of vulnerabilities.
 
