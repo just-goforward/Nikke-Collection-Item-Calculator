@@ -88,6 +88,14 @@ const FORBIDDEN_MARKERS = [
   "/api/outcomes",
   "decision_outcome_v4",
   "/api/decision-outcomes",
+  "preview-current-candidate",
+  "preview-verification",
+  "현재 재고 기준 최적 행동",
+  "조건부 모델 검증",
+  "Best action with current stock",
+  "Conditional model verification",
+  "現在の在庫での最適行動",
+  "条件付きモデルの検証",
 ] as const;
 
 const PRIVACY_LOCALE_BY_FILE = new Map<string, SiteLocale>(
@@ -150,6 +158,11 @@ async function assertBGuardProductionStatsAssets(
     normalizedInitial.some((id) => id.endsWith("/src/bGuard/disabledOutcomePort.ts")),
     true,
     "b_guard_production_disabled_outcome_port_missing",
+  );
+  assert.equal(
+    normalizedInitial.some((id) => id.endsWith("/src/bGuard/productionPreviewSupply.ts")),
+    true,
+    "b_guard_production_preview_supply_alias_missing",
   );
   const omitted = new Set(
     provenOrphans.map((name) => {

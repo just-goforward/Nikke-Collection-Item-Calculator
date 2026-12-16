@@ -240,6 +240,7 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
   const normalizedInitial = boundary.initialModules.map((id) => id.replaceAll("\\", "/"));
   assert.equal(normalizedInitial.some((id) => id.endsWith("/src/analytics/useBOutcomePort.ts")), false);
   assert.equal(normalizedInitial.some((id) => id.endsWith("/src/bGuard/disabledOutcomePort.ts")), true);
+  assert.equal(normalizedInitial.some((id) => id.endsWith("/src/bGuard/productionPreviewSupply.ts")), true);
   const incidentEntry = manifest["src/bGuard/incidentTransport.ts"];
   assert.ok(incidentEntry?.file, "Expected aliased src/bGuard/incidentTransport.ts chunk in manifest");
   const incidentChunkCode = await readFile(join(outDir, incidentEntry.file), "utf8");
@@ -258,6 +259,18 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
     assert.ok(activeJs.includes("/api/events"), "Expected anonymous aggregate stats endpoint");
     assert.equal(activeJs.includes("b-outcome-v1"), false, "Must not ship optional relational outcome action");
     assert.equal(activeJs.includes("/api/outcomes"), false, "Must not ship optional relational outcome endpoint");
+    for (const marker of [
+      "preview-current-candidate",
+      "preview-verification",
+      "현재 재고 기준 최적 행동",
+      "조건부 모델 검증",
+      "Best action with current stock",
+      "Conditional model verification",
+      "現在の在庫での最適行動",
+      "条件付きモデルの検証",
+    ]) {
+      assert.equal(activeJs.includes(marker), false, `Must not ship preview evidence marker: ${marker}`);
+    }
 
     for (const [rel, forbidden] of [
       ["privacy.html", "선택 사항: B 상세 결과 기록"],
@@ -280,6 +293,11 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
     await rejectForgedFile(
       manifest["index.html"].file,
       (original) => Buffer.from(`${original.toString("utf8")}\n// b-outcome-v1`, "utf8"),
+      /b_guard_production_forbidden_marker/,
+    );
+    await rejectForgedFile(
+      manifest["index.html"].file,
+      (original) => Buffer.from(`${original.toString("utf8")}\n// preview-current-candidate`, "utf8"),
       /b_guard_production_forbidden_marker/,
     );
   });
