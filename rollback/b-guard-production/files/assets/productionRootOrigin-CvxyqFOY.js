@@ -1,0 +1,1 @@
+function e(){if(globalThis.location.origin!==`https://nikkecollection.com`)throw Error(`production_root_origin_required`)}export{e as t};
