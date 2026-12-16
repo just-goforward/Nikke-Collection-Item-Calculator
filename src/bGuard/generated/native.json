@@ -6,15 +6,15 @@
   "abi": {
     "base": 2
   },
-  "sourceHash": "951dee4a4ebb953b6039fe44e9fb56146e5b6ddc39e71bb2ee70ede5f840d172",
+  "sourceHash": "76457060a0a4307d03040292d8a8b522972a34dfef44557c40d011bb683e7097",
   "sources": [
     {
       "path": "rust/b-guard/Cargo.lock",
-      "sha256": "98068d0902dfb6befca52b2fe483352a1f04f33fddaf6c8a66703f0343bb23d5"
+      "sha256": "600041e49bc7c8b4acee45a04446fa5e319389076ed39005c8b20c62aa2f259d"
     },
     {
       "path": "rust/b-guard/Cargo.toml",
-      "sha256": "55cdc43f1a7dfac55975ede6c3565efedc8f9c68bc6c920c4a218780169426f8"
+      "sha256": "58e8f55aaf78ccdbe534d46154cc2cbd2405c7445a65e037917cd00d8d62d7af"
     },
     {
       "path": "rust/b-guard/build.rs",
@@ -138,9 +138,9 @@
     }
   ],
   "wasm": {
-    "sha256": "3917ea5503d2c44e7c52bbff3f726c5f5891cee5b56334da5d009b1aacaeb5e4",
-    "byteLength": 1051734,
-    "relativePath": "./b-guard-3917ea5503d2c44e7c52bbff3f726c5f5891cee5b56334da5d009b1aacaeb5e4.wasm"
+    "sha256": "d111e6fdf718afcf118ad8cb7df50df7b768b013f6cf2f2e3cbc84c10f2034f1",
+    "byteLength": 1060760,
+    "relativePath": "./b-guard-d111e6fdf718afcf118ad8cb7df50df7b768b013f6cf2f2e3cbc84c10f2034f1.wasm"
   },
   "toolchain": {
     "rust": "1.100.1",

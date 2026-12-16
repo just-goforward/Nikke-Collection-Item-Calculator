@@ -10,6 +10,98 @@ import bGuardNative from "../src/bGuard/generated/native.json" with { type: "jso
 import { portablePath, portablePins } from "../src/serviceH14/portablePins.ts";
 import base from "./b-guard.vite.config.ts";
 
+function isAsciiWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c;
+}
+
+function skipScriptOpenTagAttributes(
+  html: string,
+  start: number,
+): { end: number; hasSrc: boolean; isJsonLd: boolean } | null {
+  let i = start;
+  let hasSrc = false;
+  let isJsonLd = false;
+  const len = html.length;
+  while (i < len) {
+    while (i < len && isAsciiWhitespace(html.charCodeAt(i))) i++;
+    if (i >= len) return null;
+    if (html[i] === ">") return { end: i, hasSrc, isJsonLd };
+    if (html[i] === "/" && html[i + 1] === ">") return { end: i + 1, hasSrc: true, isJsonLd };
+    const nameStart = i;
+    while (
+      i < len &&
+      !isAsciiWhitespace(html.charCodeAt(i)) &&
+      html[i] !== "=" &&
+      html[i] !== ">" &&
+      html[i] !== "/"
+    ) {
+      i++;
+    }
+    const attrName = html.slice(nameStart, i).toLowerCase();
+    while (i < len && isAsciiWhitespace(html.charCodeAt(i))) i++;
+    let attrValue = "";
+    if (i < len && html[i] === "=") {
+      i++;
+      while (i < len && isAsciiWhitespace(html.charCodeAt(i))) i++;
+      if (i < len && (html[i] === '"' || html[i] === "'")) {
+        const quote = html[i++];
+        const valStart = i;
+        while (i < len && html[i] !== quote) i++;
+        attrValue = html.slice(valStart, i);
+        if (i < len) i++;
+      } else {
+        const valStart = i;
+        while (i < len && !isAsciiWhitespace(html.charCodeAt(i)) && html[i] !== ">") i++;
+        attrValue = html.slice(valStart, i);
+      }
+    }
+    if (attrName === "src") hasSrc = true;
+    if (attrName === "type" && attrValue.trim().toLowerCase() === "application/ld+json") isJsonLd = true;
+  }
+  return null;
+}
+
+export function extractInlineScriptBodies(html: string): string[] {
+  const lower = html.toLowerCase();
+  const bodies: string[] = [];
+  let pos = 0;
+  while (pos < html.length) {
+    const openStart = lower.indexOf("<script", pos);
+    if (openStart === -1) break;
+    const afterName = openStart + 7;
+    if (afterName < html.length) {
+      const nextChar = html.charCodeAt(afterName);
+      if (nextChar !== 0x3e && nextChar !== 0x2f && !isAsciiWhitespace(nextChar)) {
+        pos = afterName;
+        continue;
+      }
+    }
+    const openTag = skipScriptOpenTagAttributes(html, afterName);
+    if (!openTag) break;
+    let searchFrom = openTag.end + 1;
+    let closeStart = -1;
+    let closeEnd = -1;
+    while (searchFrom < html.length) {
+      const candidate = lower.indexOf("</script", searchFrom);
+      if (candidate === -1) break;
+      let j = candidate + 8;
+      while (j < html.length && isAsciiWhitespace(html.charCodeAt(j))) j++;
+      if (j < html.length && html[j] === ">") {
+        closeStart = candidate;
+        closeEnd = j + 1;
+        break;
+      }
+      searchFrom = candidate + 8;
+    }
+    if (closeStart === -1) break;
+    if (!openTag.hasSrc && !openTag.isJsonLd) {
+      bodies.push(html.slice(openTag.end + 1, closeStart));
+    }
+    pos = closeEnd;
+  }
+  return bodies;
+}
+
 export const B_GUARD_STAGING_ORIGIN = "https://staging.nikkecollection.com";
 
 const root = resolve(import.meta.dirname, "..");
@@ -180,12 +272,7 @@ export default defineConfig({
               .replaceAll("/preview/", "/");
             assert.ok(!html.includes("/preview/"), `Unexpected /preview/ in ${path}`);
             await writeFile(path, html);
-            for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-              const attrs = match[1] ?? "";
-              const script = match[2] ?? "";
-              if (/\bsrc\s*=/.test(attrs) || /\btype\s*=\s*["']application\/ld\+json["']/i.test(attrs)) {
-                continue;
-              }
+            for (const script of extractInlineScriptBodies(html)) {
               hashes.add(`'sha256-${createHash("sha256").update(script).digest("base64")}'`);
             }
           }

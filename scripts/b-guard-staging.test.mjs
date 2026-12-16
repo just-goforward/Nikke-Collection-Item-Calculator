@@ -295,3 +295,16 @@ test("b-guard staging runs conditional H14 waiting on timed-v1 off + joint-suppl
   assert.equal(fallbackViews.detail.type, "metrics");
   assert.deepEqual(fallbackViews.detail.waitingLabel, { key: "detail.wait.d0Only" });
 });
+
+test("extractInlineScriptBodies matches whitespace closing tags and skips external or JSON-LD scripts", async () => {
+  const { extractInlineScriptBodies } = await import("./b-guard-staging.vite.config.ts");
+  const html = [
+    '<script data-note="a>b">const a = 1;</script >',
+    '<SCRIPT type="text/javascript">const b = 2;</SCRIPT\n\t>',
+    '<script src="/assets/app.js"></script>',
+    '<script type="application/ld+json">{"@type":"WebSite"}</script>',
+    '<scripting>not a script</scripting>',
+    '<script src="/inline.js" />',
+  ].join("");
+  assert.deepEqual(extractInlineScriptBodies(html), ["const a = 1;", "const b = 2;"]);
+});
