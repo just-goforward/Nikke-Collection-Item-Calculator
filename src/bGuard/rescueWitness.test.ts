@@ -89,11 +89,11 @@ const bundle = await build({
 const {
   createCertifiedForecastIdentity,
   bGuardAdaptiveDecision, createBGuardAuditWorkerHandler, assertBGuardOutput,
-  prepareBGuardAuditMath, BGuardAuditBudgetError,
+  prepareBGuardAuditMath, validateBGuardAuditMathResponse, BGuardAuditBudgetError,
   BGuardClient, BGuardRuntimeError, runBGuardRequest, bGuardCurrentDate,
   loadBGuardModule, createNodeBGuardClient, computeRescueLowerWitness, createBGuardRequestSession,
   createBGuardWorkerHandler, WorkBudget, createAdaptiveSource, withEndpointBatch,
-  down, up, prepareJointSourcePlan, ServiceH14WorkBudget,
+  down, up, prepareJointSourcePlan, certifyJointSourcePlan, ServiceH14WorkBudget,
 }: typeof import('../../shared/certifiedForecastIdentity.ts')
   & typeof import('./adaptiveDecision.ts') & typeof import('./auditWorkerHandler.ts')
   & typeof import('./binding.ts') & typeof import('./client.ts')
@@ -515,7 +515,7 @@ test('off-main-thread audit worker still rejects solver forgeries, handles memor
           return;
         }
         if (auditMode === 'corrupt') {
-          queueMicrotask(() => onMsg?.({ type: 'auditMathResult', id: req.id, rescue: { firstLower: [2, 0, 0], batchLower: [0] }, exchange: {}, marginalBounds: undefined, peakBytes: 0 }));
+          queueMicrotask(() => onMsg?.({ type: 'auditMathResult', id: req.id, certifiedPlan: undefined, rescue: { firstLower: [2, 0, 0], batchLower: [0] }, exchange: {}, marginalBounds: undefined, peakBytes: 0 }));
           return;
         }
         queueMicrotask(() => handler.handle(structuredClone(req)));
@@ -632,5 +632,98 @@ test('prepareBGuardAuditMath keeps client transientBytes at zero when reserve re
   if (replies[0]?.type === 'auditMathError') {
     assert.equal(replies[0].id, 7);
     assert.equal(replies[0].code, 'memory');
+  }
+});
+
+test('off-main-thread certifyJointSourcePlan matches sync certification, rejects sourceCertificate forgery, and rejects corrupt plan patches', async () => {
+  const { input, sid, admission, request } = await prepareAdaptiveCase('R', 0, [200, 100, 20], 2);
+  const syncPlan = await prepareJointSourcePlan(input, admission.forecastIdentity, sid, admission.priors, new WorkBudget({}, performance.now()));
+  const workerPlan = await prepareJointSourcePlan(input, admission.forecastIdentity, sid, admission.priors, new WorkBudget({}, performance.now()));
+  const syncAdmission: ServiceH14Admission = { ...admission, plan: syncPlan };
+  const workerAdmission: ServiceH14Admission = { ...admission, plan: workerPlan };
+  const output = await runBGuardRequest(request, admission, new ServiceH14WorkBudget(input, {}, performance.now()), undefined, loaders);
+  assert.equal(output.records.length, 15, 'R0 [200,100,20] solo2d should produce a full 15-day trajectory');
+  assert.equal(workerAdmission.plan.spectralCertified, false);
+
+  const unlimitedBudget = { check() {}, reserve() {}, release() {} };
+  const plan = prepareBGuardAuditMath(output, request, workerAdmission, 'final', unlimitedBudget);
+  assert.ok(plan !== null);
+  assert.equal(plan.request.needCertifyPlan, true);
+
+  const replies: BGuardAuditWorkResponse[] = [];
+  const auditHandler = createBGuardAuditWorkerHandler((res) => { replies.push(res); });
+  auditHandler.handle({ ...plan.request, id: 11, maxManagedPayloadBytes: 64 * 1024 * 1024 });
+  assert.equal(replies.length, 1);
+  const reply = replies[0]!;
+  assert.equal(reply.type, 'auditMathResult');
+  if (reply.type !== 'auditMathResult') throw new Error('expected auditMathResult');
+  assert.ok(reply.certifiedPlan !== undefined);
+
+  const precomputed = validateBGuardAuditMathResponse(plan, 11, reply, 64 * 1024 * 1024);
+  assert.ok(precomputed.certifiedPlan !== undefined);
+  assertBGuardOutput(output, request, workerAdmission, 'final', unlimitedBudget, precomputed);
+  assert.equal(workerAdmission.plan.spectralCertified, true);
+
+  // Compare against synchronous certifyJointSourcePlan on identical uncertified input.
+  certifyJointSourcePlan(syncAdmission.plan, syncAdmission.priors, unlimitedBudget);
+  assert.deepEqual(workerAdmission.plan.hostWork, syncAdmission.plan.hostWork);
+  assert.equal(workerAdmission.plan.hostPerformedWork, syncAdmission.plan.hostPerformedWork);
+  for (let day = 1; day <= 14; day++) {
+    assert.deepEqual(workerAdmission.plan.dates[day]!.window, syncAdmission.plan.dates[day]!.window);
+    assert.equal(workerAdmission.plan.dates[day]!.sourceL1Upper, syncAdmission.plan.dates[day]!.sourceL1Upper);
+    assert.equal(workerAdmission.plan.dates[day]!.positiveZeroKitCohort, syncAdmission.plan.dates[day]!.positiveZeroKitCohort);
+  }
+
+  // Corrupt certifiedPlan patches must fail closed before reaching assertBGuardOutput.
+  const badL1Reply: BGuardAuditWorkResponse = structuredClone(reply);
+  badL1Reply.certifiedPlan!.days[0]!.sourceL1Upper = 3;
+  assert.throws(
+    () => validateBGuardAuditMathResponse(plan, 11, badL1Reply, 64 * 1024 * 1024),
+    /b_guard_audit_worker_plan/,
+  );
+
+  const badWorkReply: BGuardAuditWorkResponse = structuredClone(reply);
+  badWorkReply.certifiedPlan!.hostPerformedWork += 1;
+  assert.throws(
+    () => validateBGuardAuditMathResponse(plan, 11, badWorkReply, 64 * 1024 * 1024),
+    /b_guard_audit_worker_plan/,
+  );
+
+  // Full BGuardClient seam: solver forging certificate.sourceL1UpperByDay on a 15-day run must still be rejected.
+  function createTamperedSolverPort(): BGuardWorkerPort {
+    let onMsg: ((value: BGuardRuntimeMessage) => void) | undefined;
+    const handler = createBGuardWorkerHandler((msg) => {
+      const out = structuredClone(msg);
+      if (out.type === 'result' && out.output.certificate) {
+        out.output.certificate.sourceL1UpperByDay[1] = 0.999999;
+      }
+      queueMicrotask(() => onMsg?.(out));
+    }, loaders);
+    return {
+      runtime: 'node',
+      postMessage(req: BGuardRuntimeRequest) { queueMicrotask(() => { void handler.handle(structuredClone(req)); }); },
+      listen(message) { onMsg = message; return () => { onMsg = undefined; }; },
+      terminate() { handler.close(); },
+    };
+  }
+  const createAuditWorker = (): BGuardAuditWorkerPort => {
+    let onMsg: ((value: BGuardAuditWorkResponse) => void) | undefined;
+    const handler = createBGuardAuditWorkerHandler((res) => { queueMicrotask(() => onMsg?.(structuredClone(res))); });
+    return {
+      runtime: 'node',
+      postMessage(req: BGuardAuditWorkRequest) { queueMicrotask(() => handler.handle(structuredClone(req))); },
+      listen(message) { onMsg = message; return () => { onMsg = undefined; }; },
+      terminate() { handler.close(); },
+    };
+  };
+  const forgeClient = new BGuardClient({ createWorker: createTamperedSolverPort, createAuditWorker });
+  const signedInput: BGuardInput = { ...input, forecastPublication: await signPublication(input.snapshot) };
+  try {
+    await assert.rejects(
+      forgeClient.request(signedInput, { sessionId: 'forge-15d-cert' }),
+      (err: unknown) => err instanceof BGuardRuntimeError && err.code === 'binding' && err.stage === 'client-audit',
+    );
+  } finally {
+    await forgeClient.dispose();
   }
 });

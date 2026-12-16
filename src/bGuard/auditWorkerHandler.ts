@@ -4,10 +4,17 @@ import { KIT_INDICES, type KitIndex, type StateId } from '../certified/game.ts';
 import type { Triple } from '../certified/types.ts';
 import { exchangeUpper } from '../serviceH14/adaptiveExchange.ts';
 import { ServiceH14DeadlineError } from '../serviceH14/deadline.ts';
+import { certifyJointSourcePlan } from '../serviceH14/sourcePlan.ts';
 import type { JointSourcePlan } from '../serviceH14/types.ts';
 import { compute1DMarginalBounds } from './earlyCertification.ts';
 import { computeRescueLowerWitness, type ForcedBatchStep, type RescueLowerWitness } from './rescueWitness.ts';
 import type { BGuardFuturePBound } from './types.ts';
+
+export type BGuardCertifiedPlanPatch = {
+  hostWork: { hostScalarOps: number; hostStateVisits: number; hostIntegerOps: number };
+  hostPerformedWork: number;
+  days: { day: number; window: Triple; sourceL1Upper: number; positiveZeroKitCohort: number | null }[];
+};
 
 export type BGuardAuditWorkRequest = {
   type: 'auditMath';
@@ -24,6 +31,7 @@ export type BGuardAuditWorkRequest = {
   tollHiByDay: readonly number[] | null;
   curKit: KitIndex | null;
   batchPath: readonly ForcedBatchStep[];
+  needCertifyPlan: boolean;
   needRescue: boolean;
   needExchange: boolean;
   needMarginalBounds: boolean;
@@ -33,6 +41,7 @@ export type BGuardAuditWorkResponse =
   | {
       type: 'auditMathResult';
       id: number;
+      certifiedPlan: BGuardCertifiedPlanPatch | undefined;
       rescue: RescueLowerWitness | null;
       exchange: Partial<Record<KitIndex, number>>;
       marginalBounds: BGuardFuturePBound[] | null | undefined;
@@ -87,6 +96,24 @@ export function createBGuardAuditWorkerHandler(post: (message: BGuardAuditWorkRe
       };
       budget.check();
 
+      let certifiedPlan: BGuardCertifiedPlanPatch | undefined;
+      if (req.needCertifyPlan) {
+        certifyJointSourcePlan(req.plan, req.priors, budget);
+        certifiedPlan = {
+          hostWork: {
+            hostScalarOps: req.plan.hostWork.hostScalarOps,
+            hostStateVisits: req.plan.hostWork.hostStateVisits,
+            hostIntegerOps: req.plan.hostWork.hostIntegerOps,
+          },
+          hostPerformedWork: req.plan.hostPerformedWork,
+          days: req.plan.dates.slice(1, 15).map(d => ({
+            day: d.day,
+            window: [d.window[0], d.window[1], d.window[2]],
+            sourceL1Upper: d.sourceL1Upper,
+            positiveZeroKitCohort: d.positiveZeroKitCohort ?? null,
+          })),
+        };
+      }
       let rescue: RescueLowerWitness | null = null;
       if (req.needRescue && req.firstDay !== null && req.tollHiByDay !== null) {
         rescue = computeRescueLowerWitness(
@@ -110,6 +137,7 @@ export function createBGuardAuditWorkerHandler(post: (message: BGuardAuditWorkRe
       post({
         type: 'auditMathResult',
         id,
+        certifiedPlan,
         rescue,
         exchange,
         marginalBounds,

@@ -16,7 +16,7 @@ import { ServiceCertifiedCancelled } from "../hooks/serviceCertifiedTypes.ts";
 import type { SolverInput } from "../types.ts";
 import { BGuardRuntimeError } from "./client.ts";
 import { createNodeBGuardClient } from "./nodeClient.ts";
-import { B_GUARD_PROFILE } from "./profile.ts";
+import { B_GUARD_NATIVE_PIN, B_GUARD_PROFILE } from "./profile.ts";
 import {
   B_GUARD_NUMERICAL_CONTRACT,
   isBGuardOutput,
@@ -976,5 +976,10 @@ describe("B-Guard Phase 3b UI presentation and adapter", () => {
     assert.equal(preserveViews.result.conditionalAction, true);
     assert.equal(preserveViews.detail.type, "metrics");
     assert.equal(preserveViews.detail.recommendedWaitDays, 1);
+  });
+
+  test("B_GUARD_PROFILE exposes a valid 64-hex producer codeHash for production B-Stats outcome reporting", () => {
+    assert.match(B_GUARD_PROFILE.codeHash, /^[a-f0-9]{64}$/);
+    assert.equal(B_GUARD_PROFILE.codeHash, B_GUARD_NATIVE_PIN.sourceHash);
   });
 });

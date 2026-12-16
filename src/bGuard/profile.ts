@@ -17,7 +17,8 @@ export const B_GUARD_PROFILE: Readonly<BGuardProfile> = Object.freeze({
   id: B_GUARD_PROFILE_ID, environment: 'isolated-candidate', policy: B_GUARD_POLICY, horizon: 14,
   currentModel: 'B-Guard', h14Mode: 'probability-only-v1', h7Mode: 'disabled-b-guard-owns-current',
   numericalContract: B_GUARD_NUMERICAL_CONTRACT, nativeSourceHash: B_GUARD_NATIVE_PIN.sourceHash,
-  bGuardWasmHash: B_GUARD_NATIVE_PIN.sha256, h14WasmHash: B_GUARD_NATIVE_PIN.sha256, codeHash: '',
+  bGuardWasmHash: B_GUARD_NATIVE_PIN.sha256, h14WasmHash: B_GUARD_NATIVE_PIN.sha256,
+  codeHash: B_GUARD_NATIVE_PIN.sourceHash,
 });
 
 export function assertBGuardProfile(profile: unknown): asserts profile is BGuardProfile {

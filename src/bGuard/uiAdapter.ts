@@ -1,10 +1,13 @@
 import { isCertifiedEventClaimable, type CertifiedSupplySnapshot } from "../../shared/certifiedSupply";
 import type { PublicationBytes } from "../../shared/forecastPublicationBytes";
+import { retainVerifiedConditionalAcquisition } from "../analytics/decisionAcquisition";
+import { observeDecision } from "../analytics/decisionLifecycle";
 import { futureEvents } from "../certified/events";
 import { awaitCertifiedRunPreparation, cancelCertifiedRunWhenHidden } from "../certifiedUi/runVisibility";
 import { readPreviewJoint } from "../lib/previewJoint";
 import { PreviewSourceError } from "../lib/previewSourceError";
 import { adaptiveShell, rootCandidate } from "../lib/rootCandidate";
+import { productionBStats } from "../lib/statsRuntime";
 import { serviceH14DeadlineMs } from "../serviceH14/deadline";
 import type { SolverInput } from "../types";
 import type { SolverResult } from "../hooks/calculatorShared";
@@ -266,8 +269,11 @@ export function createBGuardUiAdapter(
           if (interruptionReason) final.result.certified.interruptionReason = interruptionReason;
         }
         if (adaptiveShell) final.result.certified.previewSourceStatus = (joint?.snapshot ?? snapshot).sourceStatus;
-        if ((!legacyD0 || joint) && adaptiveShell && final.result.certified.final && run.output.status === "complete") {
+        if ((!legacyD0 || joint) && !rootCandidate && adaptiveShell && final.result.certified.final && run.output.status === "complete") {
           final.result.certified.previewTimedSupply = previewTimedSupply(requestInput);
+        }
+        if (productionBStats && rootConditional && joint) {
+          observeDecision(() => retainVerifiedConditionalAcquisition(final.result, source, joint));
         }
         return final;
       } catch (failure) {

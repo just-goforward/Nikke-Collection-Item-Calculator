@@ -7,7 +7,6 @@ import { CERTIFIED_RESPONSE_PAYLOAD_CEILING, CERTIFIED_RUNTIME_PAYLOAD_CEILING }
 import { AdaptiveSourceUnavailable, createAdaptiveSource } from '../serviceH14/adaptiveSource.ts';
 import { scanServiceJson, type ServiceH14Admission } from '../serviceH14/admission.ts';
 import { complementBound, ENDPOINT_PRUNE_BUDGET } from '../serviceH14/aggregate.ts';
-import { assertBatchSourceWidth } from '../serviceH14/binding.ts';
 import { ServiceH14DeadlineError, serviceH14DeadlineMs } from '../serviceH14/deadline.ts';
 import { down, up } from '../serviceH14/numeric.ts';
 import { isCertifiedPrefixStop } from '../serviceH14/source.ts';
@@ -17,7 +16,7 @@ import {
   bGuardAdaptiveDecision, bGuardAdaptivePrefixDecision, buildAdaptiveTollSchedule, buildForcedBatchPath,
   isCertifiedEarlyAdaptive,
 } from './adaptiveDecision.ts';
-import type { BGuardAuditWorkRequest, BGuardAuditWorkResponse } from './auditWorkerHandler.ts';
+import type { BGuardAuditWorkRequest, BGuardAuditWorkResponse, BGuardCertifiedPlanPatch } from './auditWorkerHandler.ts';
 import { compute1DMarginalBounds } from './earlyCertification.ts';
 import {
   assessProbabilityAccuracy, bGuardCurrentDate, classifyProbabilityOnlyH14, classifyProbabilityPrefixH14,
@@ -63,6 +62,11 @@ function hash(value: unknown): boolean {
 
 export class BGuardAuditBudgetError extends Error {
   constructor() { super('b_guard_audit_workspace'); this.name = 'BGuardAuditBudgetError'; }
+}
+
+function assertBatchSourceWidth(value: Bound, sourceL1Upper: number): void {
+  const slack = Math.min(1, down(sourceL1Upper + ENDPOINT_PRUNE_BUDGET));
+  requireThat(slack === 1 ? value.lower === 0 && value.upper === 1 : up(value.upper - value.lower) >= slack, 'batch_source_error');
 }
 
 export function sameBGuardCurrent(a: BGuardCurrent | null, b: BGuardCurrent | null): boolean {
@@ -292,6 +296,7 @@ function validateScope(output: BGuardOutput, input: BGuardInput, admission: Serv
 }
 
 export type BGuardAuditPrecomputed = {
+  certifiedPlan?: BGuardCertifiedPlanPatch;
   rescueCache?: Map<string, RescueLowerWitness | null>;
   exchangeCache?: Map<number, number>;
   marginalBounds?: BGuardFuturePBound[] | null;
@@ -362,15 +367,17 @@ export function prepareBGuardAuditMath(
     } catch {
       return null;
     }
+    const needCertifyPlan = records.length > 1 && records.length <= admission.plan.dates.length &&
+      !input.legacyD0 && !admission.plan.spectralCertified;
     const ready = output.status === 'complete' && output.reason === null && accuracy.practical &&
       (records.length === 15 || (output.earlyCertification !== undefined && records.length >= 1 && records.length <= 14 &&
         output.earlyCertification.certifiedThrough === records.length - 1));
     const prefixHorizon = records.length - 1;
     const prefix = !ready && output.prefixDecision !== undefined && isCertifiedPrefixStop(output.reason) &&
       prefixHorizon >= 1 && prefixHorizon < 14;
-    if (!ready && !prefix) return null;
+    if (!ready && !prefix && !needCertifyPlan) return null;
 
-    const horizon = ready ? 14 : prefixHorizon;
+    const horizon = ready ? 14 : Math.max(1, prefixHorizon);
     const needMarginalBounds = ready && output.earlyCertification?.kind === 'marginal_1d_envelope';
     const lastLevel = input.grade === 'SR' && input.level === 14;
     let firstDay: number | null = null;
@@ -381,7 +388,7 @@ export function prepareBGuardAuditMath(
     let needRescue = false;
     let needExchange = false;
 
-    if (current.status !== 'complete' && input.stock.some(p => p >= 10)) {
+    if ((ready || prefix) && current.status !== 'complete' && input.stock.some(p => p >= 10)) {
       let source: ReturnType<typeof createAdaptiveSource> | undefined;
       try {
         source = createAdaptiveSource(input, admission, audit, horizon);
@@ -412,7 +419,7 @@ export function prepareBGuardAuditMath(
       }
     }
 
-    if (!needRescue && !needExchange && !needMarginalBounds) return null;
+    if (!needCertifyPlan && !needRescue && !needExchange && !needMarginalBounds) return null;
     return {
       rescueKey,
       request: {
@@ -428,6 +435,7 @@ export function prepareBGuardAuditMath(
         tollHiByDay,
         curKit,
         batchPath,
+        needCertifyPlan,
         needRescue,
         needExchange,
         needMarginalBounds,
@@ -458,6 +466,36 @@ export function validateBGuardAuditMathResponse(
   if (response.peakBytes > maxManagedPayloadBytes) throw new BGuardAuditBudgetError();
 
   const out: BGuardAuditPrecomputed = {};
+  if (plan.request.needCertifyPlan) {
+    const patch = response.certifiedPlan;
+    if (!patch || typeof patch !== 'object' || !patch.hostWork || typeof patch.hostWork !== 'object' ||
+      !Array.isArray(patch.days) || patch.days.length !== 14) {
+      throw new Error('b_guard_audit_worker_plan');
+    }
+    const { hostScalarOps, hostStateVisits, hostIntegerOps } = patch.hostWork;
+    if (!Number.isSafeInteger(hostScalarOps) || hostScalarOps < 0 ||
+      !Number.isSafeInteger(hostStateVisits) || hostStateVisits < 0 ||
+      !Number.isSafeInteger(hostIntegerOps) || hostIntegerOps < 0 ||
+      !Number.isSafeInteger(patch.hostPerformedWork) ||
+      patch.hostPerformedWork !== hostScalarOps + hostStateVisits + hostIntegerOps) {
+      throw new Error('b_guard_audit_worker_plan');
+    }
+    const cohortCount = plan.request.plan.cohortCount;
+    for (let i = 0; i < 14; i++) {
+      const d = patch.days[i];
+      if (!d || typeof d !== 'object' || d.day !== i + 1 ||
+        !Array.isArray(d.window) || d.window.length !== 3 ||
+        !Number.isSafeInteger(d.window[0]) || !Number.isSafeInteger(d.window[1]) || !Number.isSafeInteger(d.window[2]) ||
+        typeof d.sourceL1Upper !== 'number' || !Number.isFinite(d.sourceL1Upper) ||
+        d.sourceL1Upper < 0 || d.sourceL1Upper > 2 ||
+        (d.positiveZeroKitCohort !== null &&
+          (!Number.isSafeInteger(d.positiveZeroKitCohort) || d.positiveZeroKitCohort < 0 ||
+            d.positiveZeroKitCohort >= cohortCount))) {
+        throw new Error('b_guard_audit_worker_plan');
+      }
+    }
+    out.certifiedPlan = patch;
+  }
   if (plan.request.needRescue && plan.rescueKey !== null) {
     const rescue = response.rescue;
     if (rescue !== null) {
@@ -551,9 +589,24 @@ export function assertBGuardOutput(output: BGuardOutput, request: BGuardRequest,
       requireThat(same(records[0], bGuardCurrentDate(current, p0, plan.dates[0]!.prefixKey)), 'current_d0');
       if (records.length > 1) {
         requireThat(records.length <= plan.dates.length && !input.legacyD0, 'plan_horizon');
-        audit.release(VALIDATION_SCRATCH);
-        certifyJointSourcePlan(plan, admission.priors, audit);
-        audit.reserve(VALIDATION_SCRATCH);
+        if (!plan.spectralCertified && precomputed?.certifiedPlan) {
+          const patch = precomputed.certifiedPlan;
+          plan.hostWork.hostScalarOps = patch.hostWork.hostScalarOps;
+          plan.hostWork.hostStateVisits = patch.hostWork.hostStateVisits;
+          plan.hostWork.hostIntegerOps = patch.hostWork.hostIntegerOps;
+          plan.hostPerformedWork = patch.hostPerformedWork;
+          for (let day = 1; day <= 14; day++) {
+            const dst = plan.dates[day]!, src = patch.days[day - 1]!;
+            dst.window = [src.window[0], src.window[1], src.window[2]];
+            dst.sourceL1Upper = src.sourceL1Upper;
+            dst.positiveZeroKitCohort = src.positiveZeroKitCohort;
+          }
+          plan.spectralCertified = true;
+        } else {
+          audit.release(VALIDATION_SCRATCH);
+          certifyJointSourcePlan(plan, admission.priors, audit);
+          audit.reserve(VALIDATION_SCRATCH);
+        }
       }
       for (let day = 1; day < records.length; day++) {
         check();
