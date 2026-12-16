@@ -237,6 +237,9 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
   // Lazy incident transport chunk uses B-Guard codeHash (not Solver A) and is not unaliased.
   const manifest = JSON.parse(await readFile(join(outDir, ".vite/manifest.json"), "utf8"));
   assert.equal(Object.hasOwn(manifest, "src/incidentTransport.ts"), false);
+  const normalizedInitial = boundary.initialModules.map((id) => id.replaceAll("\\", "/"));
+  assert.equal(normalizedInitial.some((id) => id.endsWith("/src/analytics/useBOutcomePort.ts")), false);
+  assert.equal(normalizedInitial.some((id) => id.endsWith("/src/bGuard/disabledOutcomePort.ts")), true);
   const incidentEntry = manifest["src/bGuard/incidentTransport.ts"];
   assert.ok(incidentEntry?.file, "Expected aliased src/bGuard/incidentTransport.ts chunk in manifest");
   const incidentChunkCode = await readFile(join(outDir, incidentEntry.file), "utf8");
@@ -246,6 +249,40 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
     if (manifest[dep]?.file) incidentGraphCodes.push(await readFile(join(outDir, manifest[dep].file), "utf8"));
   }
   assert.ok(incidentGraphCodes.join("\n").includes(receipt.bGuardNative.sourceHash));
+
+  await t.test("production site excludes optional detailed outcome consent/transport and privacy disclosure", async () => {
+    const activeJsFiles = Object.keys(receipt.files).filter(
+      (rel) => rel.startsWith("assets/") && rel.endsWith(".js") && !retained.has(rel),
+    );
+    const activeJs = (await Promise.all(activeJsFiles.map((rel) => readFile(join(outDir, rel), "utf8")))).join("\n");
+    assert.ok(activeJs.includes("/api/events"), "Expected anonymous aggregate stats endpoint");
+    assert.equal(activeJs.includes("b-outcome-v1"), false, "Must not ship optional relational outcome action");
+    assert.equal(activeJs.includes("/api/outcomes"), false, "Must not ship optional relational outcome endpoint");
+
+    for (const [rel, forbidden] of [
+      ["privacy.html", "선택 사항: B 상세 결과 기록"],
+      ["en/privacy.html", "Optional detailed B result reports"],
+      ["ja/privacy.html", "任意のB詳細結果レポート"],
+    ]) {
+      const html = await readFile(join(outDir, rel), "utf8");
+      assert.equal(html.includes(forbidden), false, `${rel} must not contain ${forbidden}`);
+    }
+
+    await rejectForgedFile(
+      "en/privacy.html",
+      (original) =>
+        Buffer.from(
+          original.toString("utf8").replace("</article>", "<p>Optional detailed B result reports</p></article>"),
+          "utf8",
+        ),
+      /b_guard_production_privacy_mismatch:en\/privacy\.html/,
+    );
+    await rejectForgedFile(
+      manifest["index.html"].file,
+      (original) => Buffer.from(`${original.toString("utf8")}\n// b-outcome-v1`, "utf8"),
+      /b_guard_production_forbidden_marker/,
+    );
+  });
 
   // Tampering any packaged file invalidates both verification and upload approval.
   const indexPath = join(outDir, "index.html");

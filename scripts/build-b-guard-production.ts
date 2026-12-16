@@ -7,35 +7,32 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { parseSync, Visitor } from "oxc-parser";
+import { parse } from "parse5";
 import type { Manifest } from "vite";
 import previewTrust from "../preview-gateway/trust.json" with { type: "json" };
 import retention from "../rollback/b-guard-production/retained.json" with { type: "json" };
+import {
+  B_GUARD_PRODUCTION_PRIVACY_POLICY,
+  FORBIDDEN_B_GUARD_PRIVACY_MARKERS,
+} from "../shared/legal/bGuardProductionPrivacy.ts";
+import { SITE_LOCALE_ORDER, type SiteLocale } from "../shared/siteLocales.ts";
 import enrollment from "../site-worker/production-root-release-v1.json" with { type: "json" };
 import { SERVICE_H14_BUILD } from "../src/serviceH14/generated/build.ts";
 import { portablePath, portablePins } from "../src/serviceH14/portablePins.ts";
 import type { BGuardWorkerChunkGraph } from "./b-guard-bundle-boundary.ts";
 import { assertBGuardNative } from "./b-guard-native-integrity.ts";
+import { legalPageFile, renderLegalPage } from "./legal-pages.ts";
 import { renderSitemap } from "./localized-pages.ts";
 import target from "./root-conditional-target.json" with { type: "json" };
-
-type RootStatsProductModule = {
-  assertRootStatsAssets(
-    dist: string,
-    manifest: Manifest,
-    provenOrphans?: readonly string[],
-  ): Promise<void>;
-  assertRootStatsPrivacy(dist: string): Promise<void>;
-};
-
-const { assertRootStatsAssets, assertRootStatsPrivacy } = (await import(
-  new URL("./root-stats-product.mjs", import.meta.url).href
-)) as RootStatsProductModule;
 
 export const B_GUARD_PRODUCTION_PROFILE = "b-guard-production-root-v1";
 export const B_GUARD_PRODUCTION_RECEIPT = ".vite/b-guard-production.json";
 export const PRODUCTION_SITE_WORKER = "collection-kit-site-production";
 export const PRODUCTION_HOSTNAME = "nikkecollection.com";
 export const PRODUCTION_ACCOUNT_ID = "15be33fd20ea78eb3d60b719be831148";
+const PRODUCTION_STATS_INLINE_SCRIPT =
+  'window.COLLECTION_STATS_CONFIG={endpoint:"https://nikkecollection.com",turnstileSiteKey:"0x4AAAAAADJiF42vmIlh7EOp"};';
 
 const ROOT = resolve(import.meta.dirname, "..");
 const ASSETS_IGNORE = "/.vite/\n";
@@ -87,7 +84,187 @@ const FORBIDDEN_MARKERS = [
   "forecast-async-test",
   "native_worker_prohibited",
   "C:/Users/",
+  "b-outcome-v1",
+  "/api/outcomes",
+  "decision_outcome_v4",
+  "/api/decision-outcomes",
 ] as const;
+
+const PRIVACY_LOCALE_BY_FILE = new Map<string, SiteLocale>(
+  SITE_LOCALE_ORDER.map((locale) => [legalPageFile("privacy", locale), locale]),
+);
+
+const ROOT_INDEX_PAGES = ["index.html", "en/index.html", "ja/index.html"] as const;
+
+type Parse5Node = {
+  tagName?: string;
+  value?: string;
+  attrs?: Array<{ name: string; value: string }>;
+  childNodes?: Parse5Node[];
+};
+
+function htmlAttr(node: Parse5Node, name: string): string | undefined {
+  return node.attrs?.find((a) => a.name === name)?.value;
+}
+
+function emittedImports(file: string, code: string): Set<string> {
+  const parsed = parseSync(file, code, { lang: "js", sourceType: "module" });
+  assert.equal(parsed.errors.length, 0, `b_guard_production_invalid_emitted_js:${file}`);
+  const requests = new Set<string>();
+  new Visitor({
+    ImportDeclaration(node) {
+      requests.add(node.source.value);
+    },
+    ExportAllDeclaration(node) {
+      requests.add(node.source.value);
+    },
+    ExportNamedDeclaration(node) {
+      if (node.source) requests.add(node.source.value);
+    },
+    ImportExpression(node) {
+      const s = node.source;
+      if (s.type === "Literal" && typeof s.value === "string") requests.add(s.value);
+      else if (s.type === "TemplateLiteral" && !s.expressions.length && s.quasis[0]?.value.cooked) {
+        requests.add(s.quasis[0].value.cooked);
+      } else {
+        assert.equal(s.type, "Identifier", `b_guard_production_computed_import:${file}`);
+      }
+    },
+  }).visit(parsed.program);
+  return requests;
+}
+
+async function assertBGuardProductionStatsAssets(
+  dist: string,
+  manifest: Manifest,
+  initialModules: readonly string[],
+  provenOrphans: readonly string[] = [],
+): Promise<void> {
+  const normalizedInitial = initialModules.map((id) => id.replaceAll("\\", "/"));
+  assert.equal(
+    normalizedInitial.some((id) => id.endsWith("/src/analytics/useBOutcomePort.ts")),
+    false,
+    "b_guard_production_unaliased_outcome_port",
+  );
+  assert.equal(
+    normalizedInitial.some((id) => id.endsWith("/src/bGuard/disabledOutcomePort.ts")),
+    true,
+    "b_guard_production_disabled_outcome_port_missing",
+  );
+  const omitted = new Set(
+    provenOrphans.map((name) => {
+      assert.match(name, ORPHAN_RE, `b_guard_production_unexpected_orphan:${name}`);
+      return `assets/${name}`;
+    }),
+  );
+  const entry = manifest["index.html"];
+  assert.ok(entry?.isEntry, "b_guard_production_root_entry_missing");
+  for (const file of ROOT_INDEX_PAGES) {
+    const tree = parse(await readFile(join(dist, file), "utf8")) as unknown as Parse5Node;
+    const nodes: Parse5Node[] = [tree];
+    const configs: string[] = [];
+    const entries: string[] = [];
+    const bases: (string | undefined)[] = [];
+    for (const node of nodes) {
+      if (node.childNodes) nodes.push(...node.childNodes);
+      if (node.tagName === "meta") {
+        assert.ok(
+          !/^content-security-policy(?:-report-only)?$/i.test(htmlAttr(node, "http-equiv") ?? ""),
+          `b_guard_production_unexpected_meta_csp:${file}`,
+        );
+      }
+      if (node.tagName === "base") bases.push(htmlAttr(node, "href"));
+      if (node.tagName !== "script") continue;
+      const body = (node.childNodes ?? []).map((n) => n.value ?? "").join("").trim();
+      if (body.includes("COLLECTION_STATS_CONFIG")) {
+        assert.ok(
+          !htmlAttr(node, "src") && !htmlAttr(node, "type"),
+          `b_guard_production_inactive_stats_config:${file}`,
+        );
+        configs.push(body);
+      }
+      if (htmlAttr(node, "type") === "module") entries.push(htmlAttr(node, "src") ?? "");
+    }
+    assert.deepEqual(bases, ["/"], file);
+    assert.deepEqual(configs, [PRODUCTION_STATS_INLINE_SCRIPT], file);
+    assert.deepEqual(entries, [`/${entry.file}`], file);
+  }
+
+  const requiredMarkers = [
+    "/api/events",
+    "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit",
+  ];
+  const graph = new Map<string, { edges: string[]; markers: string[] }>();
+  const declared = new Set<string>(["index.html"]);
+  for (const id of declared) {
+    const chunk = manifest[id];
+    assert.ok(chunk && /^assets\/[\w-]+\.js$/.test(chunk.file), `b_guard_production_invalid_chunk:${id}`);
+    const code = await readFile(join(dist, chunk.file), "utf8");
+    assert.equal(code.includes("b-outcome-v1"), false, `b_guard_production_outcome_transport_leak:${chunk.file}`);
+    assert.equal(code.includes("/api/outcomes"), false, `b_guard_production_outcome_route_leak:${chunk.file}`);
+    const children = new Map<string, string>();
+    for (const [kind, deps] of [
+      ["static", chunk.imports],
+      ["dynamic", chunk.dynamicImports],
+    ] as const) {
+      for (const dep of deps ?? []) {
+        const child = manifest[dep]?.file;
+        assert.ok(child && /^assets\/[\w-]+\.js$/.test(child), `b_guard_production_invalid_dep:${dep}`);
+        if (omitted.has(child)) {
+          assert.ok(
+            kind === "dynamic" && !code.includes(child.slice("assets/".length)),
+            `b_guard_production_reachable_omitted_chunk:${child}`,
+          );
+        } else {
+          children.set(child, dep);
+          declared.add(dep);
+        }
+      }
+    }
+    const edges: string[] = [];
+    for (const specifier of emittedImports(chunk.file, code)) {
+      assert.match(specifier, /^(?:\.\/|\/assets\/)[\w-]+\.js$/, `b_guard_production_unexpected_import:${chunk.file}:${specifier}`);
+      const targetId = children.get(specifier.replace(/^(?:\.\/|\/assets\/)/, "assets/"));
+      assert.ok(targetId, `b_guard_production_missing_manifest_import:${specifier}:${chunk.file}`);
+      edges.push(targetId);
+    }
+    graph.set(id, { edges, markers: requiredMarkers.filter((value) => code.includes(value)) });
+  }
+
+  const missing = new Set(requiredMarkers);
+  const reachable = new Set<string>(["index.html"]);
+  for (const id of reachable) {
+    const chunk = graph.get(id);
+    if (!chunk) continue;
+    for (const marker of chunk.markers) missing.delete(marker);
+    for (const child of chunk.edges) reachable.add(child);
+  }
+  assert.deepEqual([...missing], [], "b_guard_production_missing_stats_transport");
+}
+
+async function assertBGuardProductionPrivacy(dist: string): Promise<void> {
+  const article = (text: string) => text.match(/<article>[\s\S]*?<\/article>/g) ?? [];
+  for (const locale of SITE_LOCALE_ORDER) {
+    const path = legalPageFile("privacy", locale);
+    const html = await readFile(join(dist, path), "utf8");
+    const expected = renderLegalPage(
+      "privacy",
+      locale,
+      { npmLicensesMarkdown: "", rustCrates: [] },
+      { privacyPolicy: B_GUARD_PRODUCTION_PRIVACY_POLICY },
+    ).replaceAll("/preview/", "/");
+    const articles = article(html);
+    assert.equal(articles.length, 1, `b_guard_production_privacy_article_count:${path}`);
+    assert.deepEqual(articles, article(expected), `b_guard_production_privacy_mismatch:${path}`);
+    for (const forbidden of FORBIDDEN_B_GUARD_PRIVACY_MARKERS) {
+      assert.equal(
+        html.includes(forbidden),
+        false,
+        `b_guard_production_privacy_forbidden_disclosure:${path}:${forbidden}`,
+      );
+    }
+  }
+}
 
 export type BGuardProductionFilePin = { bytes: number; sha256: string };
 
@@ -440,7 +617,7 @@ export async function buildBGuardProduction(options: {
     ) as Manifest;
     const boundary = JSON.parse(
       await readFile(join(viteBuildDir, ".vite/certified-boundary.json"), "utf8"),
-    ) as { version: string; perWorker: BGuardWorkerChunkGraph[] };
+    ) as { version: string; initialModules: string[]; perWorker: BGuardWorkerChunkGraph[] };
     const { solver, audit } = assertDualWorkerBoundary(boundary);
 
     const emittedAssets = await readdir(join(viteBuildDir, "assets"));
@@ -494,7 +671,18 @@ export async function buildBGuardProduction(options: {
     const expectedSitemap = renderSitemap().replaceAll("/preview/", "/");
 
     for (const rel of [...new Set(baseFiles)].sort()) {
-      let bytes = Buffer.from(await regularBytes(join(viteBuildDir, rel)));
+      const privacyLocale = PRIVACY_LOCALE_BY_FILE.get(rel);
+      let bytes = privacyLocale
+        ? Buffer.from(
+            renderLegalPage(
+              "privacy",
+              privacyLocale,
+              { npmLicensesMarkdown: "", rustCrates: [] },
+              { privacyPolicy: B_GUARD_PRODUCTION_PRIVACY_POLICY },
+            ),
+            "utf8",
+          )
+        : Buffer.from(await regularBytes(join(viteBuildDir, rel)));
       if (/\.(?:html|xml)$/.test(rel)) {
         bytes = Buffer.from(bytes.toString("utf8").replaceAll("/preview/", "/"), "utf8");
       }
@@ -576,9 +764,10 @@ export async function buildBGuardProduction(options: {
       }
     }
 
-    // Verify B-Stats page graph (/api/events, b-outcome-v1, Turnstile, COLLECTION_STATS_CONFIG) & privacy tables.
-    await assertRootStatsAssets(outDir, manifest, orphans);
-    await assertRootStatsPrivacy(outDir);
+    // Verify aggregate B-Stats transport (/api/events, Turnstile, COLLECTION_STATS_CONFIG),
+    // absence of optional detailed outcome consent/transport, and production privacy pages.
+    await assertBGuardProductionStatsAssets(outDir, manifest, boundary.initialModules, orphans);
+    await assertBGuardProductionPrivacy(outDir);
 
     const jsTexts = await Promise.all(
       baseFiles
@@ -837,7 +1026,7 @@ export async function verifyBGuardProductionArtifact(
   // Re-verify dual-worker boundary and chunk inventory.
   const boundary = JSON.parse(
     Buffer.from(bytesByFile.get(".vite/certified-boundary.json") ?? []).toString("utf8"),
-  ) as { version: string; perWorker: BGuardWorkerChunkGraph[] };
+  ) as { version: string; initialModules: string[]; perWorker: BGuardWorkerChunkGraph[] };
   const { solver, audit } = assertDualWorkerBoundary(boundary);
   assert.equal(solver.entryFile, receipt.workers.solverEntry);
   assert.equal(audit.entryFile, receipt.workers.auditEntry);
@@ -850,8 +1039,8 @@ export async function verifyBGuardProductionArtifact(
   const manifest = JSON.parse(
     Buffer.from(bytesByFile.get(".vite/manifest.json") ?? []).toString("utf8"),
   ) as Manifest;
-  await assertRootStatsAssets(outDir, manifest, receipt.orphansOmitted);
-  await assertRootStatsPrivacy(outDir);
+  await assertBGuardProductionStatsAssets(outDir, manifest, boundary.initialModules, receipt.orphansOmitted);
+  await assertBGuardProductionPrivacy(outDir);
 
   const runtime = JSON.parse(
     Buffer.from(bytesByFile.get(".vite/forecast-runtime.json") ?? []).toString("utf8"),
