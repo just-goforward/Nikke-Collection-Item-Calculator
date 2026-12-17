@@ -105,6 +105,10 @@ pub(crate) fn exponent(s: usize, u: Units) -> usize {
     (b + p + y).min(CAPS[s][0])
 }
 
+pub(crate) fn first_depletion(initial: Units, left: Units, k: usize) -> bool {
+    left[k] == 1 && !(0..3).any(|j| initial[j] > 0 && left[j] == 0)
+}
+
 // After reserving finishers, full blocks need multiples of ten. Only the
 // partial block can need 1 or 3, the two gaps in sums of twos and fives.
 fn additive(d: isize) -> isize {

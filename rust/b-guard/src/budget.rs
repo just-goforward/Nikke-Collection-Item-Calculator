@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 pub(crate) const MANAGED: usize = 160 * 1024 * 1024;
 pub(crate) const INPUT: usize = 32 * 1024 * 1024;
 pub(crate) const OUTPUT: usize = 2 * 1024 * 1024;
+pub(crate) const MEMO_LIMIT: usize = 250_000;
 const COMPUTE_MS: f64 = 15_000.0 - 300.0;
 const MAX_COMPUTE_MS: f64 = 20_000.0 - 300.0;
 
@@ -162,7 +163,7 @@ impl Budget {
     }
 
     pub(crate) fn memo(&self, bytes: usize) -> Result<()> {
-        if self.entries.get() >= 250_000 {
+        if self.entries.get() >= MEMO_LIMIT {
             return Err("exact_memo_limit");
         }
         self.reserve(bytes)?;
