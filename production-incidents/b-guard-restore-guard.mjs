@@ -1,12 +1,12 @@
 import {readFileSync} from 'node:fs';
-import {bGuardBuild, bGuardCompatBuilds, deployedBuild, liveV20Builds} from './b-guard-compat-builds.ts';
+import {bGuardBuilds, bGuardCompatBuilds, deployedBuild, liveV20Builds} from './b-guard-compat-builds.ts';
 
 const sqlList = builds => builds.map(build => `'${build}'`).join(',');
 const nonStageUBuilds = bGuardCompatBuilds.filter(build => build !== deployedBuild);
 
 export const restoreToLiveB1Query = `SELECT COUNT(*) AS incompatible_outbox FROM notifications
 WHERE (build NOT IN (${sqlList(liveV20Builds)}) AND state IN ('pending','claimed'))
-   OR (build = '${bGuardBuild}' AND state <> 'sent')`;
+   OR (build IN (${sqlList(bGuardBuilds)}) AND state <> 'sent')`;
 
 export const restoreToStageUQuery = `SELECT COUNT(*) AS incompatible_outbox FROM notifications
 WHERE (build <> '${deployedBuild}' AND state IN ('pending','claimed'))

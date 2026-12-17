@@ -40,7 +40,7 @@ pub(super) fn decide(
     optimum: &Q,
     budget: &Budget,
 ) -> Result<Decision> {
-    let root = policy.root(start, initial, model, budget)?;
+    let root = policy.value(start, initial, model, budget)?;
     let uses = batch(policy, start, initial, model, root.kit, limit, budget)?;
     let unit = budget.power(root.e);
     let slot = 128 + unit.bits().div_ceil(8) as usize;
@@ -77,7 +77,7 @@ pub(super) fn decide(
             consumed[k] += &mass;
             if u[k] == 1 {
                 by_color[k] += &mass;
-                if !(0..3).any(|j| initial[j] > 0 && u[j] == 0) {
+                if game::first_depletion(initial, u, k) {
                     risk += &mass;
                 }
             }

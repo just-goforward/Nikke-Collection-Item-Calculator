@@ -1,4 +1,4 @@
-use crate::{budget, game, present, replay, Budget, Model, Object, Primary, Result, Units, Wire};
+use crate::{budget, game, present, Budget, Model, Object, Result, Units, Wire};
 use serde::{
     de::{Error, SeqAccess, Visitor},
     Deserialize, Deserializer,
@@ -70,7 +70,6 @@ fn starts<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<usize>, D:
 fn solve(request: Request, budget: &Budget) -> Result<Vec<u8>> {
     let limit = request.batch_limit;
     let setup = crate::setup(request.stock, request.basis, request.rates, limit, budget)?;
-    let initial = setup.initial;
     // Serialize each replay directly into one charged buffer, never a tree of all decisions.
     budget.reserve(budget::OUTPUT)?;
     let mut output = Vec::new();
@@ -81,20 +80,10 @@ fn solve(request: Request, budget: &Budget) -> Result<Vec<u8>> {
     let mut dst = &mut output[..];
     dst.write_all(br#"{"value":["#)
         .map_err(|_| "response_too_large")?;
-    let primary = Primary::for_grid(&request.states, initial, budget)?;
-    let mut policy = setup.policy(primary, budget)?;
+    let mut policy = setup.policy(&request.states, request.model, limit, budget)?;
     for (i, start) in request.states.into_iter().enumerate() {
         budget.check()?;
-        let optimum = policy.root_success(start, budget)?;
-        let decision = replay::decide(
-            &mut policy,
-            start,
-            initial,
-            request.model,
-            limit,
-            &optimum,
-            budget,
-        )?;
+        let decision = policy.decide(start, request.model, limit, budget)?;
         if i != 0 {
             dst.write_all(b",").map_err(|_| "response_too_large")?;
         }

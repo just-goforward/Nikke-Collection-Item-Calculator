@@ -247,22 +247,24 @@ struct Row {
     mask: u8,
 }
 
+#[derive(Default)]
 pub(crate) struct Primary {
     sweep: Option<Sweep>,
     memo: HashMap<(usize, Units), Row>,
 }
 
 impl Primary {
+    #[cfg(test)]
     pub(crate) fn new(s: usize, u: Units, budget: &Budget) -> Result<Self> {
         Self::from_starts(&[s], u, budget)
     }
 
-    #[cfg(all(feature = "grid", any(target_arch = "wasm32", test)))]
+    #[cfg(all(feature = "grid", test))]
     pub(crate) fn for_grid(starts: &[usize], initial: Units, budget: &Budget) -> Result<Self> {
         Self::from_starts(starts, initial, budget)
     }
 
-    fn from_starts(starts: &[usize], initial: Units, budget: &Budget) -> Result<Self> {
+    pub(crate) fn from_starts(starts: &[usize], initial: Units, budget: &Budget) -> Result<Self> {
         budget.check()?;
         Ok(Self {
             sweep: Sweep::build(starts, initial, budget)?,

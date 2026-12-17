@@ -435,7 +435,6 @@ pub(crate) struct Bounds {
     fixed: Fixed,
     attempts: Attempts,
     projected: Projection<3>,
-    repriced: Vec<Option<Projection<3>>>,
 }
 
 impl Bounds {
@@ -475,7 +474,6 @@ impl Bounds {
                 fees: [UNIT / 32, UNIT / 8, 0],
                 cells,
             },
-            repriced: Vec::new(),
             prices: dynamic,
         })
     }
@@ -534,30 +532,8 @@ impl Bounds {
         if (minimum as u128 * cheapest as u128) / UNIT as u128 > max_cost as u128 {
             return Ok(true);
         }
-        // Every ten blue uses certify a higher lower bound on all remaining marginal prices.
-        let step = spent[0] / 10;
-        let table = if step == 0 {
-            &mut self.projected
-        } else {
-            if self.repriced.len() < step {
-                let extra = step - self.repriced.len();
-                budget.reserve(extra * size_of::<Option<Projection<3>>>())?;
-                self.repriced
-                    .try_reserve_exact(extra)
-                    .map_err(|_| "managed_payload_ceiling")?;
-                self.repriced.resize_with(step, || None);
-            }
-            let slot = &mut self.repriced[step - 1];
-            if slot.is_none() {
-                *slot = Some(Projection {
-                    blue: self.prices[0].get(step * 10).copied().unwrap_or(UNIT),
-                    fees: self.projected.fees,
-                    cells: Grid::new(&self.prices, [u64::MAX; 3], budget)?,
-                });
-            }
-            slot.as_mut().unwrap()
-        };
-        let lower = table.mixture(edge, spent, &self.prices, budget)?;
+        // The first marginal blue price is a lower bound after every prefix.
+        let lower = self.projected.mixture(edge, spent, &self.prices, budget)?;
         // For a feasible continuation C + fee*T <= max_cost + fee*max_attempts.
         // Neither side includes the already forced use.
         let excludes = |bound: u64, fee: u64| {

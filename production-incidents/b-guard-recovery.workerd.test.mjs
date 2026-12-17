@@ -11,13 +11,13 @@ import {Miniflare} from 'miniflare';
 import {undoU} from '../scripts/ci/incident-stage-u-evidence.mjs';
 import native from '../src/bGuard/generated/native.json' with {type:'json'};
 import {SERVICE_H14_BUILD} from '../src/serviceH14/generated/build.ts';
-import {bGuardBuild, bGuardCompatBuilds, liveB1Build, liveV20Builds, productionB1PnpmBuild} from './b-guard-compat-builds.ts';
+import {bGuardBuild, bGuardBuilds, bGuardCompatBuilds, liveB1Build, liveV20Builds, previousBGuardBuild, productionB1PnpmBuild} from './b-guard-compat-builds.ts';
 import {requireDrained, restoreToLiveB1Query, restoreToStageUQuery} from './b-guard-restore-guard.mjs';
 
 const here = import.meta.dirname;
 const origin = 'https://nikkecollection.com';
 const liveB1 = liveB1Build;
-const builds = [undoU.build, productionB1PnpmBuild, liveB1, native.sourceHash];
+const builds = [undoU.build, productionB1PnpmBuild, liveB1, previousBGuardBuild, native.sourceHash];
 const unknown = 'f'.repeat(64);
 const admin = '1'.repeat(18), channel = '2'.repeat(18);
 
@@ -45,7 +45,7 @@ function options(tmp, contents, handler, binding = undoU.build) {
   };
 }
 
-test('B-Guard receiver handles three public releases with the fixed Stage U binding', async t => {
+test('B-Guard receiver handles live and candidate public releases with the fixed Stage U binding', async t => {
   const tmp = mkdtempSync(join(tmpdir(),'b-guard-receiver-'));
   t.after(() => rmSync(tmp,{recursive:true,force:true}));
   const out = join(tmp,'worker.js');
@@ -97,10 +97,11 @@ test('B-Guard receiver handles three public releases with the fixed Stage U bind
 
   await t.test('both restore targets account for delayed retries, claims and failed deliveries', async () => {
     assert.equal(liveV20Builds.length, 12);
-    assert.equal(bGuardCompatBuilds.length, 13);
+    assert.equal(bGuardBuilds.length, 2);
+    assert.equal(bGuardCompatBuilds.length, 14);
     assert.equal(bGuardBuild, native.sourceHash);
     const nonStageU = bGuardCompatBuilds.filter(build => build !== undoU.build);
-    for (const [query,incompatible] of [[restoreToLiveB1Query,[native.sourceHash]], [restoreToStageUQuery,nonStageU]]) {
+    for (const [query,incompatible] of [[restoreToLiveB1Query,[...bGuardBuilds]], [restoreToStageUQuery,nonStageU]]) {
       for (const build of [...bGuardCompatBuilds,unknown]) {
         for (const state of ['pending','claimed','uncertain','blocked','sent']) {
           const row = await db.prepare(`WITH notifications(build,state,next) AS (VALUES (?,?,unixepoch()+3600)) ${query}`)
@@ -121,8 +122,9 @@ test('B-Guard receiver handles three public releases with the fixed Stage U bind
     await dispatch(bodyFor(undoU.build),202);
     await dispatch(bodyFor(productionB1PnpmBuild),202);
     await dispatch(bodyFor(liveB1),202);
+    await dispatch(bodyFor(previousBGuardBuild),202);
     await dispatch(init.body,202);
-    for (const [query,count] of [[restoreToLiveB1Query,1],[restoreToStageUQuery,3]]) {
+    for (const [query,count] of [[restoreToLiveB1Query,2],[restoreToStageUQuery,4]]) {
       const row = await db.prepare(query).first();
       assert.equal(row.incompatible_outbox,count);
       assert.throws(() => requireDrained(row),/Refusing/);
@@ -142,7 +144,7 @@ test('B-Guard receiver handles three public releases with the fixed Stage U bind
 
   await t.test('blocks B-1 and B-Guard private canaries before contacting Discord', async () => {
     const before = calls.length;
-    for (const build of [liveB1,native.sourceHash]) {
+    for (const build of [liveB1,previousBGuardBuild,native.sourceHash]) {
       await db.prepare("INSERT INTO notifications(day,build,reason,stage) VALUES (unixepoch()/86400,?,'canary','private')").bind(build).run();
       await tick();
       const row = await db.prepare("SELECT state,attempts FROM notifications WHERE build=? AND reason='canary'").bind(build).first();
@@ -151,8 +153,8 @@ test('B-Guard receiver handles three public releases with the fixed Stage U bind
     assert.equal(calls.length,before);
   });
 
-  await t.test('substituting either later release for the binding rejects all three builds', async () => {
-    for (const binding of [liveB1,native.sourceHash]) {
+  await t.test('substituting any later release for the binding rejects all builds', async () => {
+    for (const binding of [liveB1,previousBGuardBuild,native.sourceHash]) {
       await mf.setOptions(options(tmp,contents,discord,binding));
       for (const build of builds) await dispatch(bodyFor(build),400);
     }

@@ -20,7 +20,6 @@ use num_rational::BigRational as Q;
 use num_traits::Zero;
 use policy::Policy;
 use prices::Prices;
-use primary::Primary;
 use serde::{
     de::{value::MapAccessDeserializer, MapAccess, Visitor},
     Deserialize, Serialize,
@@ -166,10 +165,15 @@ fn setup(
 }
 
 impl Setup {
-    fn policy(self, primary: Primary, budget: &Budget) -> Result<Policy> {
+    fn policy(
+        self,
+        starts: &[usize],
+        model: Model,
+        limit: usize,
+        budget: &Budget,
+    ) -> Result<Policy> {
         let prices = Prices::new(self.stock, self.basis, &self.rates, budget)?;
-        let bounds = prices.bounds(budget)?;
-        Ok(Policy::new(self.initial, prices, primary, bounds))
+        Policy::new(starts, self.initial, prices, model, limit, budget)
     }
 }
 
@@ -180,22 +184,8 @@ fn decide(request: Request, budget: &Budget) -> Result<Decision> {
     let start = game::encode(&request.grade, request.level, request.exp)?;
     let limit = request.batch_limit.unwrap_or(10);
     let setup = setup(request.stock, request.basis, request.rates, limit, budget)?;
-    let initial = setup.initial;
-    let mut primary = Primary::new(start, initial, budget)?;
-    let optimum = primary.success(start, initial, budget)?;
-    let mut policy = setup.policy(primary, budget)?;
-    if request.model == Model::Guard && game::certain(start, initial) {
-        policy.sweep(start, budget)?;
-    }
-    let decision = replay::decide(
-        &mut policy,
-        start,
-        initial,
-        request.model,
-        limit,
-        &optimum,
-        budget,
-    )?;
+    let mut policy = setup.policy(&[start], request.model, limit, budget)?;
+    let decision = policy.decide(start, request.model, limit, budget)?;
     budget.check()?;
     policy.retain_bounds();
     Ok(decision)
@@ -256,6 +246,45 @@ mod tests {
 
     fn run(req: Value) -> Value {
         serde_json::from_slice(&solve_json(req.to_string().as_bytes())).unwrap()
+    }
+
+    #[test]
+    fn uncapped_stock_and_absent_purple_preserve_the_all_yellow_batch() {
+        let mut req = request();
+        req["grade"] = json!("R");
+        req["level"] = json!(0);
+        req["exp"] = json!(0);
+        req["stock"] = json!([99999, 0, 90000]);
+        req["basis"] = json!([100000, 0, 100000]);
+        let zero = json!({"numerator":"0","denominator":"1"});
+        let one = json!({"numerator":"1","denominator":"1"});
+        // Three certain R exits, then sum the yellow survival products in
+        // each SR block (three trials per level before the certain finisher).
+        let total = json!({"numerator":"45693870584637","denominator":"400000000000"});
+        for model in ["A0", "B-Guard"] {
+            req["model"] = json!(model);
+            assert_eq!(
+                run(req.clone())["value"],
+                json!({"kit":2,"mask":4,"uses":1,"p":one,"total":total,"depleted":zero,
+                       "consumed":[zero,zero,total],"byColor":[zero,zero,zero]})
+            );
+        }
+    }
+
+    #[test]
+    fn uncertain_promotion_does_not_retain_entire_probability_frontier() {
+        let mut req = request();
+        req["grade"] = json!("R");
+        req["level"] = json!(0);
+        req["exp"] = json!(0);
+        req["stock"] = json!([500, 150, 50]);
+        let b = Budget::until(f64::MAX, 16 << 20);
+        let output: Value =
+            serde_json::from_slice(&response(req.to_string().as_bytes(), &b)).unwrap();
+        let p = &output["value"]["p"];
+        assert!(p["numerator"].is_string(), "{output}");
+        assert_ne!(p["numerator"], "0");
+        assert_ne!(p["denominator"], "1");
     }
 
     #[test]
@@ -345,5 +374,128 @@ mod tests {
         let mut req = request();
         req["rates"][0]["numerator"] = Value::String("9".repeat(1025));
         assert_eq!(run(req)["error"], "invalid_daily_rates");
+    }
+
+    #[test]
+    fn forced_tie_and_inherited_basis_preserve_batch_invariants() {
+        let one = json!({"numerator":"1","denominator":"1"});
+        let zero = json!({"numerator":"0","denominator":"1"});
+        let mut tie1 = json!({
+            "model": "B-Guard", "grade": "SR", "level": 14, "exp": 2300,
+            "stock": [10, 20, 10], "rates": [one, one, zero], "batchLimit": 1
+        });
+        let mut tie15 = tie1.clone();
+        tie15["batchLimit"] = json!(15);
+        let a = run(tie1.clone());
+        let b = run(tie15.clone());
+        assert_eq!(a["value"]["total"], b["value"]["total"]);
+        assert_eq!(a["value"]["depleted"], b["value"]["depleted"]);
+        assert_eq!(a["value"]["p"], b["value"]["p"]);
+
+        for (level, exp, stock, basis) in [
+            (14, 2800, [10, 20, 20], [10, 30, 20]),
+            (14, 0, [9, 20, 0], [19, 20, 0]),
+        ] {
+            let req = json!({
+                "model": "B-Guard", "grade": "SR", "level": level, "exp": exp,
+                "stock": stock, "basis": basis, "rates": [one, one, one], "batchLimit": 10
+            });
+            assert!(run(req)["value"]["p"]["numerator"].is_string());
+        }
+        tie1["model"] = json!("A0");
+        tie15["model"] = json!("A0");
+        assert_eq!(run(tie1)["value"]["total"], run(tie15)["value"]["total"]);
+    }
+
+    #[test]
+    fn checkpoint_handles_witness_shortcut_and_uncertain_large_stocks_within_tight_memory() {
+        let rates = [
+            json!({"numerator":"2229","denominator":"100"}),
+            json!({"numerator":"502","denominator":"100"}),
+            json!({"numerator":"142","denominator":"100"}),
+        ];
+        // Ultra-high stocks hit the zero-cell witness shortcut within 2 MiB.
+        for stock in [[100000, 100000, 100000], [100000, 10000, 1000]] {
+            let req = json!({
+                "model": "B-Guard", "grade": "R", "level": 0, "exp": 0,
+                "stock": stock, "rates": rates, "batchLimit": 15
+            });
+            let b = Budget::until(f64::MAX, 2 << 20);
+            let out: Value =
+                serde_json::from_slice(&response(req.to_string().as_bytes(), &b)).unwrap();
+            assert_eq!(out["value"]["p"], json!({"numerator":"1","denominator":"1"}), "{out}");
+        }
+        // Large uncertain stocks stay within 16 MiB without exact_memo_limit.
+        for (grade, stock) in [("R", [1070, 170, 30]), ("SR", [870, 230, 100])] {
+            let req = json!({
+                "model": "B-Guard", "grade": grade, "level": 0, "exp": 0,
+                "stock": stock, "rates": rates, "batchLimit": 15
+            });
+            let b = Budget::until(f64::MAX, 16 << 20);
+            let out: Value =
+                serde_json::from_slice(&response(req.to_string().as_bytes(), &b)).unwrap();
+            let p = &out["value"]["p"];
+            assert!(p["numerator"].is_string(), "{out}");
+            assert_ne!(p["numerator"], p["denominator"], "{out}");
+        }
+        // Extreme supply rates (1e30 and mixed 1e36) retain full cost precision via scaling.
+        let huge = json!({"numerator": format!("1{}", "0".repeat(30)), "denominator": "1"});
+        let req_huge = json!({
+            "model": "B-Guard", "grade": "R", "level": 0, "exp": 0,
+            "stock": [100000, 100000, 100000], "rates": [huge, huge, huge], "batchLimit": 15
+        });
+        let b_huge = Budget::until(f64::MAX, 2 << 20);
+        let out_huge: Value =
+            serde_json::from_slice(&response(req_huge.to_string().as_bytes(), &b_huge)).unwrap();
+        assert_eq!(out_huge["value"]["kit"], 2, "{out_huge}");
+        let req_mixed = json!({
+            "model": "A0", "grade": "R", "level": 6, "exp": 400,
+            "stock": [1912, 0, 73], "basis": [2202, 0, 513],
+            "rates": [
+                {"numerator": "60000000000000000", "denominator": "827"},
+                {"numerator": "0", "denominator": "1"},
+                {"numerator": format!("1{}", "0".repeat(36)), "denominator": "1"}
+            ],
+            "batchLimit": 10
+        });
+        assert!(run(req_mixed)["value"]["p"]["numerator"].is_string());
+        // Mixed-magnitude rates (30-46 orders of magnitude apart) keep full f64 cost precision.
+        let req_mixed_bg = json!({
+            "model": "B-Guard", "grade": "R", "level": 5, "exp": 100,
+            "stock": [143, 756, 28],
+            "rates": [
+                {"numerator": format!("1{}", "0".repeat(28)), "denominator": "1"},
+                {"numerator": format!("1{}", "0".repeat(30)), "denominator": "1"},
+                {"numerator": "2341", "denominator": "100"}
+            ],
+            "batchLimit": 2
+        });
+        assert!(run(req_mixed_bg)["value"]["p"]["numerator"].is_string());
+        let req_mixed_a0 = json!({
+            "model": "A0", "grade": "R", "level": 0, "exp": 100,
+            "stock": [116, 621, 203], "basis": [286, 961, 703],
+            "rates": [
+                {"numerator": "1", "denominator": "1"},
+                {"numerator": format!("1{}", "0".repeat(46)), "denominator": "1"},
+                {"numerator": format!("2{}", "0".repeat(20)), "denominator": "677"}
+            ],
+            "batchLimit": 3
+        });
+        assert!(run(req_mixed_a0)["value"]["p"]["numerator"].is_string());
+        // Expensive yellow retained as a rare worst-case certainty backup must not be pruned.
+        for model in ["A0", "B-Guard"] {
+            let req_backup = json!({
+                "model": model, "grade": "R", "level": 0, "exp": 0,
+                "stock": [2120, 30, 10],
+                "rates": [
+                    {"numerator": "1000", "denominator": "1"},
+                    {"numerator": "3000", "denominator": "1"},
+                    {"numerator": "0", "denominator": "1"}
+                ],
+                "batchLimit": 15
+            });
+            let out = run(req_backup);
+            assert_ne!(out["value"]["consumed"][2]["numerator"], "0", "{model}: {out}");
+        }
     }
 }

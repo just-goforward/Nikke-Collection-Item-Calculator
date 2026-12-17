@@ -2,19 +2,18 @@ use crate::{
     bounds::Bounds,
     game::{certain, certain_mask, edge, exponent, CAPS},
     primary::Primary,
-    Budget, Model, Prices, Result, Units, TERMINAL,
+    Budget, Decision, Model, Prices, Result, Units, TERMINAL,
 };
 use num_bigint::BigUint;
 use num_traits::Zero;
 use std::{cmp::Ordering, collections::HashMap};
 
+mod checkpoint;
 mod rank_table;
-mod stripe;
 
 #[derive(Clone)]
 pub(crate) struct Row {
     pub(crate) e: usize,
-    pub(crate) lower: BigUint,
     pub(crate) attempts: BigUint,
     pub(crate) risk: BigUint,
     pub(crate) kit: Option<usize>,
@@ -25,7 +24,6 @@ impl Row {
     fn stop() -> Self {
         Self {
             e: 0,
-            lower: BigUint::zero(),
             attempts: BigUint::zero(),
             risk: BigUint::zero(),
             kit: None,
@@ -55,10 +53,6 @@ fn weighted(p: usize, great: u64, normal: u64) -> u64 {
     p as u64 * great + (1000 - p) as u64 * normal
 }
 
-fn risk_sum(p: usize, great: u64, normal: u64) -> u64 {
-    (p as u128 * great as u128 + (1000 - p) as u128 * normal as u128) as u64
-}
-
 // One downward rounding each for price and transition, one upward rounding
 // for T and D. At depth e, cost is short by <= 2e ticks and T,D high by <= e.
 #[derive(Clone, Copy, Default)]
@@ -67,8 +61,6 @@ struct Plan {
     attempts: u64,
     risk: u64,
     mask: u8,
-    floor: u16,
-    upper: u16,
 }
 
 impl Plan {
@@ -83,28 +75,56 @@ pub(crate) struct Policy {
     initial: Units,
     prices: Prices,
     primary: Primary,
-    bounds: Bounds,
+    bounds: Option<Bounds>,
     rows: HashMap<Key, Row>,
-    table: rank_table::Table,
-    stripe: Option<stripe::Stripe>,
+    table: Option<rank_table::Table>,
+    checkpoint: Option<checkpoint::Checkpoint>,
 }
 
 impl Policy {
-    pub(crate) fn new(initial: Units, prices: Prices, primary: Primary, bounds: Bounds) -> Self {
-        Self {
+    pub(crate) fn new(
+        starts: &[usize],
+        initial: Units,
+        prices: Prices,
+        model: Model,
+        limit: usize,
+        budget: &Budget,
+    ) -> Result<Self> {
+        let table = rank_table::Table::new(starts[0], initial, budget)?;
+        let (primary, bounds, checkpoint) = if table.is_some() {
+            (
+                Primary::from_starts(starts, initial, budget)?,
+                Some(prices.bounds(budget)?),
+                None,
+            )
+        } else {
+            budget.discard_previous();
+            let cp = checkpoint::Checkpoint::new(starts, initial, &prices, model, limit, budget)?;
+            (Primary::default(), None, Some(cp))
+        };
+        Ok(Self {
             initial,
             prices,
             primary,
             bounds,
             rows: HashMap::new(),
-            table: rank_table::Table::default(),
-            stripe: None,
-        }
+            table,
+            checkpoint,
+        })
     }
 
-    #[cfg(all(feature = "grid", any(target_arch = "wasm32", test)))]
-    pub(super) fn root_success(&mut self, start: usize, budget: &Budget) -> Result<crate::Q> {
-        self.primary.success(start, self.initial, budget)
+    pub(crate) fn decide(
+        &mut self,
+        start: usize,
+        model: Model,
+        limit: usize,
+        budget: &Budget,
+    ) -> Result<Decision> {
+        if let Some(cp) = &self.checkpoint {
+            return cp.decide(start, limit, budget);
+        }
+        let optimum = self.primary.success(start, self.initial, budget)?;
+        crate::replay::decide(self, start, self.initial, model, limit, &optimum, budget)
     }
 
     fn key(&self, s: usize, u: Units, model: Model) -> Key {
@@ -123,7 +143,9 @@ impl Policy {
     }
 
     pub(crate) fn retain_bounds(self) {
-        self.bounds.retain();
+        if let Some(bounds) = self.bounds {
+            bounds.retain();
+        }
     }
 
     pub(super) fn action(
@@ -134,10 +156,6 @@ impl Policy {
         budget: &Budget,
     ) -> Result<(Option<usize>, u8)> {
         if s != TERMINAL {
-            if let Some(stripe) = &self.stripe {
-                let mask = stripe.mask(s, u, model)?;
-                return Ok((Some(mask.trailing_zeros() as usize), mask));
-            }
             if let Some(row) = self.rows.get(&self.key(s, u, model)) {
                 return Ok((row.kit, row.mask));
             }
@@ -161,18 +179,14 @@ impl Policy {
             return Ok(row.clone());
         }
         budget.tick()?;
-        let mask = if let Some(stripe) = &self.stripe {
-            stripe.mask(s, u, model)?
-        } else {
-            self.rank(s, u, model, budget)?.mask
-        };
+        let mask = self.rank(s, u, model, budget)?.mask;
         let mut row = if mask == 0 {
             Row::stop()
         } else {
             self.forced(s, u, model, mask.trailing_zeros() as usize, budget)?
         };
         row.mask = mask;
-        let bytes: usize = [&row.lower, &row.attempts, &row.risk]
+        let bytes: usize = [&row.attempts, &row.risk]
             .into_iter()
             .map(|n| n.bits().div_ceil(8) as usize)
             .sum();
@@ -200,7 +214,6 @@ impl Policy {
         rest[k] -= 1;
         let mut row = Row {
             e,
-            lower: unit * self.prices.floor(model, u, k),
             attempts: unit.clone(),
             risk: if rest[k] == 0 {
                 unit.clone()
@@ -211,13 +224,13 @@ impl Policy {
             mask: 1 << k,
         };
         let [p, g, n] = edge(s, k);
+        let p = if g == n { 1000 } else { p };
         for (child, per) in [(g, p), (n, 1000 - p)] {
             if per == 0 || child == TERMINAL {
                 continue;
             }
             let part = self.value(child, rest, model, budget)?;
             let weight = budget.power(e - 1 - part.e) * per;
-            row.lower += part.lower * &weight;
             row.attempts += part.attempts * &weight;
             if rest[k] != 0 {
                 row.risk += part.risk * weight;
@@ -235,72 +248,14 @@ impl Policy {
         second: usize,
         budget: &Budget,
     ) -> Result<Ordering> {
-        let a = self.forced(s, u, model, first, budget)?;
-        let b = self.forced(s, u, model, second, budget)?;
-        if &a.lower + &a.attempts < b.lower {
-            return Ok(Ordering::Less);
-        }
-        if &b.lower + &b.attempts < a.lower {
-            return Ok(Ordering::Greater);
-        }
-        let cost = self
-            .prices
-            .compare(s, u, model, first, second, budget, |id, left| {
-                self.rows
-                    .get(&self.key(id, left, model))
-                    .map(|row| row.kit)
-                    .ok_or("missing_policy_row")
-            })?;
-        Ok(cost
-            .then_with(|| a.attempts.cmp(&b.attempts))
-            .then_with(|| a.risk.cmp(&b.risk)))
-    }
-
-    // Close admission checks need only T and D, not permanent exact cost rows.
-    fn resources(
-        &mut self,
-        s: usize,
-        mut u: Units,
-        model: Model,
-        k: usize,
-        mass: &BigUint,
-        budget: &Budget,
-    ) -> Result<[BigUint; 2]> {
-        budget.tick()?;
-        u[k] -= 1;
-        let mut attempts = mass.clone();
-        let mut risk = if u[k] == 0 {
-            mass.clone()
-        } else {
-            BigUint::zero()
-        };
-        let [p, g, n] = edge(s, k);
-        let per = if g == n { 1000 } else { p };
-        for (child, w) in [(g, per), (n, 1000 - per)] {
-            if child == TERMINAL || w == 0 {
-                continue;
-            }
-            let kit = if let Some(stripe) = &self.stripe {
-                Some(stripe.mask(child, u, model)?.trailing_zeros() as usize)
-            } else if let Some(row) = self.rows.get(&self.key(child, u, model)) {
-                row.kit
-            } else {
-                let plan = self.rank(child, u, model, budget)?;
-                (plan.mask != 0).then(|| plan.kit())
-            };
-            let Some(kit) = kit else { continue };
-            let portion = if w == 1000 {
-                mass.clone()
-            } else {
-                (mass / 1000u32) * w
-            };
-            let [a, d] = self.resources(child, u, model, kit, &portion, budget)?;
-            attempts += a;
-            if u[k] != 0 {
-                risk += d;
-            }
-        }
-        Ok([attempts, risk])
+        let [cost, attempts, risk] =
+            self.prices
+                .compare(s, u, model, first, second, budget, |id, left| {
+                    let key = self.key(id, left, model);
+                    let mask = self.table.as_ref().unwrap().get(key).mask;
+                    Ok((mask != 0).then(|| mask.trailing_zeros() as usize))
+                })?;
+        Ok(cost.then(attempts).then(risk))
     }
 
     fn admissible(
@@ -312,7 +267,10 @@ impl Policy {
         budget: &Budget,
     ) -> Result<bool> {
         let e = exponent(s, u) as u64;
-        if plan.attempts > base.attempts + e || plan.risk > base.risk + e {
+        if plan.attempts > base.attempts + e
+            || plan.risk > base.risk + e
+            || (base.risk == 0 && plan.risk != 0)
+        {
             return Ok(false);
         }
         let t_ok = plan.attempts == ATTEMPT || plan.attempts + e <= base.attempts;
@@ -320,14 +278,9 @@ impl Policy {
         if t_ok && d_ok {
             return Ok(true);
         }
-        let unit = budget.power(e as usize);
-        let mut scratch = budget.workspace();
-        scratch.add(
-            (3 * e as usize + 6) * (size_of::<BigUint>() + unit.bits().div_ceil(8) as usize + 1),
-        )?;
-        let [a, d] = self.resources(s, u, Model::A0, base.kit(), unit, budget)?;
-        let [t, r] = self.resources(s, u, Model::Guard, plan.kit(), unit, budget)?;
-        Ok(t <= a && r <= d)
+        let a = self.forced(s, u, Model::A0, base.kit(), budget)?;
+        let v = self.forced(s, u, Model::Guard, plan.kit(), budget)?;
+        Ok(v.attempts <= a.attempts && v.risk <= a.risk)
     }
 
     fn rank(&mut self, s: usize, u: Units, model: Model, budget: &Budget) -> Result<Plan> {
@@ -335,8 +288,8 @@ impl Policy {
             return Ok(Plan::default());
         }
         let key = self.key(s, u, model);
-        let blue = u[0] as u16;
-        if let Some(plan) = self.table.find(key, blue) {
+        let plan = self.table.as_ref().unwrap().get(key);
+        if plan.mask != 0 {
             return Ok(plan);
         }
         budget.tick()?;
@@ -353,20 +306,16 @@ impl Policy {
             if model == Model::Guard {
                 base = Some(self.rank(s, u, Model::A0, budget)?);
             } else if guaranteed {
-                mask &= self.bounds.fixed_candidates(s, u, budget)?;
+                mask &= self
+                    .bounds
+                    .as_mut()
+                    .unwrap()
+                    .fixed_candidates(s, u, budget)?;
             }
         }
         let depth = exponent(s, u) as u64;
         let gap = depth * 2;
         let mut best: Option<Plan> = None;
-        // At P=1 reducing blue cannot improve a discarded fixed-price action.
-        // Guard additionally preserves A0 and every inspected continuation;
-        // a blue incumbent would itself reprice and forbids this reuse.
-        let mut floor = if guaranteed {
-            base.map_or(0, |x| x.floor)
-        } else {
-            blue
-        };
         let start = base.map_or(0, Plan::kit);
         for i in 0..3 {
             let k = (start + i) % 3;
@@ -391,10 +340,13 @@ impl Policy {
                             continue;
                         }
                     }
-                    if self
-                        .bounds
-                        .excludes(rest, [p, g, n], cost, attempts, budget)?
-                    {
+                    if self.bounds.as_mut().unwrap().excludes(
+                        rest,
+                        [p, g, n],
+                        cost,
+                        attempts,
+                        budget,
+                    )? {
                         continue;
                     }
                 }
@@ -402,11 +354,7 @@ impl Policy {
             } else {
                 None
             };
-            let used = u16::from(k == 0);
             let great = self.rank(g, rest, model, budget)?;
-            if model == Model::Guard {
-                floor = floor.max(great.floor + used);
-            }
             if let Some((cost, attempts, risk)) = ceiling {
                 let t = p as u64 * (great.attempts.saturating_sub(depth) / (ATTEMPT / PAGE));
                 let c = p as u64 * great.cost;
@@ -423,7 +371,7 @@ impl Policy {
                     && q != 0
                     && g != TERMINAL
                     && g != n
-                    && self.bounds.excludes(
+                    && self.bounds.as_mut().unwrap().excludes(
                         rest,
                         [1000, n, n],
                         (1000 * cost - c).div_ceil(q),
@@ -439,20 +387,15 @@ impl Policy {
             } else {
                 self.rank(n, rest, model, budget)?
             };
-            if model == Model::Guard {
-                floor = floor.max(normal.floor + used);
-            }
             let mut candidate = Plan {
                 cost: price + weighted(p, great.cost, normal.cost) / 1000,
                 attempts: ATTEMPT + weighted(p, great.attempts, normal.attempts).div_ceil(1000),
                 risk: if rest[k] == 0 {
                     RISK
                 } else {
-                    risk_sum(p, great.risk, normal.risk).div_ceil(1000)
+                    weighted(p, great.risk, normal.risk).div_ceil(1000)
                 },
                 mask: 1 << k,
-                floor: 0,
-                upper: blue,
             };
             if let Some(current) = best {
                 if candidate.cost > current.cost + gap {
@@ -467,7 +410,6 @@ impl Policy {
                     match self.compare(s, u, model, k, current.kit(), budget)? {
                         Ordering::Greater => continue,
                         Ordering::Equal => {
-                            floor = blue;
                             let ties = candidate.mask | current.mask;
                             if current.kit() < k {
                                 candidate = current;
@@ -478,18 +420,10 @@ impl Policy {
                     }
                 }
             }
-            if model == Model::Guard && k == 0 {
-                floor = blue;
-            } else if model == Model::A0 && guaranteed && candidate.mask.count_ones() == 1 {
-                floor = (great.floor.max(normal.floor) + used)
-                    .max(2 * used)
-                    .min(blue);
-            }
             best = Some(candidate);
         }
-        let mut winner = best.ok_or("no_feasible_guard_action")?;
-        winner.floor = floor;
-        self.table.save(key, winner, self.initial, budget)?;
+        let winner = best.ok_or("no_feasible_guard_action")?;
+        self.table.as_mut().unwrap().save(key, winner);
         Ok(winner)
     }
 }
@@ -501,15 +435,48 @@ mod tests {
     use num_traits::One;
 
     #[test]
+    fn block_sweep_matches_individual_rankings_across_promotion_and_ties() -> Result<()> {
+        for (stock, basis) in [
+            ([39, 21, 18], [54, 30, 21]),
+            ([55, 0, 44], [64, 0, 64]),
+            ([20, 20, 20], [20, 20, 20]),
+        ] {
+            let rates = std::array::from_fn(|_| Q::one());
+            let initial = stock.map(|n| n / 10);
+            for block in [0, 50, 100, 150, 300, 450] {
+                let width = if block < 150 { 10 } else { 30 };
+                let starts = [1, 2, 3, 4, 5].map(|i| block + i * width - 1);
+                let budget = Budget::new();
+                for model in [Model::A0, Model::Guard] {
+                    let prices_r = Prices::new(stock, basis, &rates, &budget)?;
+                    let mut ranked = Policy::new(&starts, initial, prices_r, model, 15, &budget)?;
+                    let prices_c = Prices::new(stock, basis, &rates, &budget)?;
+                    let cp = checkpoint::Checkpoint::new(
+                        &starts, initial, &prices_c, model, 15, &budget,
+                    )?;
+                    for start in starts {
+                        let expected = ranked.decide(start, model, 15, &budget)?;
+                        let actual = cp.decide(start, 15, &budget)?;
+                        assert_eq!(
+                            serde_json::json!(actual),
+                            serde_json::json!(expected),
+                            "{stock:?}, state {start}, {model:?}"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn interior_rankings_leave_room_for_exact_replay_under_pressure() -> Result<()> {
         let budget = Budget::new();
         let stock = [2250, 0, 0];
         let initial = [225, 0, 0];
         let rates = std::array::from_fn(|_| Q::one());
         let prices = Prices::new(stock, stock, &rates, &budget)?;
-        let bounds = prices.bounds(&budget)?;
-        let primary = Primary::new(150, initial, &budget)?;
-        let mut policy = Policy::new(initial, prices, primary, bounds);
+        let mut policy = Policy::new(&[150], initial, prices, Model::Guard, 10, &budget)?;
         budget.reserve(MANAGED - budget.peak.get() - 4096)?;
         let s = crate::game::encode("SR", 14, 2800)?;
         for blue in 1..=225 {
