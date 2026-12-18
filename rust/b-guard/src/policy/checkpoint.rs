@@ -14,6 +14,8 @@ use std::{
 const ATTEMPT_ONE: u64 = 1 << 45;
 const RISK_ONE: u64 = 1 << 54;
 const D_MASK: u64 = (1 << 55) - 1;
+const USED_SHIFT: u32 = 55;
+const USED_MASK: u64 = 7 << USED_SHIFT;
 const D_CERTAIN: u64 = 1 << 62;
 const YELLOW_ATT: u64 = 1 << 63;
 const EXACT_CACHE_CAP: usize = 16 * 1024 * 1024;
@@ -24,9 +26,11 @@ const _: () = {
         assert!(CAPS[s][0] as u128 * ATTEMPT_ONE as u128 * 1000 <= u64::MAX as u128);
         s += 1;
     }
+    assert!(CAPS[0][0] < 256);
     assert!(RISK_ONE as u128 * 1000 <= u64::MAX as u128);
     assert!(RISK_ONE <= D_MASK);
-    assert!((D_MASK & (D_CERTAIN | YELLOW_ATT)) == 0);
+    assert!((D_MASK & (USED_MASK | D_CERTAIN | YELLOW_ATT)) == 0);
+    assert!((USED_MASK & (D_CERTAIN | YELLOW_ATT)) == 0);
 };
 
 #[inline(always)]
@@ -36,16 +40,154 @@ fn cost_bounds(v: f64, depth: usize) -> (f64, f64) {
     ((v - err).max(0.0), v + err)
 }
 
+trait Cost: Copy + Default {
+    const ZERO: Self;
+    fn combine(p: usize, x: Self, y: Self, k: usize, c: f64) -> Self;
+    fn cmp_bounds(a: V<Self>, b: V<Self>, shifts: [usize; 3], depth: usize) -> Option<Ordering>;
+}
+
 #[derive(Default, Clone, Copy)]
-struct V {
-    c: f64,
+struct ScalarCost(f64);
+
+impl Cost for ScalarCost {
+    const ZERO: Self = Self(0.0);
+
+    #[inline(always)]
+    fn combine(p: usize, x: Self, y: Self, _k: usize, c: f64) -> Self {
+        let pf = p as f64;
+        let qf = (1000 - p) as f64;
+        Self(c + (pf * x.0 + qf * y.0) / 1000.0)
+    }
+
+    #[inline(always)]
+    fn cmp_bounds(a: V<Self>, b: V<Self>, _shifts: [usize; 3], depth: usize) -> Option<Ordering> {
+        let (a_lo, a_hi) = cost_bounds(a.c.0, depth);
+        let (b_lo, b_hi) = cost_bounds(b.c.0, depth);
+        if a_lo > b_hi {
+            Some(Ordering::Greater)
+        } else if a_hi < b_lo {
+            Some(Ordering::Less)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct VecCost([f64; 3]);
+
+impl Cost for VecCost {
+    const ZERO: Self = Self([0.0; 3]);
+
+    #[inline(always)]
+    fn combine(p: usize, x: Self, y: Self, k: usize, c: f64) -> Self {
+        let pf = p as f64;
+        let qf = (1000 - p) as f64;
+        let mut out = [
+            (pf * x.0[0] + qf * y.0[0]) / 1000.0,
+            (pf * x.0[1] + qf * y.0[1]) / 1000.0,
+            (pf * x.0[2] + qf * y.0[2]) / 1000.0,
+        ];
+        out[k] += c;
+        Self(out)
+    }
+
+    #[inline(always)]
+    fn cmp_bounds(a: V<Self>, b: V<Self>, shifts: [usize; 3], depth: usize) -> Option<Ordering> {
+        let used_a = ((a.d & USED_MASK) >> USED_SHIFT) as u8;
+        let used_b = ((b.d & USED_MASK) >> USED_SHIFT) as u8;
+        let active = used_a | used_b;
+        if active == 0 {
+            return Some(Ordering::Equal);
+        }
+        if active.is_power_of_two() {
+            let k = active.trailing_zeros() as usize;
+            let (a_lo, a_hi) = if used_a != 0 {
+                cost_bounds(a.c.0[k], depth)
+            } else {
+                (0.0, 0.0)
+            };
+            let (b_lo, b_hi) = if used_b != 0 {
+                cost_bounds(b.c.0[k], depth)
+            } else {
+                (0.0, 0.0)
+            };
+            return if a_lo > b_hi {
+                Some(Ordering::Greater)
+            } else if a_hi < b_lo {
+                Some(Ordering::Less)
+            } else {
+                None
+            };
+        }
+        let mut min_s = usize::MAX;
+        for k in 0..3 {
+            if active & (1 << k) != 0 {
+                min_s = min_s.min(shifts[k]);
+            }
+        }
+        let mut sum_lo = 0.0f64;
+        let mut sum_hi = 0.0f64;
+        let mut sum_abs = 0.0f64;
+        for k in 0..3 {
+            if active & (1 << k) == 0 {
+                continue;
+            }
+            let (a_lo, a_hi) = if used_a & (1 << k) != 0 {
+                cost_bounds(a.c.0[k], depth)
+            } else {
+                (0.0, 0.0)
+            };
+            let (b_lo, b_hi) = if used_b & (1 << k) != 0 {
+                cost_bounds(b.c.0[k], depth)
+            } else {
+                (0.0, 0.0)
+            };
+            let lo = a_lo - b_hi;
+            let hi = a_hi - b_lo;
+            let delta = shifts[k] - min_s;
+            if delta == 0 {
+                sum_lo += lo;
+                sum_hi += hi;
+                sum_abs += a_hi + b_hi;
+            } else if delta <= 1022 {
+                let scale = f64::from_bits(((1023 - delta) as u64) << 52);
+                sum_lo += lo * scale - f64::MIN_POSITIVE;
+                sum_hi += hi * scale + f64::MIN_POSITIVE;
+                sum_abs += (a_hi + b_hi) * scale + f64::MIN_POSITIVE;
+            } else {
+                // Each normalized component is at most depth + 1 < 256, and 2^-delta <= 0.5 * MIN_POSITIVE.
+                const TINY: f64 = 256.0 * f64::MIN_POSITIVE;
+                if lo < 0.0 {
+                    sum_lo -= TINY;
+                }
+                if hi > 0.0 {
+                    sum_hi += TINY;
+                }
+                sum_abs += TINY;
+            }
+        }
+        let round_err = 8.0 * f64::EPSILON * sum_abs + 8.0 * f64::MIN_POSITIVE;
+        if sum_lo > round_err {
+            Some(Ordering::Greater)
+        } else if sum_hi < -round_err {
+            Some(Ordering::Less)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct V<C: Cost> {
+    c: C,
     t: u64,
     d: u64,
 }
 
-impl V {
+impl<C: Cost> V<C> {
     const TERMINAL: Self = Self {
-        c: 0.0,
+        c: C::ZERO,
         t: 0,
         d: YELLOW_ATT,
     };
@@ -67,43 +209,60 @@ impl V {
 }
 
 #[derive(Default, Clone, Copy)]
-struct Pair {
-    a: V,
-    v: V,
+struct Pair<C: Cost> {
+    a: V<C>,
+    v: V<C>,
 }
 
-impl Pair {
+impl<C: Cost> Pair<C> {
     const TERMINAL: Self = Self {
         a: V::TERMINAL,
         v: V::TERMINAL,
     };
 }
 
+const _: () = {
+    assert!(size_of::<Pair<ScalarCost>>() == 48);
+};
+
 #[derive(Clone, Copy, Default)]
-struct Simple {
-    z: V,
+struct Simple<C: Cost> {
+    z: V<C>,
     need: Units,
     k: usize,
     ok: bool,
 }
 
 #[inline(always)]
-fn comb(p: usize, x: V, y: V, c: f64, last: bool, yellow_step: bool) -> V {
-    let p = p as u64;
-    let q = 1000 - p;
+fn comb<C: Cost>(
+    p: usize,
+    x: V<C>,
+    y: V<C>,
+    k: usize,
+    c: f64,
+    last: bool,
+    yellow_step: bool,
+) -> V<C> {
+    let p64 = p as u64;
+    let q64 = 1000 - p64;
     let xd = x.d & D_MASK;
     let yd = y.d & D_MASK;
     let d_val = if last {
         RISK_ONE
     } else {
-        (p * xd + q * yd + 999) / 1000
+        (p64 * xd + q64 * yd + 999) / 1000
     };
-    let d_cert = last || ((x.d & D_CERTAIN) != 0 && (p == 1000 || (y.d & D_CERTAIN) != 0));
-    let y_att = yellow_step && (x.d & YELLOW_ATT) != 0 && (p == 1000 || (y.d & YELLOW_ATT) != 0);
+    let d_cert = last || ((x.d & D_CERTAIN) != 0 && (p64 == 1000 || (y.d & D_CERTAIN) != 0));
+    let y_att = yellow_step && (x.d & YELLOW_ATT) != 0 && (p64 == 1000 || (y.d & YELLOW_ATT) != 0);
+    let used = (((if p != 0 { x.d } else { 0 }) | (if p != 1000 { y.d } else { 0 })) & USED_MASK)
+        | (1u64 << (USED_SHIFT + k as u32));
     V {
-        c: c + (p as f64 * x.c + q as f64 * y.c) / 1000.0,
-        t: ATTEMPT_ONE + (p * x.t + q * y.t + 999) / 1000,
-        d: d_val | if d_cert { D_CERTAIN } else { 0 } | if y_att { YELLOW_ATT } else { 0 },
+        c: C::combine(p, x.c, y.c, k, c),
+        t: ATTEMPT_ONE + (p64 * x.t + q64 * y.t + 999) / 1000,
+        d: d_val
+            | used
+            | if d_cert { D_CERTAIN } else { 0 }
+            | if y_att { YELLOW_ATT } else { 0 },
     }
 }
 
@@ -123,15 +282,21 @@ fn block_end(s: usize) -> usize {
     }
 }
 
-fn linear(initial: Units, fixed: [f64; 3], budget: &Budget) -> Result<Vec<Simple>> {
-    let mut v = filled(TERMINAL + 1, Simple::default())?;
+fn linear<C: Cost>(
+    initial: Units,
+    fixed: [f64; 3],
+    a0_shifts: [usize; 3],
+    budget: &Budget,
+) -> Result<Vec<Simple<C>>> {
+    let mut v = filled(TERMINAL + 1, Simple::<C>::default())?;
     v[TERMINAL].ok = true;
     v[TERMINAL].z = V::TERMINAL;
     if initial == [0, 0, 0] {
         return Ok(v);
     }
     for s in (0..TERMINAL).rev() {
-        let mut cand = [V::default(); 3];
+        let depth = CAPS[s][0];
+        let mut cand = [V::<C>::default(); 3];
         let mut best = None::<usize>;
         for k in 0..3 {
             if initial[k] == 0 {
@@ -140,20 +305,23 @@ fn linear(initial: Units, fixed: [f64; 3], budget: &Budget) -> Result<Vec<Simple
             let [p, g, n] = edge(s, k);
             let xn = if p == 1000 || g == n { v[g].z } else { v[n].z };
             let yellow_step = k == 2 || p == 1000 || g == n;
-            cand[k] = comb(p, v[g].z, xn, fixed[k], false, yellow_step);
-            if best.is_none_or(|b| cand[k].c < cand[b].c) {
+            cand[k] = comb(p, v[g].z, xn, k, fixed[k], false, yellow_step);
+            if best.is_none_or(|b| {
+                C::cmp_bounds(cand[k], cand[b], a0_shifts, depth) == Some(Ordering::Less)
+            }) {
                 best = Some(k);
             }
         }
         let best = best.unwrap();
         let [p, g, n] = edge(s, best);
         let n = if p == 1000 || g == n { g } else { n };
-        let depth = CAPS[s][0];
-        let best_hi = cost_bounds(cand[best].c, depth).1;
         let ok = v[g].ok
             && v[n].ok
             && (0..3).all(|i| {
-                i == best || initial[i] == 0 || cost_bounds(cand[i].c, depth).0 > best_hi
+                i == best
+                    || initial[i] == 0
+                    || C::cmp_bounds(cand[i], cand[best], a0_shifts, depth)
+                        == Some(Ordering::Greater)
             });
         let need = std::array::from_fn(|i| v[g].need[i].max(v[n].need[i]) + usize::from(i == best));
         v[s] = Simple {
@@ -167,7 +335,7 @@ fn linear(initial: Units, fixed: [f64; 3], budget: &Budget) -> Result<Vec<Simple
     Ok(v)
 }
 
-fn forced_attempts(initial: Units, simple: &[Simple]) -> [bool; TERMINAL + 1] {
+fn forced_attempts<C: Cost>(initial: Units, simple: &[Simple<C>]) -> [bool; TERMINAL + 1] {
     let mut lower = [0u64; TERMINAL + 1];
     let mut forced = [false; TERMINAL + 1];
     forced[TERMINAL] = true;
@@ -203,12 +371,24 @@ fn forced_attempts(initial: Units, simple: &[Simple]) -> [bool; TERMINAL + 1] {
     forced
 }
 
-fn guard_direct(
+fn scale_down_bounds(v: f64, delta: usize) -> (f64, f64) {
+    if delta == 0 {
+        (v, v)
+    } else if delta <= 1022 {
+        let s = v * f64::from_bits(((1023 - delta) as u64) << 52);
+        ((s - f64::MIN_POSITIVE).max(0.0), s + f64::MIN_POSITIVE)
+    } else {
+        (0.0, f64::MIN_POSITIVE)
+    }
+}
+
+fn guard_direct<C: Cost>(
     starts: &[usize],
     initial: Units,
-    simple: &[Simple],
+    simple: &[Simple<C>],
     forced_t: &[bool; TERMINAL + 1],
     dynp: &[Vec<f64>; 3],
+    guard_shifts: [usize; 3],
 ) -> bool {
     if !starts
         .iter()
@@ -222,18 +402,24 @@ fn guard_direct(
     let first = starts[0];
     let max_need: Units =
         std::array::from_fn(|k| starts.iter().map(|&s| simple[s].need[k]).max().unwrap_or(0));
+    let mut min_s = usize::MAX;
+    for k in 0..3 {
+        if initial[k] != 0 {
+            min_s = min_s.min(guard_shifts[k]);
+        }
+    }
     let p_min: [f64; 3] = std::array::from_fn(|k| {
         if initial[k] == 0 {
             1.0
         } else {
-            dynp[k][0]
+            scale_down_bounds(dynp[k][0], guard_shifts[k] - min_s).0
         }
     });
     let p_max: [f64; 3] = std::array::from_fn(|k| {
         if max_need[k] == 0 {
             0.0
         } else {
-            dynp[k][max_need[k] - 1]
+            scale_down_bounds(dynp[k][max_need[k] - 1], guard_shifts[k] - min_s).1
         }
     });
     let mut t_lower = [0u64; TERMINAL + 1];
@@ -397,7 +583,7 @@ impl Default for Trace {
     }
 }
 
-struct Builder<'a> {
+struct Builder<'a, C: Cost> {
     initial: Units,
     cap: Units,
     pitch: usize,
@@ -405,9 +591,11 @@ struct Builder<'a> {
     model: Model,
     prices: &'a Prices,
     uniform: bool,
+    a0_shifts: [usize; 3],
+    guard_shifts: [usize; 3],
     fixed: [f64; 3],
     dynp: [Vec<f64>; 3],
-    simple: &'a [Simple],
+    simple: &'a [Simple<C>],
     forced_t: &'a [bool; TERMINAL + 1],
     guaranteed: bool,
     limit: usize,
@@ -419,7 +607,7 @@ struct Builder<'a> {
     cache_live: Cell<bool>,
 }
 
-impl Drop for Builder<'_> {
+impl<C: Cost> Drop for Builder<'_, C> {
     fn drop(&mut self) {
         if self.cache_live.get() {
             self.cache.borrow_mut().clear(self.budget);
@@ -427,7 +615,7 @@ impl Drop for Builder<'_> {
     }
 }
 
-impl Builder<'_> {
+impl<C: Cost> Builder<'_, C> {
     #[inline(always)]
     fn at(&self, z: Units) -> usize {
         (z[1] * self.pitch + z[2]) * self.bs + z[0]
@@ -690,9 +878,9 @@ impl Builder<'_> {
         s: usize,
         z: Units,
         model: Model,
-        first: V,
+        first: V<C>,
         k: usize,
-        second: V,
+        second: V<C>,
         other: usize,
     ) -> Result<Ordering> {
         let u0 = self.left(z);
@@ -1013,15 +1201,13 @@ impl Builder<'_> {
         z: Units,
         u: Units,
         allow: u8,
-        xy: &[(Pair, Pair, usize, bool); 3],
+        xy: &[(Pair<C>, Pair<C>, usize, bool); 3],
         dynp: [f64; 3],
-    ) -> Result<(Pair, u8)> {
+    ) -> Result<(Pair<C>, u8)> {
         let r = self.simple[s];
         let depth = CAPS[s][0];
         let d = depth as u64;
-        let mut a = V::default();
-        let mut a_lo = 0.0f64;
-        let mut a_hi = 0.0f64;
+        let mut a = V::<C>::default();
         let mut mask = 0u8;
         let slack = r.ok && has_slack(u, r.need);
         if slack {
@@ -1033,26 +1219,33 @@ impl Builder<'_> {
                     continue;
                 }
                 let (x, y, p, ystep) = xy[k];
-                let v = comb(p, x.a, y.a, self.fixed[k], u[k] == 1, ystep);
-                let (v_lo, v_hi) = cost_bounds(v.c, depth);
+                let v = comb(p, x.a, y.a, k, self.fixed[k], u[k] == 1, ystep);
                 if mask != 0 {
-                    if v_lo > a_hi {
-                        continue;
-                    }
-                    if v_hi >= a_lo {
-                        match self.close(g, s, z, Model::A0, v, k, a, mask.trailing_zeros() as usize)? {
-                            Ordering::Greater => continue,
-                            Ordering::Equal => {
-                                mask |= 1 << k;
-                                continue;
+                    match C::cmp_bounds(v, a, self.a0_shifts, depth) {
+                        Some(Ordering::Greater) => continue,
+                        Some(Ordering::Less) => {}
+                        Some(Ordering::Equal) | None => {
+                            match self.close(
+                                g,
+                                s,
+                                z,
+                                Model::A0,
+                                v,
+                                k,
+                                a,
+                                mask.trailing_zeros() as usize,
+                            )? {
+                                Ordering::Greater => continue,
+                                Ordering::Equal => {
+                                    mask |= 1 << k;
+                                    continue;
+                                }
+                                Ordering::Less => {}
                             }
-                            Ordering::Less => {}
                         }
                     }
                 }
                 a = v;
-                a_lo = v_lo;
-                a_hi = v_hi;
                 mask = 1 << k;
             }
         }
@@ -1062,12 +1255,10 @@ impl Builder<'_> {
         let canon = mask.trailing_zeros() as usize;
         if slack && self.forced_t[s] {
             let (x, y, p, ystep) = xy[canon];
-            let v = comb(p, x.v, y.v, dynp[canon], u[canon] == 1, ystep);
+            let v = comb(p, x.v, y.v, canon, dynp[canon], u[canon] == 1, ystep);
             return Ok((Pair { a, v }, mask | (mask << 3)));
         }
-        let mut val = V::default();
-        let mut val_lo = 0.0f64;
-        let mut val_hi = 0.0f64;
+        let mut val = V::<C>::default();
         let mut best = 0u8;
         let a_risk = a.risk();
         let a_d_cert = a.d_certain();
@@ -1078,11 +1269,11 @@ impl Builder<'_> {
                 continue;
             }
             let (x, y, p, ystep) = xy[k];
-            let v = comb(p, x.v, y.v, dynp[k], u[k] == 1, ystep);
-            let (v_lo, v_hi) = cost_bounds(v.c, depth);
+            let v = comb(p, x.v, y.v, k, dynp[k], u[k] == 1, ystep);
             if j != 0 {
                 let v_risk = v.risk();
-                if v_lo > val_hi
+                let cost_ord = C::cmp_bounds(v, val, self.guard_shifts, depth);
+                if cost_ord == Some(Ordering::Greater)
                     || v.t > a.t + d
                     || v_risk > a_risk + d
                     || (a_risk == 0 && v_risk != 0)
@@ -1099,7 +1290,7 @@ impl Builder<'_> {
                 if (!t_ok || !d_ok) && !self.admissible(g, s, z, k, canon)? {
                     continue;
                 }
-                if v_hi >= val_lo {
+                if cost_ord != Some(Ordering::Less) {
                     let old = best.trailing_zeros() as usize;
                     match self.close(g, s, z, Model::Guard, v, k, val, old)? {
                         Ordering::Greater => continue,
@@ -1107,8 +1298,6 @@ impl Builder<'_> {
                             best |= 1 << k;
                             if k < old {
                                 val = v;
-                                val_lo = v_lo;
-                                val_hi = v_hi;
                             }
                             continue;
                         }
@@ -1118,8 +1307,6 @@ impl Builder<'_> {
             }
             best = 1 << k;
             val = v;
-            val_lo = v_lo;
-            val_hi = v_hi;
         }
         Ok((Pair { a, v: val }, mask | (best << 3)))
     }
@@ -1130,11 +1317,11 @@ impl Builder<'_> {
         first: usize,
         d: usize,
         runs: &[Run],
-        work: &mut [Pair],
-        next: &[Pair],
+        work: &mut [Pair<C>],
+        next: &[Pair<C>],
         fail: &mut [BigUint],
         nf: &[BigUint],
-        mut dest: Option<&mut [Pair]>,
+        mut dest: Option<&mut [Pair<C>]>,
         mut df: Option<&mut [BigUint]>,
         cp: &mut Vec<Units>,
     ) -> Result<()> {
@@ -1255,7 +1442,7 @@ impl Builder<'_> {
                                 1 => p1,
                                 _ => p2,
                             };
-                            let v = comb(per, great.v, normal.v, pk, u[k] == 1, k == 2 || same);
+                            let v = comb(per, great.v, normal.v, k, pk, u[k] == 1, k == 2 || same);
                             (Pair { a: r.z, v }, m | (m << 3))
                         }
                     } else {
@@ -1307,13 +1494,13 @@ impl Builder<'_> {
         g: usize,
         lo: &mut [usize],
         runs: &mut Vec<Run>,
-        work: &mut [Pair],
-        next: &[Pair],
+        work: &mut [Pair<C>],
+        next: &[Pair<C>],
         fail: &mut [BigUint],
         nf: &[BigUint],
         cp: &mut Vec<Units>,
         dest_ws: &mut Workspace<'_>,
-    ) -> Result<(Vec<Pair>, Vec<BigUint>)> {
+    ) -> Result<(Vec<Pair<C>>, Vec<BigUint>)> {
         let first = self.front[g].first;
         let end = self.front[g].end;
         let w = self.front[g].w;
@@ -1324,9 +1511,10 @@ impl Builder<'_> {
             let depth = self.initial.into_iter().sum::<usize>().min(CAPS[first][0]);
             size_of::<BigUint>() + self.budget.power(depth).bits().div_ceil(8) as usize + 8
         };
-        let bytes = plen * size_of::<Pair>() + if self.guaranteed { 0 } else { plen * fail_limb };
+        let bytes =
+            plen * size_of::<Pair<C>>() + if self.guaranteed { 0 } else { plen * fail_limb };
         dest_ws.add(bytes)?;
-        let mut dest = filled(plen, Pair::default())?;
+        let mut dest = filled(plen, Pair::<C>::default())?;
         let mut df = if self.guaranteed {
             Vec::new()
         } else {
@@ -1360,8 +1548,8 @@ impl Builder<'_> {
         starts: &[usize],
         lo: &mut [usize],
         runs: &mut Vec<Run>,
-        work: &mut [Pair],
-        next: &[Pair],
+        work: &mut [Pair<C>],
+        next: &[Pair<C>],
         fail: &mut [BigUint],
         nf: &[BigUint],
         cp: &mut Vec<Units>,
@@ -1395,12 +1583,24 @@ impl Builder<'_> {
     }
 }
 
+fn shift_bounds(shifts: [usize; 3], initial: Units) -> (usize, usize) {
+    let mut lo = usize::MAX;
+    let mut hi = 0usize;
+    for k in 0..3 {
+        if initial[k] != 0 {
+            lo = lo.min(shifts[k]);
+            hi = hi.max(shifts[k]);
+        }
+    }
+    if lo == usize::MAX { (0, 0) } else { (lo, hi) }
+}
+
 pub(super) struct Checkpoint {
     initial: Units,
     pitch: usize,
     model: Model,
     direct: bool,
-    simple: Vec<Simple>,
+    direct_kit: Vec<u8>,
     front: Vec<Gate>,
     roots: Vec<RootInfo>,
 }
@@ -1414,34 +1614,79 @@ impl Checkpoint {
         limit: usize,
         budget: &Budget,
     ) -> Result<Self> {
+        let cap = cap(starts[0], initial);
+        let a0_shifts = prices.shifts_for(cap, Model::A0);
+        let guard_shifts = if model == Model::Guard {
+            prices.shifts_for(cap, Model::Guard)
+        } else {
+            a0_shifts
+        };
+        let (a0_lo, a0_hi) = shift_bounds(a0_shifts, initial);
+        let (g_lo, g_hi) = shift_bounds(guard_shifts, initial);
+        if a0_hi - a0_lo > 20 || (model == Model::Guard && g_hi - g_lo > 20) {
+            Self::build::<VecCost>(
+                starts,
+                initial,
+                cap,
+                prices,
+                model,
+                limit,
+                a0_shifts,
+                guard_shifts,
+                budget,
+            )
+        } else {
+            Self::build::<ScalarCost>(
+                starts,
+                initial,
+                cap,
+                prices,
+                model,
+                limit,
+                [a0_lo; 3],
+                [g_lo; 3],
+                budget,
+            )
+        }
+    }
+
+    fn build<C: Cost>(
+        starts: &[usize],
+        initial: Units,
+        cap: Units,
+        prices: &Prices,
+        model: Model,
+        limit: usize,
+        a0_shifts: [usize; 3],
+        guard_shifts: [usize; 3],
+        budget: &Budget,
+    ) -> Result<Self> {
         let first = starts[0];
         let guaranteed = starts.iter().all(|&s| certain(s, initial));
-        let cap = cap(first, initial);
         let pitch = cap[2] + 1;
         let bs = cap[0] + 1;
-        let a0_shift = prices.shift_for(cap, Model::A0);
         let mut fixed = [1.0f64; 3];
         for k in 0..3 {
             if initial[k] != 0 {
-                fixed[k] = prices.f64_scaled(Model::A0, k, 0, a0_shift, budget)?;
+                fixed[k] = prices.f64_scaled(Model::A0, k, 0, a0_shifts[k], budget)?;
             }
         }
         let mut scratch = budget.workspace();
         let mut dynp = [Vec::new(), Vec::new(), Vec::new()];
         if model == Model::Guard {
-            let guard_shift = prices.shift_for(cap, Model::Guard);
             for (k, vec) in dynp.iter_mut().enumerate() {
                 let n = cap[k] + 1;
                 scratch.add(n * size_of::<f64>())?;
                 *vec = filled(n, 1.0f64)?;
                 for spent in 0..cap[k] {
-                    vec[spent] = prices.f64_scaled(Model::Guard, k, spent, guard_shift, budget)?;
+                    vec[spent] =
+                        prices.f64_scaled(Model::Guard, k, spent, guard_shifts[k], budget)?;
                 }
             }
         }
-        let simple_bytes = (TERMINAL + 1) * size_of::<Simple>();
+        let simple_bytes = (TERMINAL + 1) * size_of::<Simple<C>>();
         scratch.add(simple_bytes)?;
-        let simple = linear(initial, fixed, budget)?;
+        let simple = linear::<C>(initial, fixed, a0_shifts, budget)?;
         let forced_t = forced_attempts(initial, &simple);
         let direct = if !guaranteed {
             false
@@ -1450,11 +1695,14 @@ impl Checkpoint {
                 .iter()
                 .all(|&s| simple[s].ok && has_slack(initial, simple[s].need))
         } else {
-            guard_direct(starts, initial, &simple, &forced_t, &dynp)
+            guard_direct(starts, initial, &simple, &forced_t, &dynp, guard_shifts)
         };
         if direct {
-            scratch.remove(simple_bytes);
-            budget.reserve(simple_bytes)?;
+            budget.reserve(TERMINAL + 1)?;
+            let mut direct_kit = filled(TERMINAL + 1, 0u8)?;
+            for s in 0..=TERMINAL {
+                direct_kit[s] = simple[s].k as u8;
+            }
             let mut front = Vec::new();
             let mut s = first;
             while s < TERMINAL {
@@ -1475,7 +1723,7 @@ impl Checkpoint {
                 pitch,
                 model,
                 direct: true,
-                simple,
+                direct_kit,
                 front,
                 roots: Vec::new(),
             });
@@ -1512,8 +1760,8 @@ impl Checkpoint {
         scratch.add(local_bytes)?;
         let local = filled(local_bytes, 0u8)?;
         let work_len = bs * pitch;
-        scratch.add(work_len * size_of::<Pair>())?;
-        let mut work = filled(work_len, Pair::default())?;
+        scratch.add(work_len * size_of::<Pair<C>>())?;
+        let mut work = filled(work_len, Pair::<C>::default())?;
         let mut fail = if guaranteed {
             Vec::new()
         } else {
@@ -1544,6 +1792,8 @@ impl Checkpoint {
             model,
             prices,
             uniform,
+            a0_shifts,
+            guard_shifts,
             fixed,
             dynp,
             simple: &simple,
@@ -1611,7 +1861,7 @@ impl Checkpoint {
             pitch,
             model,
             direct: false,
-            simple: Vec::new(),
+            direct_kit: Vec::new(),
             front,
             roots,
         })
@@ -1661,7 +1911,7 @@ impl Checkpoint {
                 loop {
                     budget.tick()?;
                     let k = if self.direct {
-                        self.simple[s].k
+                        self.direct_kit[s] as usize
                     } else if g == 0 {
                         let bits = root.unwrap().stream[step];
                         ((bits >> if batch { 2 } else { 0 }) & 3) as usize
@@ -1713,7 +1963,7 @@ impl Checkpoint {
 
     pub(super) fn decide(&self, start: usize, limit: usize, budget: &Budget) -> Result<Decision> {
         let (mask, kit, uses, root) = if self.direct {
-            let k = self.simple[start].k;
+            let k = self.direct_kit[start] as usize;
             let mut s = start;
             let mut uses = 0usize;
             loop {
@@ -1723,7 +1973,7 @@ impl Checkpoint {
                     || p == 1000
                     || n == TERMINAL
                     || !same_level(s, n)
-                    || self.simple[n].k != k
+                    || self.direct_kit[n] as usize != k
                 {
                     break;
                 }

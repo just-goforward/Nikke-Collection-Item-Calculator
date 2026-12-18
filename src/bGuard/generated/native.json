@@ -6,7 +6,7 @@
   "abi": {
     "base": 2
   },
-  "sourceHash": "0e34d63a123ccb2da97d3d5bee36f6ddc8392ce6cbd66c4113718f24d0c5e11a",
+  "sourceHash": "48917ae076ec105d785cea643e51418f1c4e6fad7f3467802263c5b76c749c47",
   "sources": [
     {
       "path": "rust/b-guard/Cargo.lock",
@@ -86,7 +86,7 @@
     },
     {
       "path": "rust/b-guard/src/lib.rs",
-      "sha256": "c7140bf2b5e79ecb8ec815faca47e7b9e2159940cc5e98a988b3b09a824d8d4b"
+      "sha256": "c236bb773c472004c3b168e382e6c3b0f73edd5ac9c0cee884b1d3bdadf653cb"
     },
     {
       "path": "rust/b-guard/src/main.rs",
@@ -98,7 +98,7 @@
     },
     {
       "path": "rust/b-guard/src/policy/checkpoint.rs",
-      "sha256": "179eb1698317b34fbd244eeafb28c04a7f326dc308966135abd4fbfcbd34ccbc"
+      "sha256": "f8dbe746dd35fcdcc6a53af3c17d726f38c55b27c24f72a607d83979735ec40a"
     },
     {
       "path": "rust/b-guard/src/policy/rank_table.rs",
@@ -106,7 +106,7 @@
     },
     {
       "path": "rust/b-guard/src/prices.rs",
-      "sha256": "90575dedb1cd21dcb50b297601abf5d07ca49323c2133aa27fb8b9ebd5b6f3fa"
+      "sha256": "a09ed44427a633ca29e83716691d41472f188ca65015a64e79fe8da5204fe971"
     },
     {
       "path": "rust/b-guard/src/primary.rs",
@@ -138,9 +138,9 @@
     }
   ],
   "wasm": {
-    "sha256": "5b12cd771b9d401cbecfb47eb9db34be700a6d7e354266a8b295bd849a23dc00",
-    "byteLength": 1151281,
-    "relativePath": "./b-guard-5b12cd771b9d401cbecfb47eb9db34be700a6d7e354266a8b295bd849a23dc00.wasm"
+    "sha256": "7c381fbbcee53606767e5eb56c3d7cb69b1b4d7df46f8ee9cca2ef60b42fe5ac",
+    "byteLength": 1232710,
+    "relativePath": "./b-guard-7c381fbbcee53606767e5eb56c3d7cb69b1b4d7df46f8ee9cca2ef60b42fe5ac.wasm"
   },
   "toolchain": {
     "rust": "1.100.1",

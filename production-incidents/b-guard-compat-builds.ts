@@ -13,7 +13,8 @@ export const productionB1PnpmBuild = '5631d21f9f70f00ccfae60bbe853be99d02185f730
 export const productionB1RootStatsGuardBuild = 'bd0f9d93dc75181aa17746b75aa5e94f9a60f2f62c111681915d71e52972617d';
 export const liveB1Build = 'e9e2f332f9869b65f44bcb3e8ceb9e12e76916107752b7fb76fd04511802f854';
 export const previousBGuardBuild = '76457060a0a4307d03040292d8a8b522972a34dfef44557c40d011bb683e7097';
-export const bGuardBuild = '0e34d63a123ccb2da97d3d5bee36f6ddc8392ce6cbd66c4113718f24d0c5e11a';
+export const liveBGuardBuild = '0e34d63a123ccb2da97d3d5bee36f6ddc8392ce6cbd66c4113718f24d0c5e11a';
+export const bGuardBuild = '48917ae076ec105d785cea643e51418f1c4e6fad7f3467802263c5b76c749c47';
 
 export const liveV20Builds = [
   deployedBuild,
@@ -30,7 +31,7 @@ export const liveV20Builds = [
   liveB1Build,
 ] as const;
 
-export const bGuardBuilds = [previousBGuardBuild, bGuardBuild] as const;
+export const bGuardBuilds = [previousBGuardBuild, liveBGuardBuild, bGuardBuild] as const;
 export const bGuardCompatBuilds = [...liveV20Builds, ...bGuardBuilds] as const;
 
 export function acceptsPublicBuild(binding: string, build: unknown): build is typeof bGuardCompatBuilds[number] {

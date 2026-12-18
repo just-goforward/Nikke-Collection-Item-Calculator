@@ -17,7 +17,7 @@ export async function loadBGuardModule(readWasmBytes?: () => Promise<Uint8Array>
       bytes = await assertWasmAssetBytes(new Uint8Array(supplied), asset, 'b_guard_wasm');
     } else {
       // Static literal required so Vite emits and rewrites the WASM asset in production bundles.
-      const wasmUrl = new URL('./generated/b-guard-5b12cd771b9d401cbecfb47eb9db34be700a6d7e354266a8b295bd849a23dc00.wasm', import.meta.url);
+      const wasmUrl = new URL('./generated/b-guard-7c381fbbcee53606767e5eb56c3d7cb69b1b4d7df46f8ee9cca2ef60b42fe5ac.wasm', import.meta.url);
       if (!wasmUrl.pathname.includes(pin.sha256) || !wasmUrl.pathname.endsWith('.wasm'))
         throw new Error('b_guard_wasm_asset_pin_mismatch');
       bytes = await fetchVerifiedWasmAsset(

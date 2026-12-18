@@ -497,5 +497,42 @@ mod tests {
             let out = run(req_backup);
             assert_ne!(out["value"]["consumed"][2]["numerator"], "0", "{model}: {out}");
         }
+        // Extreme mixed-magnitude rates up to the 1,024-digit limit must stay fast in checkpoint DP.
+        for (model, rates) in [
+            (
+                "B-Guard",
+                [
+                    json!({"numerator": "2428", "denominator": "708"}),
+                    json!({"numerator": format!("1{}", "0".repeat(221)), "denominator": "393"}),
+                    json!({"numerator": format!("1{}", "0".repeat(170)), "denominator": "138"}),
+                ],
+            ),
+            (
+                "A0",
+                [
+                    json!({"numerator": "2428", "denominator": "708"}),
+                    json!({"numerator": format!("1{}", "0".repeat(221)), "denominator": "393"}),
+                    json!({"numerator": format!("1{}", "0".repeat(170)), "denominator": "138"}),
+                ],
+            ),
+            (
+                "B-Guard",
+                [
+                    json!({"numerator": "1", "denominator": format!("1{}", "0".repeat(1022))}),
+                    json!({"numerator": format!("1{}", "0".repeat(1022)), "denominator": "393"}),
+                    json!({"numerator": format!("1{}", "0".repeat(500)), "denominator": "138"}),
+                ],
+            ),
+        ] {
+            let req = json!({
+                "model": model, "grade": "R", "level": 1, "exp": 900,
+                "stock": [215, 198, 121], "basis": [443, 669, 591],
+                "rates": rates, "batchLimit": 15
+            });
+            let out = run(req);
+            assert_eq!(out["value"]["kit"], 0, "{model}: {out}");
+            assert_eq!(out["value"]["uses"], 1, "{model}: {out}");
+            assert_eq!(out["value"]["mask"], 1, "{model}: {out}");
+        }
     }
 }
