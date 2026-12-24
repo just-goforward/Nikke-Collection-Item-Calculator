@@ -3,7 +3,9 @@ import { publicationWire } from "../../shared/forecast-publication/consumer-wire
 import { ARTIFACT_DOMAIN, type PublicationEnvelope } from "../../shared/forecastPublication";
 import { type PublicationBytes, type PublicationEnvironment, publicationBytesHash } from "../../shared/forecastPublicationBytes";
 import {
-  assertUsageAllowed,
+  evaluateUsageGuardStatus,
+  readUsageGuardState,
+  UsageGuardError,
   usageGuardLeaseDeadlineMs,
   type UsageGuardState,
 } from "../../shared/usageGuard";
@@ -46,6 +48,17 @@ type Entry = { expiresAt: number } & (
   | { wire: PublicationBytes; guard: UsageGuardState }
   | { wire: null; guard: null }
 );
+const CACHE_MS = 60_000;
+const STALE_TELEMETRY_RECHECK_MS = 5_000;
+
+function forecastOperation(environment: PublicationEnvironment) {
+  return environment === "staging" ? "staging_automation" : "production_forecast_automation";
+}
+
+function failedLoad(error: unknown, expiresAt: number): Entry {
+  console.warn(JSON.stringify({ event: "forecast_load_failed", code: errorCode(error) }));
+  return { expiresAt, wire: null, guard: null };
+}
 
 /** The rate limiter is fail-closed: a rejected limit() call is recorded under a fixed
  * category and reported as "unavailable", which the caller serves as 503. */
@@ -68,14 +81,22 @@ async function checkRateLimit(
 /** One primary read of the guard and the active pointer, validated against the sealed
  * artifact. Every failure is a registered code; the caller serves them all as 503. */
 async function load(
-  db: Database, guardDb: Database, environment: PublicationEnvironment, now: () => number,
+  db: Database, guardDb: Database, environment: PublicationEnvironment,
+  now: () => number, expiresAt: number,
 ): Promise<Entry> {
-  const expiresAt = now() + 60_000;
-  const guard = await assertUsageAllowed(
-    guardDb.withSession("first-primary"),
-    environment === "staging" ? "staging_automation" : "production_forecast_automation",
-    now(),
-  );
+  const guard = await readUsageGuardState(guardDb.withSession("first-primary"));
+  const checkedAt = now();
+  if (checkedAt >= expiresAt) throw new Error("forecast_expired");
+  const guardDeadline = usageGuardLeaseDeadlineMs(guard, forecastOperation(environment), checkedAt);
+  if (guardDeadline === 0) {
+    // Only a validated, telemetry-only denial merits a shorter negative cache.
+    // Explicit stops, invalid periods and read failures retain the full window.
+    const status = evaluateUsageGuardStatus(guard, checkedAt);
+    const retryAt = status.telemetryOnlyDegraded
+      ? Math.min(expiresAt, checkedAt + STALE_TELEMETRY_RECHECK_MS)
+      : expiresAt;
+    return failedLoad(new UsageGuardError(status.effectiveAction), retryAt);
+  }
   const row = await db.withSession("first-primary").prepare(ACTIVE_SQL).first<Active>();
   if (!row || row.environment !== environment || !row.sequence || !row.signed_pointer_json)
     throw new Error("forecast_pointer_missing");
@@ -117,12 +138,16 @@ async function load(
   const wire = publicationWire({ pointer, artifact });
   if (wire.artifact && (await publicationBytesHash(wire.artifact.candidate)) !== row.payload_hash)
     throw new Error("forecast_hash_mismatch");
-  if (now() >= expiresAt) throw new Error("forecast_expired");
-  return { expiresAt, wire, guard };
+  // Discard a result that crossed either cutoff in flight. The next request
+  // must check the primary again, even if the original minute has time left.
+  const deadline = Math.min(expiresAt, guardDeadline);
+  if (now() >= deadline) return failedLoad(new Error("forecast_expired"), deadline);
+  return { expiresAt: deadline, wire, guard };
 }
 
 /** At most one publication per binding/isolate; no stale-while-revalidate.
- * The guard and pointer share the SAME non-sliding 60-second primary-read deadline.
+ * A guard lease ending before the non-sliding 60s deadline invalidates both
+ * reads together. Only a new guarded primary load can renew the publication.
  * New stops/approvals/rollbacks become observable within that deadline; no browser
  * or CDN cache is allowed to extend it. Guard age/period are rechecked on cache hits.
  */
@@ -165,14 +190,9 @@ export function createForecastEndpoint(now = Date.now) {
       if (!cell.value || now() >= cell.value.expiresAt) {
         delete cell.value;
         const target = cell;
-        const expiresAt = now() + 60_000;
-        target.pending ??= load(db, guardDb, environment, now)
-          .catch((error: unknown): Entry => {
-            // A failed load is served as "unavailable" for this cache window; record which
-            // failure it was so a client 503 is diagnosable.
-            console.warn(JSON.stringify({ event: "forecast_load_failed", code: errorCode(error) }));
-            return { expiresAt, wire: null, guard: null };
-          })
+        const expiresAt = now() + CACHE_MS;
+        target.pending ??= load(db, guardDb, environment, now, expiresAt)
+          .catch((error: unknown) => failedLoad(error, expiresAt))
           .then((entry) => {
             target.value = entry;
             return entry;
@@ -184,13 +204,11 @@ export function createForecastEndpoint(now = Date.now) {
       }
       const entry = cell.value;
       const currentNow = now();
-      const operation =
-        environment === "staging" ? "staging_automation" : "production_forecast_automation";
       const guardDeadline = entry?.guard
-        ? usageGuardLeaseDeadlineMs(entry.guard, operation, currentNow)
+        ? usageGuardLeaseDeadlineMs(entry.guard, forecastOperation(environment), currentNow)
         : 0;
       const remainingMs = entry ? Math.min(entry.expiresAt, guardDeadline) - currentNow : 0;
-      if (!entry || entry.guard === null || remainingMs <= 0)
+      if (!entry || entry.guard === null || !(remainingMs > 0 && remainingMs <= CACHE_MS))
         // A failed load was already recorded at the load site; an expired or guarded
         // entry is an expected unavailable state.
         return respond({ error: "forecast_unavailable" }, 503);
