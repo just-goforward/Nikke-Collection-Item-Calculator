@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { withPreviewResume } from "../hooks/previewResume";
 import type { SolverResult } from "../hooks/calculatorShared";
 import { ServiceCertifiedCancelled, type ServiceCertifiedAdapter } from "../hooks/serviceCertifiedTypes";
-import { adaptiveShell } from "../lib/rootCandidate";
+import { adaptiveShell, rootCandidate } from "../lib/rootCandidate";
 import { serviceH14DeadlineMs } from "../serviceH14/deadline";
 import type { SolverInput } from "../types";
 
@@ -65,7 +65,15 @@ export function useServiceCertifiedSolver(..._unused: unknown[]) {
       const adapter = await pending.current!;
       if (unmounted.current || lifetime.current !== owner || ticket !== sequence.current)
         throw new ServiceCertifiedCancelled(unmounted.current);
-      return adapter.solveBestAvailable(input, onCurrent, start, retry ? undefined : parentInputHash, startedEpoch);
+      // Checkpoints have no verified action yet. Keep the production loading
+      // view until the adapter returns a result, including any interruption.
+      return adapter.solveBestAvailable(
+        input,
+        rootCandidate ? undefined : onCurrent,
+        start,
+        retry ? undefined : parentInputHash,
+        startedEpoch,
+      );
     };
     if (!adaptiveShell) return solve(false, submitted, epoch);
     const logical = new AbortController();

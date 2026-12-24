@@ -454,6 +454,59 @@ describe("B-Guard Phase 3b UI presentation and adapter", () => {
     assert.equal(req.forecastSource, "local");
   });
 
+  test.each([true, false])("only preview renders a pending checkpoint (root=%s)", async (rootCandidate) => {
+    const snapshot = makeSnapshot();
+    const output = makeOutput();
+    const renderCheckpoint = vi.fn();
+    const parentHash = "f".repeat(64);
+    let interrupt = false;
+    const adapter = createBGuardUiAdapter(undefined, {
+      asOf: () => snapshot.asOf,
+      prepareForecast: async () => ({ snapshot, forecastSource: "local" }),
+      createClient: () => ({
+        async request(_input, options) {
+          assert.equal(options?.parentInputHash, parentHash);
+          options?.onCurrent?.(makeOutput({ status: "incomplete", records: makeRecords(1) }));
+          if (interrupt) throw new BGuardRuntimeError("deadline", "b_guard_deadline_exceeded");
+          return { output, receipt: makeReceipt(output) };
+        },
+        async dispose() {},
+      }),
+    });
+
+    vi.resetModules();
+    vi.doMock("../lib/rootCandidate", () => ({ rootCandidate, adaptiveShell: true }));
+    vi.doMock("./uiAdapter", () => ({ createBGuardUiAdapter: () => adapter }));
+    vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+    try {
+      const { createElement } = await import("react");
+      const { renderToStaticMarkup } = await import("react-dom/server");
+      const { useServiceCertifiedSolver } = await import("./uiHook.ts");
+      let solve!: ReturnType<typeof useServiceCertifiedSolver>["solveBestAvailable"];
+      function Harness() {
+        solve = useServiceCertifiedSolver().solveBestAvailable;
+        return null;
+      }
+      renderToStaticMarkup(createElement(Harness));
+      const completed = await solve(BASE_INPUT, renderCheckpoint, parentHash);
+      assert.equal(completed.result.certified.action?.kit, "blue");
+      assert.equal(renderCheckpoint.mock.calls.length, rootCandidate ? 0 : 1);
+
+      interrupt = true;
+      const stopped = await solve(BASE_INPUT, renderCheckpoint, parentHash);
+      assert.equal(stopped.result.certified.interruption, "deadline");
+      assert.equal(stopped.result.certified.final, false);
+      assert.equal(renderCheckpoint.mock.calls.length, rootCandidate ? 0 : 2);
+    } finally {
+      await adapter.dispose();
+      vi.unstubAllGlobals();
+      vi.doUnmock("./uiAdapter");
+      vi.doUnmock("../lib/rootCandidate");
+      vi.resetModules();
+    }
+  });
+
+
   test("createBGuardUiAdapter forwards parentInputHash, emits checkpoint, and preserves checkpoint on interruption", async () => {
     const snapshot = makeSnapshot();
     let seenParentHash: string | undefined;
