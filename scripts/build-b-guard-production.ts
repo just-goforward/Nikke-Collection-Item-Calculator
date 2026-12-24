@@ -11,6 +11,7 @@ import { parseSync, Visitor } from "oxc-parser";
 import { parse } from "parse5";
 import type { Manifest } from "vite";
 import previewTrust from "../preview-gateway/trust.json" with { type: "json" };
+import previousRoot from "../rollback/b-guard-production/previous-root.json" with { type: "json" };
 import retention from "../rollback/b-guard-production/retained.json" with { type: "json" };
 import {
   B_GUARD_PRODUCTION_PRIVACY_POLICY,
@@ -321,9 +322,31 @@ function retainedAssetPins(): Map<string, BGuardProductionFilePin> {
       pins.set(rel, { bytes, sha256 });
     }
   }
+  // The preceding B-Guard root shares the native solver and most chunks.
+  // Only its superseded JavaScript URLs need additional files for open tabs.
+  if (
+    previousRoot.profile !== B_GUARD_PRODUCTION_PROFILE ||
+    !/^[0-9a-f]{40}$/.test(previousRoot.sourceSha) ||
+    !SHA256_RE.test(previousRoot.receiptSha256) ||
+    !Array.isArray(previousRoot.assets) || !previousRoot.assets.length
+  ) {
+    throw new Error("b_guard_production_previous_root_invalid");
+  }
+  for (const { url, bytes, sha256 } of previousRoot.assets) {
+    if (
+      !url.startsWith("/assets/") || !url.endsWith(".js") || !FINGERPRINTED_ASSET_RE.test(url.slice(1)) ||
+      !Number.isSafeInteger(bytes) || bytes < 1 || !SHA256_RE.test(sha256)
+    ) {
+      throw new Error(`b_guard_production_retained_pin_invalid:${url}`);
+    }
+    const rel = url.slice(1);
+    if (pins.has(rel)) throw new Error(`b_guard_production_asset_url_conflict:${url}`);
+    pins.set(rel, { bytes, sha256 });
+  }
   return pins;
 }
 
+const retainedGenerationCount = retention.generations.length + 1; // Plus the preceding B-Guard root.
 const retainedPins = retainedAssetPins();
 const retainedReferences = new Set([
   "service-fused-h14-",
@@ -855,7 +878,7 @@ export async function buildBGuardProduction(options: {
         auditEntry: audit.entryFile,
       },
       coexistence: {
-        retainedGenerationCount: includeCoexistence ? retention.generations.length : 0,
+        retainedGenerationCount: includeCoexistence ? retainedGenerationCount : 0,
         retainedFileCount: includeCoexistence ? retainedPins.size : 0,
       },
       orphansOmitted: orphans,
@@ -946,7 +969,7 @@ export async function verifyBGuardProductionArtifact(
   assert.deepEqual(
     receipt.coexistence,
     {
-      retainedGenerationCount: includeCoexistence ? retention.generations.length : 0,
+      retainedGenerationCount: includeCoexistence ? retainedGenerationCount : 0,
       retainedFileCount: includeCoexistence ? retainedPins.size : 0,
     },
     "b_guard_production_coexistence_mismatch",
@@ -1169,7 +1192,7 @@ export async function assertBGuardProductionUploadApproved(
     throw new Error("b_guard_production_receipt_not_from_clean_tree");
   }
   if (
-    receipt.coexistence.retainedGenerationCount !== retention.generations.length ||
+    receipt.coexistence.retainedGenerationCount !== retainedGenerationCount ||
     receipt.coexistence.retainedFileCount !== retainedPins.size
   ) {
     throw new Error("b_guard_production_coexistence_required");

@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import previousRoot from "../rollback/b-guard-production/previous-root.json" with { type: "json" };
 import retention from "../rollback/b-guard-production/retained.json" with { type: "json" };
 import {
   assertBGuardProductionUploadApproved,
@@ -44,11 +45,13 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
   assert.equal(receipt.gitTreeClean, true);
   assert.equal(receipt.publicationApproved, false);
   assert.equal(receipt.deploymentApproved, false);
-  const retained = new Set(retention.generations[0].assets.map(({ url }) => url.slice(1)));
+  const legacy = retention.generations[0].assets;
+  const retained = new Set([...legacy, ...previousRoot.assets].map(({ url }) => url.slice(1)));
   await t.test("open B-1 tabs keep their exact 22 assets from one live generation", async () => {
-    assert.equal(receipt.coexistence.retainedGenerationCount, 1);
-    assert.equal(receipt.coexistence.retainedFileCount, 22);
-    assert.equal(retained.size, 22);
+    assert.equal(receipt.coexistence.retainedGenerationCount, 2);
+    assert.equal(receipt.coexistence.retainedFileCount, 32);
+    assert.equal(legacy.length, 22);
+    assert.equal(retained.size, 32);
     for (const rel of retained) assert.ok(Object.hasOwn(receipt.files, rel), rel);
     for (const [rel, digest] of [
       [liveWasm, liveWasmSha],
@@ -60,6 +63,15 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
     }
   });
 
+  await t.test("open B-Guard tabs can still load all ten superseded scripts", async () => {
+    assert.equal(previousRoot.assets.length, 10);
+    for (const { url, bytes, sha256: digest } of previousRoot.assets) {
+      const content = await readFile(join(outDir, url.slice(1)));
+      assert.equal(content.byteLength, bytes, url);
+      assert.equal(sha256(content), digest, url);
+    }
+  });
+
   const boundary = JSON.parse(await readFile(join(outDir, ".vite/certified-boundary.json"), "utf8"));
   const workerSources = boundary.perWorker.map((w) => w.source).sort();
   assert.deepEqual(workerSources, [
@@ -67,7 +79,7 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
     "src/bGuard/browserWorker.ts",
     "src/worker.ts",
   ]);
-  await t.test("B-Guard pages, chunks, workers and Vite metadata never reference retained B-1", async () => {
+  await t.test("B-Guard pages, chunks, workers and Vite metadata never reference retained scripts or B-1", async () => {
     const markers = ["service-fused-h14-", liveCodeHash, ...[...retained].map((f) => f.split("/").at(-1))];
     for (const rel of Object.keys(receipt.files)) {
       if (retained.has(rel)) continue;
@@ -182,6 +194,9 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
   await t.test("a rewritten receipt cannot authorize tampered retained B-1 bytes", async () => {
     await rejectForgedFile(liveEntry, () => Buffer.from("tampered"), /b_guard_production_retained_file_mismatch/);
   });
+  await t.test("a rewritten receipt cannot authorize a changed previous B-Guard script", async () => {
+    await rejectForgedFile("assets/uiAdapter-bg-BLSl9Vjy.js", () => Buffer.from("tampered"), /b_guard_production_retained_file_mismatch/);
+  });
   await t.test("a rewritten receipt cannot authorize an unpinned Solver A WASM", async () => {
     await rejectForgedFile("wasm/service-fused-h14-fake.wasm", () => Buffer.from("fake"), /b_guard_production_solver_a_file_packaged/);
   });
@@ -196,6 +211,7 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
   await t.test("a rewritten receipt cannot hide active references to B-1", async () => {
     for (const [rel, leak] of [
       ["index.html", `/${liveEntry}`],
+      ["ja/index.html", "/assets/uiAdapter-bg-BLSl9Vjy.js"],
       [receipt.workers.solverEntry, "./browserWorker-Dp7BlEnn.js"],
       [receipt.workers.auditEntry, liveCodeHash],
       [".vite/manifest.json", "assets/incidentTransport-CY4vqrCH.js"],
