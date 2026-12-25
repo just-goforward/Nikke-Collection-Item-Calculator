@@ -5,8 +5,8 @@ import { PNPM_VERSION } from '../pnpm-lock.mjs';
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 export const HEX = /^[a-f0-9]{64}$/;
 export { PNPM_VERSION };
-export const PNPM_SRI = 'sha512-mDruKCmsGUqjfdPn8UuE8f/AyzOnM4jOOcV+biMlUwTZ2JnmZJ2z0Jn0aszNxaMiBR7np8qKvUq+hp+zHYbTQQ==';
-export const PNPM_URL = 'https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-12.29.0.tgz';
+export const PNPM_SRI = 'sha512-WMPwIwsKex7d1yHcJt+cbaDV3cgqG26kVf3+0D4lk0UbjdPwi2OpTh2lj7XaeC9yLvcY4ymwwDaK6P+TLrP5aQ==';
+export const PNPM_URL = 'https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-12.30.1.tgz';
 export const PNPM_BINARY = '/work/pnpm/package/pnpm';
 export const reviewedBackendPath = path => /^scripts\/ci\/operational-.*\.mjs$/.test(path) ||
   ['scripts/pnpm-lock.mjs', 'scripts/ci/run-checked-command.mjs'].includes(path);
