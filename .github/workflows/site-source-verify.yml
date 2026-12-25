@@ -95,6 +95,31 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node --input-type=module -e 'import {readFileSync} from "node:fs"; import assert from "node:assert/strict"; assert.equal(process.versions.node,readFileSync(".nvmrc","utf8").trim());'
 
+      - name: Build the updated H14 on Linux for this draft only
+        if: github.event_name == 'pull_request' && github.head_ref == 'chore/dependency-refresh-20261225' && github.event.pull_request.draft
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          bash scripts/ci/setup-root-rust.sh
+          mkdir "$RUNNER_TEMP/isolated" "$RUNNER_TEMP/h14-output"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/isolated"
+          cd "$RUNNER_TEMP/isolated"
+          mkdir -p .artifacts
+          export SERVICE_H14_RUN="$(mktemp -d "$PWD/.artifacts/service-h14-run.XXXXXXXX")"
+          node scripts/service-h14-native-build.ts > "$RUNNER_TEMP/isolated-h14.json"
+          cp src/serviceH14/generated/native.json "$RUNNER_TEMP/h14-output/"
+          digest="$(jq -er .wasm.sha256 src/serviceH14/generated/native.json)"
+          [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+          cp "public/wasm/service-fused-h14-$digest.wasm" "$RUNNER_TEMP/h14-output/"
+      - name: Export only the Linux H14 binary and its source manifest
+        if: github.event_name == 'pull_request' && github.head_ref == 'chore/dependency-refresh-20261225' && github.event.pull_request.draft
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-h14-native-${{ github.run_id }}
+          path: ${{ runner.temp }}/h14-output/
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Pin pnpm without lifecycle scripts
         timeout-minutes: 5
         run: bash scripts/ci/setup-pnpm.sh
