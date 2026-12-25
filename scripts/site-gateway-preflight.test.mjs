@@ -30,6 +30,21 @@ const production = "https://nikkecollection.com";
 const staging = "https://staging.nikkecollection.com";
 const target = `${staging}/api/events`;
 const ASSETS = { fetch: async () => assert.fail("API requests must not reach assets") };
+
+test("only successful versioned assets keep immutable caching across releases", async () => {
+  const path = "/assets/browserWorker-bg-Zx23f4eA.js";
+  const policy = "public, max-age=31536000, immutable";
+  for (const status of [200, 404, 503]) {
+    const response = await gateway.fetch(new Request(production + path), {
+      SITE_ENV: "production",
+      ASSETS: { fetch: async () => new Response("body", { status, headers: { "Cache-Control": policy } }) },
+    });
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("Cache-Control"), status === 200 ? policy : "no-store");
+    assert.equal(await response.text(), "body");
+  }
+});
+
 const credentials = {
   Cookie: "private-cookie=fixture",
   Authorization: "Bearer private-fixture",
