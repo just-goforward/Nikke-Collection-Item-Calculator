@@ -59,13 +59,13 @@ test('lock reader rejects ambiguous YAML, unbound references and nonregistry art
 test('two-document root lock separates manager pins from application provenance and rejects substitutions', () => {
   const bytes = readFileSync(new URL('../pnpm-lock.yaml', import.meta.url));
   const lock = parsePnpmLock(bytes);
-  assert.ok(lock.manager.packages['pnpm@12.29.0']);
-  assert.equal(lock.packages['pnpm@12.29.0'], undefined);
+  assert.ok(lock.manager.packages['pnpm@12.30.1']);
+  assert.equal(lock.packages['pnpm@12.30.1'], undefined);
   assert.throws(() => packageForVirtualStorePath(lock,
-    'node_modules/.pnpm/pnpm@12.29.0/node_modules/pnpm/bin/pnpm.mjs'), /Invalid pnpm lock provenance/);
-  for (const altered of [bytes.toString().replaceAll('pnpm@12.29.0:', 'pnpm@12.17.0:'),
+    'node_modules/.pnpm/pnpm@12.30.1/node_modules/pnpm/bin/pnpm.mjs'), /Invalid pnpm lock provenance/);
+  for (const altered of [bytes.toString().replaceAll('pnpm@12.30.1:', 'pnpm@12.17.0:'),
     bytes.toString().replace('packageManagerDependencies:', 'dependencies:'),
-    bytes.toString().replace('sha512-3q6a4pKKUXx0tiL0aCmoYSZcAk2KJvCQDVUaiU8CaVG4w6i/oJzM2hUtNUra4p/eozZn9nrWsZwHlFClI5oocQ==', integrity),
-    bytes.toString().replace('sha512-mDruKCmsGUqjfdPn8UuE8f/AyzOnM4jOOcV+biMlUwTZ2JnmZJ2z0Jn0aszNxaMiBR7np8qKvUq+hp+zHYbTQQ==', integrity)])
+    bytes.toString().replace('sha512-0JdxXTt7A5M0KP4GdNvOvY/rpz0IoF2eAoATiEa0rv7PVti/gJ/KDNfnNi8o4Wy1/dX82e/9W0QmnamJXUrHqQ==', integrity),
+    bytes.toString().replace('sha512-WMPwIwsKex7d1yHcJt+cbaDV3cgqG26kVf3+0D4lk0UbjdPwi2OpTh2lj7XaeC9yLvcY4ymwwDaK6P+TLrP5aQ==', integrity)])
     assert.throws(() => parsePnpmLock(altered), /Invalid pnpm lock provenance/);
 });

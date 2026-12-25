@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { assertProperty, type PropertyIdentity } from "../../shared/propertyHarness.ts";
 import { buildForecastCandidate, type ResolvedSchedule, resolveSoloSchedule } from "./candidate";

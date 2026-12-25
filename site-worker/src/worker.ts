@@ -154,6 +154,9 @@ export default {
       return errorResponse(404, "not_found");
     }
     const response = await env.ASSETS.fetch(request);
+    // A missing versioned chunk can match an immutable static header rule.
+    // Never pin the error response across a release or rollback.
+    if (path.startsWith("/assets/") && response.status >= 400) return privateResponse(response, true);
     return env.SITE_ENV === "production" ? response : privateResponse(response);
   },
 };

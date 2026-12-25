@@ -7,6 +7,7 @@ import { test } from "node:test";
 import previousRoot from "../rollback/b-guard-production/previous-root.json" with { type: "json" };
 import retention from "../rollback/b-guard-production/retained.json" with { type: "json" };
 import solverRoot from "../rollback/b-guard-production/solver-root.json" with { type: "json" };
+import stockRoot from "../rollback/b-guard-production/stock-root.json" with { type: "json" };
 import {
   assertBGuardProductionUploadApproved,
   assertProductionWorkerWranglerConfig,
@@ -47,13 +48,15 @@ test("B-Guard production packager emits verified three-worker root artifact with
   assert.equal(receipt.publicationApproved, false);
   assert.equal(receipt.deploymentApproved, false);
   const legacy = retention.generations[0].assets;
-  const retained = new Set([...legacy, ...previousRoot.assets, ...solverRoot.assets].map(({ url }) => url.slice(1)));
+  const retained = new Set(
+    [...legacy, ...previousRoot.assets, ...solverRoot.assets, ...stockRoot.assets].map(({ url }) => url.slice(1)),
+  );
   const formerWasm = solverRoot.assets.find(({ url }) => url.endsWith(".wasm")).url.slice(1);
   await t.test("open B-1 tabs keep their exact 22 assets from one live generation", async () => {
-    assert.equal(receipt.coexistence.retainedGenerationCount, 3);
-    assert.equal(receipt.coexistence.retainedFileCount, 49);
+    assert.equal(receipt.coexistence.retainedGenerationCount, 4);
+    assert.equal(receipt.coexistence.retainedFileCount, 49 + stockRoot.assets.length);
     assert.equal(legacy.length, 22);
-    assert.equal(retained.size, 49);
+    assert.equal(retained.size, 49 + stockRoot.assets.length);
     for (const rel of retained) assert.ok(Object.hasOwn(receipt.files, rel), rel);
     for (const [rel, digest] of [
       [liveWasm, liveWasmSha],
@@ -74,7 +77,7 @@ test("B-Guard production packager emits verified three-worker root artifact with
     }
   });
 
-  await t.test("the last production page can start both workers and fetch the matching WASM after rollout", async () => {
+  await t.test("the previous solver can start both workers and fetch the matching WASM after rollout", async () => {
     assert.equal(solverRoot.assets.length, 17);
     assert.equal(solverRoot.wasmSha256, "5b12cd771b9d401cbecfb47eb9db34be700a6d7e354266a8b295bd849a23dc00");
     assert.notEqual(receipt.bGuardNative.wasmSha256, solverRoot.wasmSha256);
@@ -88,6 +91,21 @@ test("B-Guard production packager emits verified three-worker root artifact with
       "assets/index-bg-Dv7Royem.js", "assets/index-bg-Dl74R_g9.css", formerWasm,
     ]) assert.ok(retained.has(rel), rel);
     assert.equal(sha256(await readFile(join(outDir, formerWasm))), solverRoot.wasmSha256);
+  });
+
+  await t.test("an open stock-first tab keeps its full production runtime including all three workers", async () => {
+    const runtime = [...stockRoot.assets, ...stockRoot.shared];
+    assert.equal(new Set(runtime.map(({ url }) => url)).size, 33);
+    for (const { url, bytes, sha256: digest } of runtime) {
+      const content = await readFile(join(outDir, url.slice(1)));
+      assert.equal(content.byteLength, bytes, url);
+      assert.equal(sha256(content), digest, url);
+    }
+    for (const rel of [
+      "assets/browserWorker-bg-DGMyHCdC.js", "assets/browserAuditWorker-bg-b8nCT_RD.js",
+      "assets/browserStockWorker-bg-Bqf27brA.js", "assets/stockSession-bg-lrE6nnOt.js",
+    ]) assert.ok(retained.has(rel), rel);
+    assert.ok(stockRoot.shared.some(({ url }) => url === "/" + receipt.bGuardNative.wasmAssetFile));
   });
 
   const boundary = JSON.parse(await readFile(join(outDir, ".vite/certified-boundary.json"), "utf8"));
@@ -114,6 +132,13 @@ test("B-Guard production packager emits verified three-worker root artifact with
     const headers = await readFile(join(outDir, "_headers"), "utf8");
     const rules = headers.trim().split("\n\n");
     assert.ok(rules.length <= 100, `Expected <= 100 header rules, got ${rules.length}`);
+    const immutable = "  Cache-Control: public, max-age=31536000, immutable";
+    assert.ok(rules.includes(`/assets/:chunk-bg-:hash.js\n${immutable}`));
+    assert.ok(!headers.includes("/assets/*"));
+    for (const rel of Object.keys(receipt.files).filter((path) => /^assets\/.*\.js$/.test(path))) {
+      const grouped = /^assets\/[\w-]+-bg-[\w-]{8}\.js$/.test(rel);
+      assert.equal(rules.includes(`/${rel}\n${immutable}`), !grouped, rel);
+    }
     for (const wasm of [receipt.bGuardNative.wasmAssetFile, liveWasm, formerWasm]) {
       assert.ok(rules.includes(`/${wasm}\n  Cache-Control: public, max-age=31536000, immutable`), wasm);
     }
@@ -225,6 +250,12 @@ test("B-Guard production packager emits verified three-worker root artifact with
   await t.test("a rewritten receipt cannot authorize a changed previous B-Guard script", async () => {
     await rejectForgedFile("assets/uiAdapter-bg-BLSl9Vjy.js", () => Buffer.from("tampered"), /b_guard_production_retained_file_mismatch/);
   });
+  await t.test("a rewritten receipt cannot replace a retained stock worker or a shared chunk", async () => {
+    await rejectForgedFile("assets/browserStockWorker-bg-Bqf27brA.js", () => Buffer.from("tampered"),
+      /b_guard_production_retained_file_mismatch/);
+    await rejectForgedFile("assets/supplyForecastRuntime-bg-BpgpOzmm.js", () => Buffer.from("tampered"),
+      /b_guard_production_shared_stock_asset_mismatch/);
+  });
   await t.test("a rewritten receipt cannot substitute the old solver or its workers", async () => {
     for (const rel of [formerWasm, "assets/browserWorker-bg-BEv6tcTh.js", "assets/browserAuditWorker-bg-DxVd1_R7.js"]) {
       await rejectForgedFile(rel, () => Buffer.from("tampered"), /b_guard_production_retained_file_mismatch/);
@@ -232,6 +263,10 @@ test("B-Guard production packager emits verified three-worker root artifact with
   });
   await t.test("a rewritten receipt cannot authorize an unpinned Solver A WASM", async () => {
     await rejectForgedFile("wasm/service-fused-h14-fake.wasm", () => Buffer.from("fake"), /b_guard_production_solver_a_file_packaged/);
+  });
+  await t.test("an unversioned script cannot inherit the grouped immutable cache policy", async () => {
+    await rejectForgedFile("assets/example-bg-latest.js", () => Buffer.from("void 0"),
+      /b_guard_production_unversioned_script/);
   });
   await t.test("a rewritten receipt cannot undercount the retained files", async () => {
     try {
