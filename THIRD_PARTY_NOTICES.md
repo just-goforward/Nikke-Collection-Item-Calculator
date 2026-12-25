@@ -48,10 +48,10 @@ at the versions recorded in `rust/certified/Cargo.lock`:
 
 - num-bigint 0.4.8, num-integer 0.1.47, num-rational 0.4.2, num-traits 0.2.19:
   MIT OR Apache-2.0, <https://github.com/rust-num>
-- serde 1.0.229, serde_core 1.0.229, serde_json 1.0.151:
+- serde 1.0.230, serde_core 1.0.230, serde_json 1.0.157:
   MIT OR Apache-2.0, <https://github.com/serde-rs>
-- itoa 1.0.18: MIT OR Apache-2.0, <https://github.com/dtolnay/itoa>
-- memchr 2.8.3: Unlicense OR MIT, <https://github.com/BurntSushi/memchr>
+- itoa 1.0.19: MIT OR Apache-2.0, <https://github.com/dtolnay/itoa>
+- memchr 2.8.4: Unlicense OR MIT, <https://github.com/BurntSushi/memchr>
 - zmij 1.0.23: MIT, <https://github.com/dtolnay/zmij>
 
 The upstream copyright and license texts included with those crate distributions remain

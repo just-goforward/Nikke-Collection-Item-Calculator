@@ -1,12 +1,10 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 /** Test-only fixed-seed runner for the S1/S2 property suites (Node and workerd).
  * Lives in shared/ because shared and Worker tests may only import shared/.
- * Interruption policy: fast-check 4.10.2 plugin form
- * `fc.interruptAfterTimeLimit(ms, { failOnInterrupt: true })`; the deprecated
- * `markInterruptAsFailure` parameter is not used. Every failure record carries
- * the seed, replay path, fast-check version, generator-source hash and the
- * identity of the code under test, so a CI failure can be replayed exactly. */
+ * Interrupted runs fail even when no counterexample has been found.
+ * Each failure record carries the seed, replay path, fast-check version,
+ * generator-source hash and code identity for replaying CI failures. */
 const PROPERTY_SEED = 20_260_720;
 
 export type PropertyIdentity = {
@@ -43,7 +41,7 @@ async function identityRecord(identity: PropertyIdentity) {
   };
 }
 
-async function failureRecord(options: PropertyOptions, details: fc.RunDetails<unknown>) {
+async function failureRecord<T>(options: PropertyOptions, details: fc.RunDetails<T>) {
   return {
     property: options.name,
     seed: details.seed,
@@ -58,17 +56,36 @@ async function failureRecord(options: PropertyOptions, details: fc.RunDetails<un
   };
 }
 
-async function run<T>(property: fc.IRawProperty<T>, options: PropertyOptions) {
-  return await fc.check(property, {
-    seed: PROPERTY_SEED,
-    numRuns: options.numRuns,
-    plugins: [fc.interruptAfterTimeLimit(options.timeLimitMs, { failOnInterrupt: true })],
-  });
+async function run<T>(property: fc.Property<T>, options: PropertyOptions): Promise<fc.RunDetails<T>> {
+  // Our two callers interpret counterexamples differently. Capture the complete
+  // result before reporting so both retain the seed, replay path and source IDs.
+  let result: fc.RunDetails<T> | undefined;
+  try {
+    await fc.assert(property, {
+      seed: PROPERTY_SEED,
+      numRuns: options.numRuns,
+      noDefaultPlugins: true,
+      plugins: [
+        fc.interruptAfterTimeLimit(options.timeLimitMs, { failOnInterrupt: true }),
+        () => ({
+          onAllRunsComplete(details) {
+            result = details;
+          },
+        }),
+      ],
+    });
+  } catch (error) {
+    // In v5 the timer can throw after reporting an interrupted run. Let the
+    // caller distinguish a time limit from a counterexample in an it.fails test.
+    if (!result?.interrupted || result.failed) throw error;
+  }
+  if (!result) throw new Error("property_run_details_missing");
+  return result;
 }
 
 /** Contract property: any counterexample or interruption fails the test. */
 export async function assertProperty<T>(
-  property: fc.IRawProperty<T>,
+  property: fc.Property<T>,
   options: PropertyOptions,
 ): Promise<void> {
   const details = await run(property, options);
@@ -81,7 +98,7 @@ export async function assertProperty<T>(
  * counterexample, returns normally so the surrounding `it.fails` turns red;
  * interruption is therefore never mistaken for the expected defect. */
 export async function expectDefectProperty<T>(
-  property: fc.IRawProperty<T>,
+  property: fc.Property<T>,
   options: PropertyOptions,
 ): Promise<void> {
   const details = await run(property, options);

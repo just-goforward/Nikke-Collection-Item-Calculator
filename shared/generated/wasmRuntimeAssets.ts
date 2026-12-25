@@ -5,7 +5,7 @@ export const LEGACY_WASM_ASSET = {
   "bytes": 111915
 } as const;
 export const CERTIFIED_WASM_ASSET = {
-  "file": "wasm/certified_solver.c1616d1de370bded1901299901feb60cbe2387cc412edaf4ef7099dcc63a5632.wasm",
-  "sha256": "c1616d1de370bded1901299901feb60cbe2387cc412edaf4ef7099dcc63a5632",
-  "bytes": 1079665
+  "file": "wasm/certified_solver.8d0c5facf01ff5edeaa805bf41ddd0e31438d493a2dce7c8b849edb4e29ebf6c.wasm",
+  "sha256": "8d0c5facf01ff5edeaa805bf41ddd0e31438d493a2dce7c8b849edb4e29ebf6c",
+  "bytes": 1079012
 } as const;

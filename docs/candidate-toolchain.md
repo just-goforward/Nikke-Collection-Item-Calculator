@@ -13,13 +13,13 @@ mkdir -p "$D/bin"
   curl -fsSL https://nodejs.org/dist/v26.14.0/SHASUMS256.txt | grep "  $archive\$" | shasum -a 256 -c -
   tar -xzf "$archive"
   ln -sf ../node-v26.14.0-darwin-arm64/bin/node bin/node
-  curl -fsSL https://registry.npmjs.org/@pnpm/exe.darwin-arm64/-/exe.darwin-arm64-12.29.0.tgz -o pnpm.tgz
-  test "$(openssl dgst -sha512 -binary pnpm.tgz | openssl base64 -A)" = 'TORKHG9GItCv7/14kQ6zZXSn/bygexOmhQGQnGHNVMjOZnIGO//3tgyXFJGYUhsVCst9F3JllzvWfFikxpE9HA=='
+  curl -fsSL https://registry.npmjs.org/@pnpm/exe.darwin-arm64/-/exe.darwin-arm64-12.30.1.tgz -o pnpm.tgz
+  test "$(openssl dgst -sha512 -binary pnpm.tgz | openssl base64 -A)" = 'rnNTOxN6qZ+RfaJ6Dzz9DYBJ+RAL5vsnpOQMhUMZEreDoi1HRQrGKTQkPSFh9heSIOpsDEULIe0pejVuWx1kBA=='
   tar -xzf pnpm.tgz package/pnpm
   ln -sf ../package/pnpm bin/pnpm
 )
 export PATH="$D/bin:$PATH" PNPM_CONFIG_STORE_DIR="$D/store" PLAYWRIGHT_BROWSERS_PATH="$D/browsers"
-test "$(node -v)/$(pnpm -v)" = v26.14.0/12.29.0
+test "$(node -v)/$(pnpm -v)" = v26.14.0/12.30.1
 if test -L node_modules; then unlink node_modules; fi
 pnpm install --frozen-lockfile
 pnpm install --frozen-lockfile --offline
@@ -33,10 +33,29 @@ With Chromium installed, `node --test e2e/stock-undo.test.mjs` checks that immed
 
 To regenerate the workspace lock after intentional manifest changes, use `pnpm install --no-frozen-lockfile` before the frozen checks. Retain the release-age gate and the exact lifecycle allowlist; do not automatically exempt freshly published versions. Production website packaging has its own identity, trust and artifact validation steps. Installing dependencies alone does not authenticate or release the site.
 
+## Rebuild the certified reference on macOS arm64
+
+The committed certified binary uses Rust 1.100.1 on macOS arm64. Run in a clean checkout with the toolchain above. Keep the checkout and Cargo registry paths out of the binary. The H14 build uses the separate Ubuntu x64 toolchain checked by `scripts/ci/setup-root-rust.sh`.
+
+```bash
+(
+  set -eu
+  export CARGO_HOME="$PWD/.artifacts/dependency-tools/cargo"
+  export CARGO_TARGET_DIR="$PWD/.artifacts/dependency-tools/certified-target"
+  cargo +1.100.1 fetch --locked --manifest-path rust/certified/Cargo.toml
+  export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$PWD=/checkout"$'\x1f'"--remap-path-prefix=$CARGO_HOME=/cargo-home"
+  node scripts/build-certified-wasm.ts --rebuild
+  node scripts/wasm-runtime-assets.ts --write
+  node scripts/certified-engine-build.ts
+  node scripts/rust-wasm-licenses.ts --write
+  git diff --exit-code -- public/certified_solver.wasm shared/generated shared/legal
+)
+```
+
 ## Selection boundaries
 
 - Site CI, budget-watch and rollback use `.nvmrc` and the same verified Linux x64 pnpm bootstrap.
-- All eight importers use one pnpm lock. The selected runtime is `miniflare@5.20261208.1` with Wrangler 4.173.1 and Cloudflare Vitest plugin 1.11.3; the older v4 `latest` tag is not their runtime.
+- All eight importers use one pnpm lock. The selected runtime is `miniflare@5.20261217.1` with Wrangler 4.177.0 and Cloudflare Vitest plugin 1.13.2; the older v4 `latest` tag is not their runtime.
 - The reference certified asset, H14 and the root default use Rust 1.100.1. Both certified Cargo locks retain `num-bigint` 0.4.8 for `num-rational` 0.4.2. Toolchain or lock changes alter native provenance: regenerate the attestation from the real Rust build, never relabel prior bytes or their historical receipt.
 - Full per-importer registry/installed inventory, all Cargo locks and per-version OSV queries are in the main evidence directory `.artifacts/production-root-candidate/dependencies/inventory.json`; `audit.json` contains the pnpm advisory results. These are point-in-time scans, not guarantees of absence of vulnerabilities.
 
