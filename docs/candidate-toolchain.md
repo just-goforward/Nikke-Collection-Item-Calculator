@@ -33,6 +33,25 @@ With Chromium installed, `node --test e2e/stock-undo.test.mjs` checks that immed
 
 To regenerate the workspace lock after intentional manifest changes, use `pnpm install --no-frozen-lockfile` before the frozen checks. Retain the release-age gate and the exact lifecycle allowlist; do not automatically exempt freshly published versions. Production website packaging has its own identity, trust and artifact validation steps. Installing dependencies alone does not authenticate or release the site.
 
+## Rebuild the certified reference on macOS arm64
+
+The committed certified binary uses Rust 1.100.1 on macOS arm64. Run in a clean checkout with the toolchain above. Keep the checkout and Cargo registry paths out of the binary. The H14 build uses the separate Ubuntu x64 toolchain checked by `scripts/ci/setup-root-rust.sh`.
+
+```bash
+(
+  set -eu
+  export CARGO_HOME="$PWD/.artifacts/dependency-tools/cargo"
+  export CARGO_TARGET_DIR="$PWD/.artifacts/dependency-tools/certified-target"
+  cargo +1.100.1 fetch --locked --manifest-path rust/certified/Cargo.toml
+  export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$PWD=/checkout"$'\x1f'"--remap-path-prefix=$CARGO_HOME=/cargo-home"
+  node scripts/build-certified-wasm.ts --rebuild
+  node scripts/wasm-runtime-assets.ts --write
+  node scripts/certified-engine-build.ts
+  node scripts/rust-wasm-licenses.ts --write
+  git diff --exit-code -- public/certified_solver.wasm shared/generated shared/legal
+)
+```
+
 ## Selection boundaries
 
 - Site CI, budget-watch and rollback use `.nvmrc` and the same verified Linux x64 pnpm bootstrap.

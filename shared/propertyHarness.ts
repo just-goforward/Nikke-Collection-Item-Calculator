@@ -60,19 +60,25 @@ async function run<T>(property: fc.Property<T>, options: PropertyOptions): Promi
   // Our two callers interpret counterexamples differently. Capture the complete
   // result before reporting so both retain the seed, replay path and source IDs.
   let result: fc.RunDetails<T> | undefined;
-  await fc.assert(property, {
-    seed: PROPERTY_SEED,
-    numRuns: options.numRuns,
-    noDefaultPlugins: true,
-    plugins: [
-      fc.interruptAfterTimeLimit(options.timeLimitMs, { failOnInterrupt: true }),
-      () => ({
-        onAllRunsComplete(details) {
-          result = details;
-        },
-      }),
-    ],
-  });
+  try {
+    await fc.assert(property, {
+      seed: PROPERTY_SEED,
+      numRuns: options.numRuns,
+      noDefaultPlugins: true,
+      plugins: [
+        fc.interruptAfterTimeLimit(options.timeLimitMs, { failOnInterrupt: true }),
+        () => ({
+          onAllRunsComplete(details) {
+            result = details;
+          },
+        }),
+      ],
+    });
+  } catch (error) {
+    // In v5 the timer can throw after reporting an interrupted run. Let the
+    // caller distinguish a time limit from a counterexample in an it.fails test.
+    if (!result?.interrupted || result.failed) throw error;
+  }
   if (!result) throw new Error("property_run_details_missing");
   return result;
 }
