@@ -412,7 +412,8 @@ function DetailMetricGrid({ view, loading, showWaiting, onRecalculate }: {
   const { t } = useI18n();
   const probabilityLabel = t("detail.sr15Probability");
   const notice = !loading && view.stockNotice;
-  const restart = notice && notice.status === "basis" ? onRecalculate : undefined;
+  const restart = notice && (notice.status === "basis" || notice.status === "locked") ? onRecalculate : undefined;
+  const restartLabel = notice && notice.status === "basis" ? "detail.stock.recalculate" : "common.recalculate";
   const timing = !loading && view.type === "metrics" ? view.previewEvidence?.kitTiming : undefined;
   const missing = !loading && view.type === "metrics" && view.previewEvidence?.legacyD0
     ? view.previewEvidence.supplyStatus : undefined;
@@ -475,7 +476,7 @@ function DetailMetricGrid({ view, loading, showWaiting, onRecalculate }: {
           {(restart || notice.retry) && <button type="button"
             data-stock-retry={restart ? undefined : ""} data-stock-recalculate={restart ? "" : undefined}
             className="min-h-10 rounded-control border border-border bg-surface-strong px-3 py-2 font-semibold text-text-strong hover:underline focus-visible:outline-2"
-            onClick={restart ?? notice.retry}>{t(restart ? "detail.stock.recalculate" : "detail.stock.retry")}</button>}
+            onClick={restart ?? notice.retry}>{t(restart ? restartLabel : "detail.stock.retry")}</button>}
         </div>
       )}
       {showWaiting && adaptiveShell && missing && (

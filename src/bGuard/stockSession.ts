@@ -70,6 +70,9 @@ export function createStockSession() {
     let detachLease: (() => void) | undefined;
     let selected: StockReceipt["action"] = null;
     let selectedParent: string | undefined;
+    // Arming an outcome locks the batch even if confirmation is cancelled.
+    // Keep the conflict for a later manual calculation across that UI change.
+    let restartOnRepeat = false;
     let status: Status = retiredPrices ? "changed" : "unavailable";
     let online: ServiceCertifiedSolveOutcome | undefined;
     const owns = () => !stopped && !disposed && !signal.aborted;
@@ -218,6 +221,7 @@ export function createStockSession() {
           basis.some((v, k) => v !== pieces(input)[k]) &&
           (output.current.kit !== local.kit || output.current.uses !== local.uses)
         ) {
+          restartOnRepeat = true;
           status = "basis";
           return;
         }
@@ -336,7 +340,7 @@ export function createStockSession() {
       previous = {
         receipt,
         batch: { input, basis, action },
-        restartOnRepeat: status === "basis",
+        restartOnRepeat,
         ...(selectedParent ? { parentHash: selectedParent } : {}),
       };
       return { ...(online?.result ?? {}), input, inventory: receipt };

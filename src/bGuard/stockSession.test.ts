@@ -462,7 +462,7 @@ describe("verified production comparison", () => {
     expect(p.stats).toHaveBeenCalledTimes(1);
   });
 
-  test.each(["recalculate", "outcome", "rateLimit"] as const)(
+  test.each(["recalculate", "outcome", "cancelConfirmation", "rateLimit"] as const)(
     "basis conflict %s preserves all physical inputs",
     async (mode) => {
       stub.production = true;
@@ -526,9 +526,12 @@ describe("verified production comparison", () => {
       await vi.dynamicImportSettled();
       expect(last.inventory!.views.detail.stockNotice?.status).toBe("basis");
       expect(stub.compare).toHaveBeenCalledTimes(2);
-      if (mode === "outcome") {
+      if (mode === "outcome" || mode === "cancelConfirmation") {
         expect(last.inventory!.lock()).toBe(true);
         expect(last.inventory!.views.detail.stockNotice?.status).toBe("locked");
+        expect(last.inventory!.action?.run.count).toBe(1);
+      }
+      if (mode === "outcome") {
         const next = { ...nxt, start: last.inventory!.action!.run.fail, stock: { ...nxt.stock, purple: 10 } };
         const owner = last.inventory!;
         const other = await session.solve(

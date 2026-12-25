@@ -3,7 +3,7 @@ export const SERVICE_H14_BUILD = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "cd1bef10f04ffbdf063827fbeebda9c2e4661dd51964e2a3ed971b15688d9174",
+  "codeHash": "3558269bf0551f5118e2361b55264fcc44970f200c6a02bd5c9ba64b2e01eab5",
   "nativeSourceHash": "b6432d5681faf8b94f8dc56aeb5038e1f0da2ba97665b896d84a48619725bca7",
   "exactWasmHash": "1fa8a07f9fee6523c12449b920ff3579e02181c22f01b89f9bceba3781355365",
   "sourceManifest": [
@@ -973,7 +973,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/components/DetailPanel.tsx",
-      "sha256": "8a5c2e0cfc505921681113a1b599067e731f8b4f12932bd0b3ca1aba33724b56"
+      "sha256": "46e6f9270ce792d18798baa2fa8cffd85481917d54aeaa625b97fa26531a7d49"
     },
     {
       "path": "src/components/KitTimingComparison.tsx",
