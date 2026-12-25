@@ -52,6 +52,26 @@ export function useServiceCertifiedSolver(..._unused: unknown[]) {
       });
     };
   }, []);
+  useEffect(() => {
+    if (typeof __B_GUARD_STOCK_FIRST__ === "undefined" || !__B_GUARD_STOCK_FIRST__ ||
+        !rootCandidate || typeof document === "undefined") return;
+    const controller = new AbortController();
+    const start = () => {
+      if (document.hidden || controller.signal.aborted) return;
+      document.removeEventListener("visibilitychange", start);
+      const timer = setTimeout(() => controller.abort(), 5000);
+      void import("./stockForecast")
+        .then(({ warmStockForecast }) => warmStockForecast(controller.signal))
+        .catch(() => { /* The explicit calculation handles unavailable forecasts. */ })
+        .finally(() => clearTimeout(timer));
+    };
+    document.addEventListener("visibilitychange", start);
+    start();
+    return () => {
+      document.removeEventListener("visibilitychange", start);
+      controller.abort();
+    };
+  }, []);
   const solveBestAvailable = useCallback(async (
     input: SolverInput,
     onCurrent?: (result: SolverResult) => void,

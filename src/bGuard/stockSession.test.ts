@@ -149,6 +149,7 @@ beforeEach(() => {
 afterEach(async () => {
   await session.dispose();
   expect(stub.listeners.size).toBe(0);
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.resetAllMocks();
   vi.unstubAllGlobals();
@@ -177,18 +178,40 @@ async function begin(request = input) {
     abort,
   };
 }
-test("a live selection remains physical after lease withdrawal, including a different kit", async () => {
+test("O/X keeps the live result until real expiry, then retains the exact chosen batch", async () => {
   const page = await begin();
-  await vi.waitFor(() => expect(page.current().certified).toBeDefined());
-  expect(stub.listeners.size).toBe(2);
-  page.current().inventory!.lock();
   const selected = page.current();
-  expect(selected.certified).toBeUndefined();
-  expect(selected.inventory?.action?.kit).toBe("blue");
-  expect(page.notice()?.status).toBe("locked");
-  expect(stub.listeners.size).toBe(0);
-  page.revoke();
+  expect(selected.certified).toBeDefined();
+  expect(selected.inventory!.lock()).toBe(true);
+  expect(selected.inventory!.lock()).toBe(true);
   expect(page.current()).toBe(selected);
+  expect(stub.listeners.size).toBe(2);
+  page.revoke();
+  expect(page.current().certified).toBeUndefined();
+  expect(page.current().inventory?.action).toBe(selected.inventory?.action);
+  expect(page.current().inventory?.action?.kit).toBe("blue");
+  expect(page.notice()?.status).toBe("expired");
+  expect(stub.listeners.size).toBe(0);
+});
+test.each(["before", "after"])("dismissing O/X %s expiry permits a fresh comparison without changing stock", async (when) => {
+  const page = await begin();
+  const live = page.current();
+  expect(live.inventory!.lock()).toBe(true);
+  if (when === "before") {
+    live.inventory!.release();
+    expect(page.current()).toBe(live);
+  }
+  page.revoke();
+  if (when === "after") {
+    expect(page.current().inventory?.action).toBe(live.inventory?.action);
+    expect(page.notice()?.retry).toBeUndefined();
+    page.current().inventory!.release();
+  }
+  expect(page.notice()?.status).toBe("expired");
+  expect(page.current().inventory?.action?.kit).toBe("yellow");
+  expect(page.notice()?.retry).toBeTypeOf("function");
+  expect(stub.compare).toHaveBeenCalledOnce();
+  expect(stub.physical).toHaveBeenCalledOnce();
 });
 test("an unlocked comparison disappears on early revocation without losing the physical calculation", async () => {
   const page = await begin();
@@ -199,17 +222,18 @@ test("an unlocked comparison disappears on early revocation without losing the p
   expect(page.notice()?.status).toBe("expired");
   expect(stub.physical).toHaveBeenCalledOnce();
 });
-test("a pending response cannot overwrite a committed stock choice", async () => {
+test("a pending manual retry cannot overwrite a committed stock choice", async () => {
   let finish!: () => void;
   const barrier = new Promise<void>((done) => {
     finish = done;
   });
-  stub.compare.mockImplementationOnce(async (before: Admission) => {
+  stub.compare.mockRejectedValueOnce(new Error("503")).mockImplementationOnce(async (before: Admission) => {
     const verdict = await admitted(before);
     await barrier;
     return verdict;
   });
   const page = await begin();
+  page.notice()!.retry!();
   await vi.waitFor(() => expect(stub.rates).toHaveBeenCalledOnce());
   page.current().inventory!.lock();
   const locked = page.current();
@@ -217,7 +241,7 @@ test("a pending response cannot overwrite a committed stock choice", async () =>
   await new Promise((done) => setTimeout(done, 0));
   expect(page.current()).toBe(locked);
   expect(locked.inventory?.action?.kit).toBe("yellow");
-  expect(page.notice()?.retry).toBeUndefined();
+  expect(page.notice()?.status).toBe("unavailable");
 });
 test("repeated failures use no extra reads until the user explicitly retries", async () => {
   stub.compare.mockRejectedValueOnce(new Error("503"));
@@ -263,12 +287,13 @@ describe("verified production comparison", () => {
   });
   test("a stale receipt cannot confirm a different action once the comparison arrives", async () => {
     const stop = hold();
-    stub.compare.mockImplementationOnce(async (ad: Admission) => {
+    stub.compare.mockRejectedValueOnce(new Error("503")).mockImplementationOnce(async (ad: Admission) => {
       const result = await admitted(ad);
       await stop.promise;
       return result;
     });
     const page = await begin();
+    page.notice()!.retry!();
     const old = page.current().inventory!;
     stop.resolve();
     await vi.waitFor(() => expect(page.current().certified).toBeDefined());
@@ -327,7 +352,7 @@ describe("verified production comparison", () => {
       revision: inputRevisionRef,
     };
   }
-  test("B calculation only counted once when an authentic final replaces current stock and expires", async () => {
+  test("first paint waits for a verified final even without a wait date, then counts exactly once", async () => {
     const p = pipeline();
     const stop = hold();
     stub.compare.mockImplementationOnce(async (ad: Admission) => {
@@ -335,11 +360,13 @@ describe("verified production comparison", () => {
       await stop.promise;
       return x;
     });
-    await p.run();
-    expect(p.get()?.inventory?.action?.kit).toBe("yellow");
+    const running = p.run();
+    await vi.waitFor(() => expect(stub.rates).toHaveBeenCalledOnce());
+    expect(p.get()).toBeNull();
     expect(p.stats).not.toHaveBeenCalled();
     stop.resolve();
-    await vi.waitFor(() => expect(p.get()?.inventory?.action?.kit).toBe("blue"));
+    await running;
+    expect(p.get()?.inventory?.action?.kit).toBe("blue");
     expect(p.stats).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         kind: "b_calculation",
@@ -361,12 +388,12 @@ describe("verified production comparison", () => {
       await stop.promise;
       return x;
     });
-    await p.run();
+    const running = p.run();
+    await vi.waitFor(() => expect(stub.rates).toHaveBeenCalledOnce());
     const old = p.get();
     p.revision.current++;
     stop.resolve();
-    await vi.waitFor(() => expect(stub.rates).toHaveBeenCalledTimes(1));
-    await new Promise((r) => setTimeout(r, 5));
+    await running;
     expect(p.get()).toBe(old);
     expect(p.stats).not.toHaveBeenCalled();
   });
@@ -383,12 +410,14 @@ describe("verified production comparison", () => {
   test("pending native comparison after lock cannot return or count", async () => {
     const p = pipeline();
     const stop = hold();
-    stub.compare.mockImplementationOnce(async (ad: Admission) => {
+    stub.compare.mockRejectedValueOnce(new Error("503")).mockImplementationOnce(async (ad: Admission) => {
       const x = await admitted(ad);
       await stop.promise;
       return x;
     });
     await p.run();
+    p.get()!.inventory!.views.detail.stockNotice!.retry!();
+    await vi.waitFor(() => expect(stub.rates).toHaveBeenCalledOnce());
     expect(p.get()?.inventory?.lock()).toBe(true);
     const selected = p.get();
     expect(selected?.inventory?.lock()).toBe(true);
@@ -411,6 +440,55 @@ describe("verified production comparison", () => {
     });
     return { promise, resolve };
   }
+  test.each(["fetch", "solver"])("a stalled %s falls back once and a late response cannot replace it", async (phase) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const late = hold();
+    stub.compare.mockImplementationOnce(async (before: Admission) => {
+      if (phase === "fetch") await late.promise;
+      const result = await admitted(before);
+      if (phase === "solver") await late.promise;
+      return result;
+    });
+    let shown = false;
+    const running = begin().then((page) => {
+      shown = true;
+      return page;
+    });
+    await vi.waitFor(() => expect(stub.compare).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(shown).toBe(false);
+    await vi.advanceTimersByTimeAsync(600);
+    if (phase === "solver") {
+      expect(shown).toBe(false);
+      await vi.advanceTimersByTimeAsync(12_500);
+    }
+    const page = await running;
+    const first = page.current();
+    expect(first.certified).toBeUndefined();
+    expect(page.notice()?.status).toBe("unavailable");
+    expect(page.notice()?.retry).toBeTypeOf("function");
+    expect(first.inventory?.action?.kit).toBe("yellow");
+    expect(stub.cancel).toHaveBeenCalledOnce();
+    late.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(page.current()).toBe(first);
+    expect(stub.compare).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  test("an interrupted initial read is cancelled without waiting for the watchdog", async () => {
+    const stop = hold();
+    stub.compare.mockReturnValueOnce(stop.promise);
+    const controller = new AbortController();
+    const running = session.solve(
+      input, undefined, { start: performance.now(), wall: Date.now() }, controller.signal,
+    );
+    await vi.waitFor(() => expect(stub.compare).toHaveBeenCalledOnce());
+    controller.abort();
+    await expect(running).rejects.toBeInstanceOf(ServiceCertifiedCancelled);
+    stop.resolve();
+    const next = await begin();
+    expect(next.current().certified).toBeDefined();
+  });
   test("a hidden tab never promotes a comparison completed before the UI observer attaches", async () => {
     const p = pipeline();
     stub.physical.mockImplementationOnce(() => new Promise((r) => setTimeout(() => r(physical), 145)));
@@ -445,11 +523,12 @@ describe("verified production comparison", () => {
       await stop.promise;
       return x;
     });
-    await p.run();
+    const running = p.run();
     await vi.waitFor(() => expect(stub.rates).toHaveBeenCalledTimes(1));
     Object.assign(document, { hidden: true });
     document.dispatchEvent(new Event("visibilitychange"));
     expect(stub.cancel).toHaveBeenCalledTimes(1);
+    await running;
     expect(p.stats).not.toHaveBeenCalled();
     Object.assign(document, { hidden: false });
     document.dispatchEvent(new Event("visibilitychange"));
@@ -528,7 +607,7 @@ describe("verified production comparison", () => {
       expect(stub.compare).toHaveBeenCalledTimes(2);
       if (mode === "outcome" || mode === "cancelConfirmation") {
         expect(last.inventory!.lock()).toBe(true);
-        expect(last.inventory!.views.detail.stockNotice?.status).toBe("locked");
+        expect(last.inventory!.views.detail.stockNotice?.status).toBe("basis");
         expect(last.inventory!.action?.run.count).toBe(1);
       }
       if (mode === "outcome") {
@@ -574,20 +653,19 @@ describe("verified production comparison", () => {
       await late.promise;
       return verdict;
     });
-    const page = await begin();
-    if (mode === "manual retry") {
-      await vi.waitFor(() => expect(page.notice()?.status).toBe("unavailable"));
-      page.notice()!.retry!();
-    }
+    const running = begin();
+    const page = mode === "manual retry" ? await running : undefined;
+    if (page) page.notice()!.retry!();
     await vi.waitFor(() => expect(stub.rates).toHaveBeenCalledOnce());
-    expect(page.notice()?.status).toBe("checking");
+    if (page) expect(page.notice()?.status).toBe("checking");
     session.invalidateSolve();
+    if (!page) await expect(running).rejects.toBeInstanceOf(ServiceCertifiedCancelled);
     const next = await begin({ ...input, stock: { ...input.stock, blue: 41 } });
     await vi.waitFor(() => expect(next.current().certified).toBeDefined());
     const fresh = next.current();
     late.resolve();
     await vi.dynamicImportSettled();
-    expect(page.current().certified).toBeUndefined();
+    expect(page?.current().certified).toBeUndefined();
     expect(next.current()).toBe(fresh);
     expect(fresh.input?.stock.blue).toBe(41);
     expect(stub.compare).toHaveBeenCalledTimes(mode === "manual retry" ? 3 : 2);

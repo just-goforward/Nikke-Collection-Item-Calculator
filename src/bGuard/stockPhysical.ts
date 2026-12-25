@@ -90,6 +90,7 @@ export function inventoryViews(
   action: Action,
   status: StockNotice["status"],
   retry?: () => void,
+  selectedBatch = false,
 ): StockReceipt["views"] {
   if (input.start.level === 15) {
     const done = input.start.grade === "SR";
@@ -108,7 +109,7 @@ export function inventoryViews(
         count: action.run.count,
         stockOnlyAction: true,
         conditionalAction: true,
-        ...(status === "locked" ? { selectedBatch: true as const } : {}),
+        ...(selectedBatch ? { selectedBatch: true as const } : {}),
         ...(action.run.noGreatSuccessProbability === 0 ? { guaranteedGreatSuccess: true as const } : {}),
         ...(action.run.count > 1 ? { batchAction: true as const } : {}),
         failPreview: makeOutcomePreview(input.start, action.run.fail),

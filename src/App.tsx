@@ -1,5 +1,5 @@
 import { adaptiveShell } from "./lib/rootCandidate";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { type AppHandlers, AppLayout, preloadDetailPanel } from "./AppLayout";
 import type { MobileTab } from "./components/MobileChrome";
 import { prepareRecommendation } from "./components/ResultPanel";
@@ -70,6 +70,12 @@ export default function App({ decision }: { decision?: Parameters<typeof useDeci
   );
   const calculator = model;
   const { actions } = calculator;
+  // Both confirmation and dismissal clear pendingOutcome. Wait for the
+  // resulting UI state so a success attempt picker keeps the same batch.
+  const choosing = !!pendingOutcome || calculator.modal.open || calculator.inputLocked;
+  useEffect(() => {
+    if (!choosing) calculator.releaseStockChoice();
+  }, [choosing, calculator.releaseStockChoice]);
   const statsMode = statsRuntimeMode();
   const eligible = (isMobile ? mobileTab === "result" : viewTab !== "stats") &&
     !calculator.stockPanel.isStale && !calculator.stockPanel.needsStockEdit &&

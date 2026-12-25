@@ -15,7 +15,6 @@ export const enMessages = {
   "detail.stock.basis": "This recommendation uses your starting inventory. Recalculating with your remaining kits may change it.",
   "detail.stock.recalculate": "Recalculate with current stock",
   "detail.stock.changed": "The forecast uses a different model. Only the probability for your current kits is shown.",
-  "detail.stock.locked": "Your selected action is unchanged. Calculate again to compare timing.",
   "detail.stock.certain": "Your kits can reach SR 15. A current forecast is needed to see whether waiting could save kits.",
   "detail.stock.retry": "Check forecast again",
   "app.title": SITE_LOCALES.en.title,

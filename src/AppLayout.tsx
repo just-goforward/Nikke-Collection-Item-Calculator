@@ -373,7 +373,8 @@ export function DetailPanelRegion({
       <PreviewDetailPanel view={visible} showSolverBackend={showSolverBackend} showWaiting
         onRecalculate={retained || calculator.stockPanel.history ? undefined : onRecalculate} />
       {visible.previewEvidence && <PreviewRunEvidence evidence={visible.previewEvidence} />}
-      {!rootCandidate && visible.previewTimedSupply !== undefined && <PreviewSupply supply={!rootCandidate && visible.previewTimedSupply} />}
+      {visible.previewTimedSupply !== undefined && (!rootCandidate || visible.previewTimedSupply) &&
+        <PreviewSupply supply={visible.previewTimedSupply} />}
     </>;
   }
   const waiting = <WaitingMetric view={detailView} loading={loading} fallback />;

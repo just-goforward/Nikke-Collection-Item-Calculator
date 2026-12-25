@@ -266,7 +266,9 @@ export function useCalculatorApp(
     if (SERVICE_CERTIFIED_SOLVER) {
       if (readOnlyRef.current || checkForecastBoundary?.() === false) return null;
       if (!sameState(currentStateSnapshot(), latestResultRef.current?.input?.start)) return null;
-      setDetailView(withoutRecommendedWait);
+      // O may only open the attempt picker. The inventory outcome renderer
+      // retires the comparison once the player actually reports an outcome.
+      if (!latestResultRef.current?.inventory) setDetailView(withoutRecommendedWait);
     }
     return outcomeFlow.applyOutcome(outcome);
   }, [checkForecastBoundary, currentStateSnapshot, outcomeFlow.applyOutcome]);
@@ -399,5 +401,6 @@ export function useCalculatorApp(
         receipt.action.kit !== resultView.kit || receipt.action.run.count !== resultView.count) return false;
     return receipt.lock();
   };
-  return { ...model, correctionReport, lockStockChoice };
+  const releaseStockChoice = useCallback(() => latestResultRef.current?.inventory?.release(), []);
+  return { ...model, correctionReport, lockStockChoice, releaseStockChoice };
 }

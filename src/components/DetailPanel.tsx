@@ -412,8 +412,9 @@ function DetailMetricGrid({ view, loading, showWaiting, onRecalculate }: {
   const { t } = useI18n();
   const probabilityLabel = t("detail.sr15Probability");
   const notice = !loading && view.stockNotice;
-  const restart = notice && (notice.status === "basis" || notice.status === "locked") ? onRecalculate : undefined;
-  const restartLabel = notice && notice.status === "basis" ? "detail.stock.recalculate" : "common.recalculate";
+  const restart = notice && notice.status === "basis" ? onRecalculate : undefined;
+  // A retry could replace the selected kit. Only a live, unarmed result can start one.
+  const retry = notice && onRecalculate ? notice.retry : undefined;
   const timing = !loading && view.type === "metrics" ? view.previewEvidence?.kitTiming : undefined;
   const missing = !loading && view.type === "metrics" && view.previewEvidence?.legacyD0
     ? view.previewEvidence.supplyStatus : undefined;
@@ -473,10 +474,10 @@ function DetailMetricGrid({ view, loading, showWaiting, onRecalculate }: {
             {t(notice.certain && (notice.status === "expired" || notice.status === "unavailable")
               ? "detail.stock.certain" : `detail.stock.${notice.status}`)}
           </p>
-          {(restart || notice.retry) && <button type="button"
+          {(restart || retry) && <button type="button"
             data-stock-retry={restart ? undefined : ""} data-stock-recalculate={restart ? "" : undefined}
             className="min-h-10 rounded-control border border-border bg-surface-strong px-3 py-2 font-semibold text-text-strong hover:underline focus-visible:outline-2"
-            onClick={restart ?? notice.retry}>{t(restart ? restartLabel : "detail.stock.retry")}</button>}
+            onClick={restart ?? retry}>{t(restart ? "detail.stock.recalculate" : "detail.stock.retry")}</button>}
         </div>
       )}
       {showWaiting && adaptiveShell && missing && (

@@ -6,6 +6,7 @@ import { observeDecision } from "../analytics/decisionLifecycle";
 import { futureEvents } from "../certified/events";
 import { awaitCertifiedRunPreparation, cancelCertifiedRunWhenHidden } from "../certifiedUi/runVisibility";
 import { readPreviewJoint } from "../lib/previewJoint";
+import { peekStockForecast } from "./stockForecast";
 import { PreviewSourceError } from "../lib/previewSourceError";
 import { adaptiveShell, rootCandidate } from "../lib/rootCandidate";
 import { productionBStats } from "../lib/statsRuntime";
@@ -74,6 +75,7 @@ export function createBGuardUiAdapter(
   onForecastInvalidated?: () => void,
   bindings: {
     prepareForecast?: typeof prepareServiceForecast;
+    preferPrepared?: () => boolean;
     readJoint?: typeof readPreviewJoint;
     createClient?: () => Pick<BGuardClient, "request" | "dispose">;
     projectResult?: typeof projectBGuardResult;
@@ -150,7 +152,10 @@ export function createBGuardUiAdapter(
           if (!owns()) throw new ServiceCertifiedCancelled(disposed);
           forecast?.forget();
         }
-        const { snapshot, publication, forecastSource, legacyD0, rootConditional } = await awaitCertifiedRunPreparation(
+        // A retry or a changed source must acquire a new head. A normal click
+        // may reuse page preparation, never the solver's independent reads.
+        const prepared = !retryOf && bindings.preferPrepared?.() ? peekStockForecast(asOf) : undefined;
+        const { snapshot, publication, forecastSource, legacyD0, rootConditional } = prepared ?? await awaitCertifiedRunPreparation(
           (bindings.prepareForecast ?? prepareServiceForecast)(asOf, active.signal),
           active.signal,
           remainingMs(),
@@ -181,6 +186,7 @@ export function createBGuardUiAdapter(
             (bindings.readJoint ?? readPreviewJoint)(
               snapshot, publication, active.signal, legacyD0?.timedOff ?? null,
               (reason) => { supplyStatus = reason; },
+              prepared ? "consume" : undefined,
             ),
             active.signal,
             remainingMs(),
@@ -292,14 +298,14 @@ export function createBGuardUiAdapter(
         if ((!legacyD0 || joint) && (!rootCandidate || (rootConditional && joint?.supplyReference)) &&
             adaptiveShell && final.result.certified.final && run.output.status === "complete") {
           const certified = final.result.certified;
-          if (!rootCandidate) certified.previewTimedSupply = previewTimedSupply(requestInput);
+          // A verified forecast belongs to the calculation regardless of the
+          // timing verdict. A probability comparison can still be inapplicable.
+          if (!rootCandidate || bindings.beforeComparison) certified.previewTimedSupply = previewTimedSupply(requestInput);
           if (typeof __B_GUARD_COMPARISON__ !== "undefined" && __B_GUARD_COMPARISON__) {
             const valid = () => remainingMs() > 0 && (!joint || (performance.now() < joint.until && Date.now() < joint.wallUntil));
             if (valid()) {
               try {
-                // Project verified arrivals only for this calculation. Production
-                // exposes the comparison, never the preview supply diagnostics.
-                const timing = rootCandidate
+                const timing = rootCandidate && certified.previewTimedSupply === undefined
                   ? { ...certified, previewTimedSupply: previewTimedSupply(requestInput) }
                   : certified;
                 const comparison = compareKitTiming(requestInput, run.output, timing, __B_GUARD_RECEIPTS__,

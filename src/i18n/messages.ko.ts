@@ -14,7 +14,6 @@ export const koMessages = {
   "detail.stock.basis": "현재 추천은 강화를 시작할 때의 재고를 기준으로 합니다. 남은 키트로 다시 계산하면 추천이 달라질 수 있습니다.",
   "detail.stock.recalculate": "남은 키트로 다시 계산",
   "detail.stock.changed": "예보와 계산 기준이 달라 보유 키트의 도달 확률만 표시합니다.",
-  "detail.stock.locked": "선택한 강화를 유지합니다. 사용 시점을 비교하려면 다시 계산하세요.",
   "detail.stock.certain": "보유 키트로 SR 15단계에 도달할 수 있습니다. 기다리면 키트를 아낄 수 있는지는 최신 예보가 필요합니다.",
   "detail.stock.retry": "예보 다시 확인",
   "app.title": SITE_LOCALES.ko.title,

@@ -38,9 +38,8 @@ test("a different inventory basis offers a fresh calculation only on the active 
   assert.match(active, /강화를 시작할 때의 재고.*data-stock-recalculate.*남은 키트로 다시 계산/);
   assert.doesNotMatch(active, /data-stock-retry|예보 다시 확인/);
   assert.doesNotMatch(render(basis, false), /data-stock-recalculate|data-stock-retry/);
-  const locked = { status: "locked", certain: true } as const;
-  assert.match(render(locked), /data-stock-recalculate.*>다시 계산<\/button>/);
-  assert.doesNotMatch(render(locked, false), /data-stock-recalculate|data-stock-retry/);
+  assert.doesNotMatch(render({ status: "unavailable", certain: true, retry: vi.fn() }, false),
+    /data-stock-recalculate|data-stock-retry|선택한 강화를 유지/);
   const offline = render({ status: "unavailable", certain: true, retry: vi.fn() });
   assert.match(offline, /data-stock-retry.*예보 다시 확인/);
   assert.doesNotMatch(offline, /data-stock-recalculate|남은 키트로 다시 계산/);

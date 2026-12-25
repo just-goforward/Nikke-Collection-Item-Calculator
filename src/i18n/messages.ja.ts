@@ -15,7 +15,6 @@ export const jaMessages = {
   "detail.stock.basis": "強化開始時の所持数に基づくおすすめを表示しています。残りのキットで再計算すると、おすすめが変わることがあります。",
   "detail.stock.recalculate": "残りのキットで再計算",
   "detail.stock.changed": "予報と計算の基準が異なるため、手持ちのキットでの到達確率のみ表示します。",
-  "detail.stock.locked": "選択した強化を維持しています。使用時期を比較するには再計算してください。",
   "detail.stock.certain": "手持ちのキットでSR 15段階に到達できます。待つことでキットを節約できるかの比較には最新の予報が必要です。",
   "detail.stock.retry": "予報を再確認",
   "app.title": SITE_LOCALES.ja.title,
