@@ -3,7 +3,7 @@ export const SERVICE_H14_BUILD = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "3f8fe1f2216b1f9478e765afa02e3cd29e57a9ba3950fe7e8b9fc07342dde93d",
+  "codeHash": "bc1e48b67a10fe3cc856ba4dbf0079521b0108654c48b799249ebc55c19c0449",
   "nativeSourceHash": "a025a8572d6a868201a02f0fd659ac6c552e32c45ab1e1de6bca7c90b9977e07",
   "exactWasmHash": "5329638b3632e812f22aa7b2c72b8f9ef8c6afd782a029b194b563054fa413b2",
   "sourceManifest": [
@@ -781,7 +781,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/AppLayout.tsx",
-      "sha256": "209b8f70a5a47c2f3e5887fb42b533ce0357bdd8230012d2150771a553391a2a"
+      "sha256": "ae10fed09fbd39ac7766c750efad995851adce47419b268482aeb79234673e43"
     },
     {
       "path": "src/RootCandidateApp.tsx",
@@ -973,7 +973,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/components/DetailPanel.tsx",
-      "sha256": "f271cb43dd38e91938f63f2ab15c287fd3fcb2fc118d2ddb27e83137ae8ca851"
+      "sha256": "46e6f9270ce792d18798baa2fa8cffd85481917d54aeaa625b97fa26531a7d49"
     },
     {
       "path": "src/components/KitTimingComparison.tsx",
@@ -1269,15 +1269,15 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/i18n/messages.en.ts",
-      "sha256": "f9ed191d988d67c12483d7724c1949c142d0c47c640bd844ff9d1cf8c95c3ed8"
+      "sha256": "57d10912c7a2b395329d648f6f1e386d430d4060c5aa093062900e01e705b196"
     },
     {
       "path": "src/i18n/messages.ja.ts",
-      "sha256": "81e61c23d685c5c4930b21762d73eb5a1ab2fe55c82222a050adda0ab863ddf5"
+      "sha256": "f35a1f7a412315c95fe51d88bb893130c2285f2d00a64b6674eef8c8cf9077cd"
     },
     {
       "path": "src/i18n/messages.ko.ts",
-      "sha256": "fcb340c2ec712bae42c3499cda819315b1c25985a6ddac6e74852821d7b6665c"
+      "sha256": "196ef722bec72ed0cc7d89649ce3ff71e28c51113df6344acb3871b32cdea589"
     },
     {
       "path": "src/incidentTransport.ts",

@@ -1,14 +1,21 @@
+import { readFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { SolverInput } from "../../shared/game.ts";
+import { WorkBudget } from "../certified/budget";
+import type { Triple } from "../certified/types.ts";
 import type { SolverResult } from "../hooks/calculatorShared.ts";
 import { executeSolveAndRender } from "../hooks/calculatorSolveFlow";
+import { ServiceCertifiedCancelled } from "../hooks/serviceCertifiedTypes.ts";
+import { createReadHold, forecastHold } from "../lib/forecastBackoff";
+import { B_GUARD_NATIVE_PIN } from "./profile.ts";
 import { inventoryAction } from "./stockPhysical.ts";
 import { STOCK_RATES, STOCK_SOURCE } from "./stockRules.ts";
 import { createStockSession } from "./stockSession.ts";
 import { B_GUARD_PROFILE_ID, type BGuardCurrent } from "./types.ts";
+import { solveBGuardWasm } from "./wasmBackend";
 
-// Exercise only the lifecycle here. The browser-worker tests run the pinned
-// WASM and the staging build tests exercise the signed path independently.
+// Isolate the request lifecycle. The basis tests below also run the pinned
+// WASM to compare the two actual batches for the same remaining stock.
 const stub = vi.hoisted(() => ({
   production: false,
   physical: vi.fn(),
@@ -147,10 +154,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function begin() {
+async function begin(request = input) {
   const abort = new AbortController();
   const result = await session.solve(
-    input,
+    request,
     undefined,
     { start: performance.now(), wall: Date.now() },
     abort.signal,
@@ -243,6 +250,7 @@ describe("verified production comparison", () => {
   beforeEach(() => {
     stub.production = true;
   });
+
   test.each([
     [false, false],
     [true, true],
@@ -303,16 +311,17 @@ describe("verified production comparison", () => {
       setDetailView: vi.fn(),
       setLoading: vi.fn(),
       setResultView: vi.fn(),
-      solveBestAvailable: async (source) =>
+      solveBestAvailable: async (source, _callback, _hash, parent) =>
         session.solve(
           source,
-          undefined,
+          parent,
           { start: performance.now(), wall: Date.now() },
           new AbortController().signal,
         ),
     };
     return {
       run: () => executeSolveAndRender(ctx, input, { userCalculate: true }),
+      ctx,
       get: () => latestResultRef.current,
       stats: queueStatsEvent,
       revision: inputRevisionRef,
@@ -417,7 +426,9 @@ describe("verified production comparison", () => {
     const page = pipeline();
     stub.compare.mockRejectedValueOnce(new Error("503"));
     await page.run();
-    await vi.waitFor(() => expect(page.get()?.inventory?.views.detail.stockNotice?.status).toBe("unavailable"));
+    await vi.waitFor(() =>
+      expect(page.get()?.inventory?.views.detail.stockNotice?.status).toBe("unavailable"),
+    );
     Object.assign(document, { hidden: true });
     document.dispatchEvent(new Event("visibilitychange"));
     Object.assign(document, { hidden: false });
@@ -449,5 +460,148 @@ describe("verified production comparison", () => {
     expect(stub.compare).toHaveBeenCalledTimes(2);
     expect(stub.physical).toHaveBeenCalledTimes(1);
     expect(p.stats).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["recalculate", "outcome", "cancelConfirmation", "rateLimit"] as const)(
+    "basis conflict %s preserves all physical inputs",
+    async (mode) => {
+      stub.production = true;
+      const mod = await WebAssembly.compile(
+        await readFile(new URL(B_GUARD_NATIVE_PIN.relativePath, import.meta.url)),
+      );
+      const local = (inp: SolverInput, basis?: Triple) => {
+        const stock: Triple = [inp.stock.blue, inp.stock.purple, inp.stock.yellow];
+        const { current } = solveBGuardWasm(
+          mod,
+          {
+            model: "B-Guard",
+            ...inp.start,
+            stock,
+            basis: basis ?? stock,
+            rates: STOCK_RATES,
+            batchLimit: 15,
+          },
+          new WorkBudget({}, performance.now()),
+        );
+        return current;
+      };
+      stub.physical.mockImplementation(async (inp, basis) => local(inp, basis));
+      stub.compare.mockRejectedValueOnce(new Error("503"));
+      const page = await begin();
+      await vi.waitFor(() => expect(page.notice()?.status).toBe("unavailable"));
+      expect(page.current().inventory!.lock()).toBe(true);
+      const prior = page.current().inventory!;
+      const nxt = {
+        ...input,
+        start: prior.action!.run.fail,
+        stock: { ...input.stock, yellow: input.stock.yellow - 10 * prior.action!.run.count },
+      };
+      stub.compare.mockImplementation(async (before: Admission, inp: SolverInput) => {
+        const good = await admitted(before);
+        const current = local(inp);
+        good.result.input = inp;
+        good.result.certified.output.current = current;
+        good.result.certified.action = inventoryAction(inp, current);
+        return good;
+      });
+      const live = await session.solve(
+        nxt,
+        { receipt: prior, transition: "outcome" },
+        { start: performance.now(), wall: Date.now() },
+        new AbortController().signal,
+      );
+      let last: SolverResult = live.result;
+      live.observe((next) => {
+        last = next;
+        return true;
+      });
+
+      const retry = last.inventory!.views.detail.stockNotice!.retry!;
+      retry();
+      await vi.waitFor(() => expect(last.inventory!.views.detail.stockNotice?.status).toBe("basis"));
+      expect(last.inventory!.action?.kit).toBe("purple");
+      expect(last.inventory!.action?.run.count).toBe(1);
+      expect(last.inventory!.views.detail.stockNotice?.retry).toBeUndefined();
+      retry();
+      await vi.dynamicImportSettled();
+      expect(last.inventory!.views.detail.stockNotice?.status).toBe("basis");
+      expect(stub.compare).toHaveBeenCalledTimes(2);
+      if (mode === "outcome" || mode === "cancelConfirmation") {
+        expect(last.inventory!.lock()).toBe(true);
+        expect(last.inventory!.views.detail.stockNotice?.status).toBe("locked");
+        expect(last.inventory!.action?.run.count).toBe(1);
+      }
+      if (mode === "outcome") {
+        const next = { ...nxt, start: last.inventory!.action!.run.fail, stock: { ...nxt.stock, purple: 10 } };
+        const owner = last.inventory!;
+        const other = await session.solve(
+          next,
+          { receipt: owner, transition: "outcome" },
+          { start: performance.now(), wall: Date.now() },
+          new AbortController().signal,
+        );
+        expect(stub.physical.mock.calls.at(-1)![1]).toEqual([40, 20, 30]);
+        expect(other.result.input).toEqual(next);
+        return;
+      }
+      const { ctx } = pipeline();
+      ctx.latestResultRef.current = last;
+
+      if (mode === "rateLimit") {
+        const limit = createReadHold(() => 100);
+        limit.observe(new Response("", { status: 429, headers: { "retry-after": "5" } }));
+        vi.spyOn(forecastHold, "remaining").mockImplementation(limit.remaining);
+        vi.spyOn(forecastHold, "blocked").mockImplementation(limit.blocked);
+      }
+      await executeSolveAndRender(ctx, nxt, { userCalculate: true });
+      expect(stub.physical.mock.calls.at(-1)![1]).toEqual([40, 20, 10]);
+      expect(ctx.latestResultRef.current?.input).toEqual(nxt);
+      if (mode === "rateLimit") {
+        expect(ctx.latestResultRef.current?.inventory?.views.detail.stockNotice?.status).toBe("delayed");
+        expect(stub.compare).toHaveBeenCalledTimes(2);
+        return;
+      }
+      await vi.waitFor(() => expect(ctx.latestResultRef.current?.certified?.action?.run.count).toBe(2));
+      expect(stub.compare).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  test.each(["initial", "manual retry"])("editing during a pending %s lets the new comparison finish", async (mode) => {
+    if (mode === "manual retry") stub.compare.mockRejectedValueOnce(new Error("503"));
+    const late = hold();
+    stub.compare.mockImplementationOnce(async (before: Admission) => {
+      const verdict = await admitted(before);
+      await late.promise;
+      return verdict;
+    });
+    const page = await begin();
+    if (mode === "manual retry") {
+      await vi.waitFor(() => expect(page.notice()?.status).toBe("unavailable"));
+      page.notice()!.retry!();
+    }
+    await vi.waitFor(() => expect(stub.rates).toHaveBeenCalledOnce());
+    expect(page.notice()?.status).toBe("checking");
+    session.invalidateSolve();
+    const next = await begin({ ...input, stock: { ...input.stock, blue: 41 } });
+    await vi.waitFor(() => expect(next.current().certified).toBeDefined());
+    const fresh = next.current();
+    late.resolve();
+    await vi.dynamicImportSettled();
+    expect(page.current().certified).toBeUndefined();
+    expect(next.current()).toBe(fresh);
+    expect(fresh.input?.stock.blue).toBe(41);
+    expect(stub.compare).toHaveBeenCalledTimes(mode === "manual retry" ? 3 : 2);
+  });
+
+  test("cancelling before the first read does not pause the next calculation", async () => {
+    const first = session.solve(
+      input, undefined, { start: performance.now(), wall: Date.now() }, new AbortController().signal,
+    );
+    session.invalidateSolve();
+    await expect(first).rejects.toBeInstanceOf(ServiceCertifiedCancelled);
+    expect(stub.compare).not.toHaveBeenCalled();
+    const next = await begin();
+    await vi.waitFor(() => expect(next.current().certified).toBeDefined());
+    expect(stub.compare).toHaveBeenCalledOnce();
   });
 });

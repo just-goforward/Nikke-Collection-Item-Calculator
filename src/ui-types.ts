@@ -152,7 +152,7 @@ export type PreviewTimedSupply = {
 };
 
 export type StockNotice = {
-  status: "checking" | "unavailable" | "expired" | "changed" | "locked" | "delayed";
+  status: "checking" | "unavailable" | "expired" | "changed" | "locked" | "delayed" | "basis";
   retry?: () => void;
   certain: boolean;
 };
