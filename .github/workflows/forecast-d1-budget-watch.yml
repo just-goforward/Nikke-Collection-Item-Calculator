@@ -49,12 +49,45 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$CLOUDFLARE_USAGE_GUARD_URL" =~ ^https://[^/]+$ ]]
-          curl --silent --show-error --fail-with-body --connect-timeout 5 --max-time 20 \
-            "$CLOUDFLARE_USAGE_GUARD_URL/health" > "$RUNNER_TEMP/usage-guard-health.json"
-          echo "action=$(jq -er '.effectiveAction' "$RUNNER_TEMP/usage-guard-health.json")" >> "$GITHUB_OUTPUT"
-          jq -e '.ok == true and (.state.action | type == "string")' \
-            "$RUNNER_TEMP/usage-guard-health.json" >/dev/null
+          [[ "$CLOUDFLARE_USAGE_GUARD_URL" =~ ^https://[^/]+$ ]] || exit 1
+          status=$(curl --silent --show-error --fail-with-body --connect-timeout 5 --max-time 20 \
+            --output "$RUNNER_TEMP/usage-guard-health.json" --write-out "%{http_code}" \
+            "$CLOUDFLARE_USAGE_GUARD_URL/health")
+          [[ "$status" == "200" ]] || exit 1
+          node --input-type=module - "$RUNNER_TEMP/usage-guard-health.json" >> "$GITHUB_OUTPUT" <<'NODE'
+          import { readFileSync } from "node:fs";
+          const guard = JSON.parse(readFileSync(process.argv[2], "utf8"));
+          const { effectiveAction: action, state, latestRun: run, telemetryAgeMinutes: age } = guard;
+          const actions = ["normal", "warning", "disable_staging", "disable_forecast_production", "disable_statistics_writes", "hard_stop"];
+          if (!actions.includes(action)) process.exit(1);
+          // Keep a recognized emergency action available even if the rest of health fails.
+          console.log(`action=${action}`);
+          if (state?.action !== action) process.exit(1);
+          if (guard.ok === true && run?.status === "completed" && run.error_code === null &&
+              [undefined, false].includes(guard.sampledMeasurementDeferred)) process.exit(0);
+
+          if (!Number.isFinite(age) || age < 0 || age >= 45) process.exit(1);
+          const timestamp = value => {
+            const ms = typeof value === "string" ? Date.parse(value) : NaN;
+            return Number.isFinite(ms) && new Date(ms).toISOString() === value ? ms : NaN;
+          };
+          const observed = timestamp(state.observedAt);
+          const started = timestamp(run?.started_at);
+          const finished = timestamp(run?.finished_at);
+          const checked = observed + age * 60_000;
+          const now = Date.now();
+          if (guard.ok === false && guard.sampledMeasurementDeferred === true && action === "normal" &&
+              run?.status === "failure" && run.error_code === "usage_guard_interval_sampled" && run.effective_action === null &&
+              Number.isInteger(guard.consecutiveFailures) && guard.consecutiveFailures > 0 &&
+              guard.telemetryOnlyDegraded === false && guard.telemetryWarning === (age >= 30) &&
+              guard.degradationReason === (age >= 30 ? "telemetry_stale_warning" : "none") &&
+              timestamp(state.periodStart) <= observed && observed <= started && started <= finished &&
+              finished <= checked && checked <= now && now - observed < 45 * 60_000 && now < timestamp(state.periodEnd)) {
+            console.log("sampled_measurement_deferred=true");
+          }
+          // A deferred measurement must never unlock the statistics D1 probe.
+          process.exitCode = 1;
+          NODE
 
       - name: Detect an active v10 canary
         id: canary
@@ -168,6 +201,7 @@ jobs:
           STATS_PROBE_OUTCOME: ${{ steps.stats_probe.outcome }}
           GUARD_OUTCOME: ${{ steps.guard.outcome }}
           GUARD_ACTION: ${{ steps.guard.outputs.action }}
+          GUARD_SAMPLED_DEFERRED: ${{ steps.guard.outputs.sampled_measurement_deferred }}
           BUDGET_OUTCOME: ${{ steps.budget.outcome }}
           BUDGET_ACTION: ${{ steps.budget.outputs.budget_action }}
         shell: bash
@@ -189,7 +223,9 @@ jobs:
           alert=false
           fail=false
           reasons=()
-          if [[ "$GUARD_OUTCOME" != "success" ]]; then
+          if [[ "$GUARD_OUTCOME" == "failure" && "$GUARD_ACTION" == "normal" && "$GUARD_SAMPLED_DEFERRED" == "true" ]]; then
+            echo "- Usage Guard measurement deferred (usage_guard_interval_sampled). The last accepted observation is normal." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$GUARD_OUTCOME" != "success" ]]; then
             stop_staging=true
             alert=true
             fail=true
