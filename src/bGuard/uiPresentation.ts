@@ -4,7 +4,7 @@ import { receiptDay } from "../../shared/receiptClock";
 import { message } from "../i18n/locale";
 import { adaptiveShell } from "../lib/rootCandidate";
 import type { SolverInput } from "../types";
-import type { DetailView, ResultView } from "../ui-types";
+import type { DetailView, KitTiming, ResultView } from "../ui-types";
 import { formatReadablePercent } from "../view-models/detailMetrics";
 import { makeOutcomePreview } from "../view-models/outcomePresentation";
 import { buildRecommendedRunForKit } from "../wasm/rustProductView";
@@ -159,6 +159,42 @@ export function bGuardWaitAt(value: BGuardCertifiedResult | ServiceCertifiedResu
   const parsed = Date.parse(asOf);
   if (!Number.isFinite(parsed)) return undefined;
   return new Date(gameDayStartMs(parsed) + waitDay * GAME_DAY_MS).toISOString();
+}
+
+/** Preserve the difference between a usable batch, an uncertain comparison
+ * and the next decision after receiving supplies. No new wait receipt is issued. */
+function kitTiming(
+  value: BGuardCertifiedResult | ServiceCertifiedResult,
+  output: BGuardOutput,
+  waitDay: number | undefined,
+): KitTiming | undefined {
+  if (!hasCompleteBGuardHorizon(value, output) || value.interruption || value.previewLegacyD0 ||
+      !output.forecastIdentity || output.decision.horizon !== 14) return;
+  const a = output.adaptive;
+  // Legacy views may fall back to a game-day boundary. It is not a receipt.
+  const at = a ? a.nextAt : "waitArrivalAt" in value ? value.waitArrivalAt : undefined;
+  const asOf = "waitAsOf" in value ? value.waitAsOf : undefined;
+  const clock = waitDay !== undefined && at && asOf && Number.isFinite(Date.parse(at)) &&
+      receiptDay(Date.parse(asOf), Date.parse(at)) === waitDay && bGuardWaitAt(value, output) === at
+    ? { arrival: at } : {};
+  if (!a) return waitDay === undefined ? undefined : { kind: "singleDay", ...clock };
+  const delta = a.delta;
+  if (!delta || !Number.isFinite(delta.lower) || !Number.isFinite(delta.upper) || delta.lower > delta.upper) return;
+  if (waitDay !== undefined) return { kind: "recheck", delta, ...clock };
+  if (a.actionable === "unresolved") {
+    return { kind: a.mathematical === "wait" ? "positive" : "uncertain", delta };
+  }
+  if (a.actionable !== "no_material_wait") return;
+  const color = (a.mathematical === "use_now" ? a.firstKit : null) ?? a.practicalFirstKit;
+  if (value.action && color === value.action.kit && a.practicalBatchUses === value.action.run.count) {
+    const current = output.current;
+    const p = current?.value.successP;
+    const certainStock = current?.status === "use_certified" && current.kit === color &&
+      current.uses === value.action.run.count && current.certification === "b_guard_exact_rational_v1" &&
+      p?.numerator === "1" && p.denominator === "1" && delta.upper <= 0;
+    return { kind: "now", delta, ...(certainStock ? { certainStock: true as const } : {}) };
+  }
+  return { kind: a.mathematical === "use_now" ? "noGain" : "small", delta };
 }
 
 function bGuardStopMessage(stop: string | undefined, followUp = false) {
@@ -334,7 +370,15 @@ export function bGuardViews(
     const current = output.current;
     const records = output.records;
     const ordered = records.length <= 15 && records.every((record, day) => record.day === day);
+    const timing = views.detail.type === "metrics" ? kitTiming(value, output, waitDay) : undefined;
+    const comparison = value.timingComparison;
+    if (timing && comparison && !value.retainedPhysical &&
+        (comparison.kind === "supply" ? timing.kind === "positive" || timing.kind === "recheck"
+          : timing.kind === "uncertain" && value.action?.kit === comparison.kit && value.action.run.count === comparison.count)) {
+      timing.comparison = comparison;
+    }
     views.detail.previewEvidence = {
+      ...(timing ? { kitTiming: timing } : {}),
       ...(partial
         ? {
             prefixMetrics: records.map(({ day, p }) => ({
@@ -346,6 +390,7 @@ export function bGuardViews(
         : {}),
       ...(value.previewConditional ? { conditional: true as const } : {}),
       ...(legacyD0 ? { legacyD0: true as const } : {}),
+      ...(legacyD0 && value.supplyStatus ? { supplyStatus: value.supplyStatus } : {}),
       action:
         (!partial || value.final) && current?.status === "use_certified" && current.kit
           ? {

@@ -1,4 +1,5 @@
 import { rootCandidate } from "./rootCandidate";
+import { forecastHold, stockFirst } from "./forecastBackoff";
 import type { PublicationBytes } from '../../shared/forecastPublicationBytes';
 import { decodePublicationBase64, verifyPublicationSignature } from '../../shared/forecastPublicationBytes';
 import { previewLegacyD0Trust, runtimeForecastConfig } from './runtimeForecastConfig';
@@ -19,7 +20,9 @@ export async function readForecast(path: string, signal: AbortSignal, request: t
     if (signal.aborted && signal.reason?.name !== 'TimeoutError') throw signal.reason;
     throw new PreviewSourceError(source, signal.aborted ? 'timeout' : 'network');
   }
+  if (stockFirst && forecastHold.blocked()) throw new PreviewSourceError(source, "network");
   const response = await request(path, { method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'error', signal }).catch(transport);
+  if (stockFirst) forecastHold.observe(response);
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json') || !response.body) {
     void response.body?.cancel().catch(() => {});
     if (layer) throw new PreviewSourceError(source, [502,503,504].includes(response.status) ? 'network' : response.ok ? 'invalid' : 'missing');

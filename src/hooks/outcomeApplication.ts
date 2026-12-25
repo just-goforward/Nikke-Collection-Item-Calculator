@@ -145,7 +145,8 @@ export function useOutcomeApplication(options: OutcomeApplicationOptions) {
         terminalSuccessContextRef,
       };
       const prepared = prepareOutcome(currentOptions);
-      if (!prepared || (latestResultRef.current?.certified && outcome === "fail" && prepared.run.noGreatSuccessProbability === 0)) return null;
+      if (!prepared || ((latestResultRef.current?.certified || latestResultRef.current?.inventory) &&
+        outcome === "fail" && prepared.run.noGreatSuccessProbability === 0)) return null;
       // The adaptive residual picker still offers Cancel. Capture this B batch
       // only when its owner explicitly confirms a known or unknown attempt.
       if (!(aggregateBStats && prepared.adaptiveBatch && outcome === "success" && prepared.run.count > 1))

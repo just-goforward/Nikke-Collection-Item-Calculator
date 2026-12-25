@@ -189,7 +189,9 @@ export class ForwardSupply {
 
   remember(pair: Pair, cohort: number, day: number, row: ProjectionRow) {
     if (day >= 14 || this.used + row.active.length > 320_000) return;
-    const dest = this.data[pair]![cohort] ??= [];
+    const cohorts = this.data[pair]!;
+    cohorts[cohort] ??= [];
+    const dest = cohorts[cohort];
     if (dest.length + 1 !== day ||
         dest.reduce((n,r) => n + r.active.length,row.active.length) > ForwardSupply.maxPerCohort) return;
     dest.push({ ...row, active: row.active.slice(), mass: row.mass.slice() });

@@ -1,3 +1,4 @@
+import type { StagingSupplyStatus } from "../../shared/stagingSupplyStatus";
 import { isCertifiedEventClaimable, type CertifiedSupplySnapshot } from "../../shared/certifiedSupply";
 import type { PublicationBytes } from "../../shared/forecastPublicationBytes";
 import { retainVerifiedConditionalAcquisition } from "../analytics/decisionAcquisition";
@@ -23,6 +24,11 @@ import {
 import { createBGuardClient, isBGuardInterruption, BGuardRuntimeError, type BGuardClient } from "./browserClient";
 import type { BGuardInput } from "./types";
 import { projectBGuardResult } from "./uiPresentation";
+import { compareKitTiming } from "./timingComparison";
+import type { ReceiptTables } from "./receiptProbability";
+
+declare const __B_GUARD_COMPARISON__: boolean;
+declare const __B_GUARD_RECEIPTS__: ReceiptTables;
 
 type SourceStamp = { timed: number; legacy?: number; joint?: number; requiresJoint?: true };
 
@@ -73,6 +79,8 @@ export function createBGuardUiAdapter(
     projectResult?: typeof projectBGuardResult;
     projectInput?: typeof bGuardUiInput;
     asOf?: () => string;
+    beforeComparison?: (input: BGuardInput, joint: Awaited<ReturnType<typeof readPreviewJoint>>,
+      signal: AbortSignal) => Promise<void>;
   } = {},
 ): ServiceCertifiedAdapter {
   let client: Pick<BGuardClient, "request" | "dispose"> | undefined;
@@ -166,14 +174,18 @@ export function createBGuardUiAdapter(
           if (!owns() || !bound) throw new ServiceCertifiedCancelled(disposed);
         }
         let joint = null;
+        let supplyStatus: StagingSupplyStatus | undefined;
         if ((legacyD0 || rootConditional) && publication && preview) {
           if (acquired) acquired.requiresJoint = true;
           joint = await awaitCertifiedRunPreparation(
-            (bindings.readJoint ?? readPreviewJoint)(snapshot, publication, active.signal, legacyD0?.timedOff ?? null),
+            (bindings.readJoint ?? readPreviewJoint)(
+              snapshot, publication, active.signal, legacyD0?.timedOff ?? null,
+              (reason) => { supplyStatus = reason; },
+            ),
             active.signal,
             remainingMs(),
           );
-          if (rootCandidate && !joint) throw new PreviewSourceError("joint", "missing");
+          if ((rootCandidate || bindings.beforeComparison) && !joint) throw new PreviewSourceError("joint", "missing");
           if (acquired && !joint) delete acquired.requiresJoint;
         }
         if (!owns()) throw new ServiceCertifiedCancelled(disposed);
@@ -202,6 +214,11 @@ export function createBGuardUiAdapter(
           requestInput.receivedEventIds = [];
           requestInput.computeMinimumWait = false;
           requestInput.computeWaiting = true;
+        }
+        if (bindings.beforeComparison) {
+          await awaitCertifiedRunPreparation(bindings.beforeComparison(requestInput, joint, active.signal),
+            active.signal, remainingMs());
+          if (!owns() || active.signal.aborted) throw new ServiceCertifiedCancelled(disposed);
         }
         const remaining = remainingMs();
         if (remaining <= 0) throw new Error("certified_total_deadline");
@@ -263,14 +280,36 @@ export function createBGuardUiAdapter(
           arrivalAts,
         );
         if (joint) final.result.certified.previewConditional = true;
-        else if (legacyD0) final.result.certified.previewLegacyD0 = true;
+        else if (legacyD0) {
+          final.result.certified.previewLegacyD0 = true;
+          if (supplyStatus) final.result.certified.supplyStatus = supplyStatus;
+        }
         if (interruption) {
           final.result.certified.interruption = interruption;
           if (interruptionReason) final.result.certified.interruptionReason = interruptionReason;
         }
         if (adaptiveShell) final.result.certified.previewSourceStatus = (joint?.snapshot ?? snapshot).sourceStatus;
-        if ((!legacyD0 || joint) && !rootCandidate && adaptiveShell && final.result.certified.final && run.output.status === "complete") {
-          final.result.certified.previewTimedSupply = previewTimedSupply(requestInput);
+        if ((!legacyD0 || joint) && (!rootCandidate || (rootConditional && joint?.supplyReference)) &&
+            adaptiveShell && final.result.certified.final && run.output.status === "complete") {
+          const certified = final.result.certified;
+          if (!rootCandidate) certified.previewTimedSupply = previewTimedSupply(requestInput);
+          if (typeof __B_GUARD_COMPARISON__ !== "undefined" && __B_GUARD_COMPARISON__) {
+            const valid = () => remainingMs() > 0 && (!joint || (performance.now() < joint.until && Date.now() < joint.wallUntil));
+            if (valid()) {
+              try {
+                // Project verified arrivals only for this calculation. Production
+                // exposes the comparison, never the preview supply diagnostics.
+                const timing = rootCandidate
+                  ? { ...certified, previewTimedSupply: previewTimedSupply(requestInput) }
+                  : certified;
+                const comparison = compareKitTiming(requestInput, run.output, timing, __B_GUARD_RECEIPTS__,
+                  Math.min(performance.now() + Math.min(24, remainingMs()), joint?.until ?? Infinity));
+                if (comparison && valid()) certified.timingComparison = comparison;
+              } catch {
+                // An optional estimate must never replace a verified recommendation.
+              }
+            }
+          }
         }
         if (productionBStats && rootConditional && joint) {
           observeDecision(() => retainVerifiedConditionalAcquisition(final.result, source, joint));
@@ -284,7 +323,8 @@ export function createBGuardUiAdapter(
           ? failure instanceof BGuardRuntimeError && failure.code === "source_advanced"
           : failure instanceof Error && failure.message === "preview_source_advanced";
         const reacquire =
-          !submittedToClient && failure instanceof PreviewSourceError && (failure.renewable || failure.reason === "changed");
+          !submittedToClient && failure instanceof PreviewSourceError &&
+          ((!bindings.beforeComparison && failure.renewable) || failure.reason === "changed");
         if (preview && !retryOf && ((acquired && rotated) || reacquire) && !active.signal.aborted) {
           if (remainingMs() <= 0) throw new Error("certified_total_deadline");
           return solve(

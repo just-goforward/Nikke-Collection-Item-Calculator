@@ -109,6 +109,7 @@ export default function App({ decision }: { decision?: Parameters<typeof useDeci
     calculator={calculator} handlers={observedHandlers} mobileTab={mobileTab}
     pendingOutcome={pendingOutcome} onTabChange={(tab) => setMobileViewTab(tab)}
     onPendingOutcomeChange={(value) => {
+      if (value !== null && !calculator.lockStockChoice()) return;
       binding.explicitAction(value === null ? "dismiss" : "outcome_open");
       setPendingOutcome(value);
     }}

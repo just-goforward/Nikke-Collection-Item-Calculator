@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
+import { receiptTables } from "./b-guard-rewards.ts";
 import enrollment from "../site-worker/production-root-release-v1.json" with { type: "json" };
 import base from "./b-guard.vite.config.ts";
 import { assertProductionKey } from "./root-release-custody.mjs";
@@ -82,6 +83,9 @@ export default defineConfig({
     ...base.define,
     __ISOLATED_ROOT_CANDIDATE__: "false",
     __PRODUCTION_ROOT_SITE__: "true",
+    __B_GUARD_STOCK_FIRST__: "true",
+    __B_GUARD_COMPARISON__: "true",
+    __B_GUARD_RECEIPTS__: JSON.stringify(receiptTables()),
     __PREVIEW_B_STATS_ENABLED__: "false",
     __PRODUCTION_B_STATS_ENABLED__: "true",
     __APP_REVISION__: JSON.stringify(process.env["GITHUB_SHA"] ?? ""),

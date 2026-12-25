@@ -1,4 +1,5 @@
 import { GAME_DAY_MS, gameDayKey, gameDayStartMs } from '../../shared/gameDay.ts';
+import { calendarHold, stockFirst } from "./forecastBackoff";
 import { decodePublicationBase64, verifyPublicationSignature } from '../../shared/forecastPublicationBytes.ts';
 import trust from '../../preview-gateway/trust.json' with { type: 'json' };
 
@@ -82,8 +83,10 @@ function createReader<T extends ReaderValue>(path: string, factory: (key: Crypto
   return async (signal: AbortSignal) => {
     const verify = await verifier;
     const started = performance.now();
+    if (stockFirst && calendarHold.remaining()) throw new Error("preview_calendar_held");
     const response = await fetch(path, { method: 'GET', credentials: 'omit',
       cache: 'no-store', redirect: 'error', signal });
+    if (stockFirst) calendarHold.observe(response);
     requireValid(response.status === 200 && response.headers.get('content-type')?.split(';')[0]?.trim() === 'application/json' && response.body);
     const reader = response.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true });
     let size = 0, text = '';

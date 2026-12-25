@@ -1,3 +1,4 @@
+import type { StagingSupplyStatus } from "../shared/stagingSupplyStatus";
 import type { LocalizedMessage } from "./i18n/messages.ko";
 import type { CollectionState, Grade, Kit } from "./types";
 
@@ -58,7 +59,11 @@ export type ResultView =
       count: number;
       practicalAction?: true;
       conditionalAction?: true;
+      /** Derived only from the currently visible timing evidence. */
+      waitForSupply?: true;
       stockOnlyAction?: true;
+      selectedBatch?: true;
+      guaranteedGreatSuccess?: true;
       batchAction?: true;
       failPreview: OutcomePreview;
       successPreview: OutcomePreview;
@@ -105,9 +110,29 @@ export type ValidationStageReachView = {
   points: ValidationStageReachPointView[];
 };
 
+/** Completion probabilities for a single dated scenario, independent of the wait score. */
+export type TimingComparison =
+  | { kind: "supply"; at: string; current: number; saved: number; tinyGain: boolean }
+  | { kind: "batch"; at: string; solo: boolean; kit: Kit; count: number;
+      immediate: number; saved: number; started: number; gapUpper: number };
+
+export type KitTiming = {
+  comparison?: TimingComparison;
+  kind: "now" | "small" | "noGain" | "uncertain" | "positive" | "recheck" | "singleDay";
+  /** The displayed batch starts a guaranteed finish with the current stock. */
+  certainStock?: true;
+  /** Only a real receipt may supply a precise clock time. */
+  arrival?: string;
+  /** Benefit of waiting in completion-probability units after the time cost. */
+  delta?: { lower: number; upper: number };
+};
+
 export type PreviewEvidence = {
+  /** Present only for a verified full-window B-Guard result. */
+  kitTiming?: KitTiming;
   conditional?:true;
   legacyD0?: true;
+  supplyStatus?: StagingSupplyStatus;
   action: { kit: Kit; count: number; tied: Kit[]; probability: string; pieces: number } | null;
   lastDay: number | null;
   prefixMetrics?: { day: number; probability: [number, number]; pieces: [number, number] }[];
@@ -126,7 +151,13 @@ export type PreviewTimedSupply = {
   arrivals: readonly { at: string; pieces: ExpectedPieces; cumulative: ExpectedPieces }[];
 };
 
-export type DetailView = { previewTimedSupply?: PreviewTimedSupply | null; previewEvidence?: PreviewEvidence } & (
+export type StockNotice = {
+  status: "checking" | "unavailable" | "expired" | "changed" | "locked" | "delayed";
+  retry?: () => void;
+  certain: boolean;
+};
+
+export type DetailView = { stockNotice?: StockNotice; previewTimedSupply?: PreviewTimedSupply | null; previewEvidence?: PreviewEvidence } & (
   | { type: "empty"; message: LocalizedMessage; waitingLabel?: LocalizedMessage }
   | { type: "loading" }
   | {

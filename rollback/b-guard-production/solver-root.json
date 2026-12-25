@@ -40,6 +40,11 @@
       "sha256": "a67a40c4dd087ae9d79276ab7a6aec7944388afc5a362be8b604486b20323a29"
     },
     {
+      "url": "/assets/game-bg-339cEUZQ.js",
+      "bytes": 788,
+      "sha256": "457489cd1583a0501865a73df1876eceb22dc32b90e3467920d2fc501637d87e"
+    },
+    {
       "url": "/assets/incidentTransport-bg-D-0J0blM.js",
       "bytes": 571,
       "sha256": "1a7f6488b2042f41183bf7e2444b3ac7ae9be59eddba0663c159e941ec5b811e"
@@ -55,6 +60,11 @@
       "sha256": "4bc6f9876e38062a285ab4983561acaff0a120d16f5adbc6d9179c3db6af3273"
     },
     {
+      "url": "/assets/locale-bg-BjlsYYG1.js",
+      "bytes": 78573,
+      "sha256": "d9eaca906c8495fad32f429b10ca83f694fe0e63e528d4d27293cadf50920e70"
+    },
+    {
       "url": "/assets/profile-bg-_4SgSash.js",
       "bytes": 5315,
       "sha256": "4c4d09dd42df0a2cc56d425350786f4e1631324f742cc7d2f661d31e967cccdd"
@@ -68,6 +78,11 @@
       "url": "/assets/statsErrorResponse-bg-D4pa6D1p.js",
       "bytes": 445,
       "sha256": "0663afbdb35a0c9dccc0cbe0a02b8996828a4378db7dc3f1f25ca25d16bb22f2"
+    },
+    {
+      "url": "/assets/statsView-bg-Di7bn2nA.js",
+      "bytes": 2517,
+      "sha256": "7467aaf1827ecb40d4b826a37379b13356d3ceed252b742b92889f4694c38c57"
     },
     {
       "url": "/assets/uiAdapter-bg-CzHyfvlZ.js",

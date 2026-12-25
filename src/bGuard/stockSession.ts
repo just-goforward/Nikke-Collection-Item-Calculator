@@ -1,0 +1,372 @@
+import { certifiedRecurringRate } from "../../shared/certifiedSupply.ts";
+import { dateStart, ruleAt } from "../../shared/certifiedSupplyModel.ts";
+import type { SolverInput } from "../../shared/game.ts";
+import { inputKey } from "../hooks/calculatorShared.ts";
+import {
+  PreviewCalculationError,
+  type ServiceCertifiedAdapter,
+  ServiceCertifiedCancelled,
+  type ServiceCertifiedSolveOutcome,
+} from "../hooks/serviceCertifiedTypes.ts";
+import type { StockParent, StockReceipt, StockSolveOutcome } from "../hooks/stockTypes.ts";
+import { forecastHold } from "../lib/forecastBackoff.ts";
+import { rootCandidate } from "../lib/rootCandidate";
+import { PreviewSourceError } from "../lib/previewSourceError.ts";
+import { ServiceH14DeadlineError, serviceH14DeadlineMs } from "../serviceH14/deadline.ts";
+import type { StockNotice } from "../ui-types.ts";
+import { type Batch, inventoryAction, inventoryViews, nextBasis, pieces } from "./stockPhysical.ts";
+import { STOCK_RATES, STOCK_SOURCE, stockRuleActive } from "./stockRules.ts";
+import { solveStock } from "./stockRuntime.ts";
+import { isBGuardOutput } from "./types.ts";
+import type { createBGuardUiAdapter } from "./uiAdapter.ts";
+
+type Admission = NonNullable<NonNullable<Parameters<typeof createBGuardUiAdapter>[1]>["beforeComparison"]>;
+type Status = StockNotice["status"];
+type Lease = { remaining: () => number };
+type Plan = { start: number; wall: number; parentHash?: string };
+const ended = () => new PreviewSourceError("admission", "expired");
+
+/** One calculator instance. Only the regular, fully audited client can promote
+ * a timing comparison. A stock receipt is deliberately not a forecast input. */
+export function createStockSession() {
+  let client: ServiceCertifiedAdapter | undefined;
+  let admission: Admission | undefined;
+  let previous: { receipt: StockReceipt; batch: Batch; parentHash?: string } | undefined;
+  let paused = false;
+  let retiredPrices = false;
+  let stop: (() => void) | undefined;
+  let disposed = false;
+
+  async function solve(
+    source: SolverInput,
+    parent: StockParent | undefined,
+    plan: Plan,
+    signal: AbortSignal,
+  ): Promise<StockSolveOutcome> {
+    if (disposed || signal.aborted) throw new ServiceCertifiedCancelled(disposed);
+    stop?.();
+    const input = structuredClone(source);
+    if (!stockRuleActive(Date.now())) retiredPrices = true;
+    const last = previous;
+    previous = undefined;
+    if (parent && (!last || parent.receipt !== last.receipt))
+      throw new PreviewCalculationError("binding", "physical-parent");
+    const basis = parent && last ? nextBasis(last.batch, input, parent.transition) : pieces(input);
+    let nextParent = plan.parentHash ?? (parent?.transition === "outcome" ? last?.parentHash : undefined);
+    const duration = serviceH14DeadlineMs(input.start);
+    const left = () => duration - Math.max(performance.now() - plan.start, Date.now() - plan.wall);
+    const physical = solveStock(input, basis, signal, left());
+    let lease: Lease | undefined;
+    let checking = false,
+      locked = false,
+      stopped = false;
+    let epoch = 0;
+    let show: Parameters<StockSolveOutcome["observe"]>[0] | undefined;
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    let detachLease: (() => void) | undefined;
+    let selected: StockReceipt["action"] = null;
+    let selectedParent: string | undefined;
+    let status: Status = retiredPrices ? "changed" : "unavailable";
+    let online: ServiceCertifiedSolveOutcome | undefined;
+    const owns = () => !stopped && !disposed && !signal.aborted;
+    const valid = (id: number) => owns() && !locked && id === epoch;
+    const cancelComparison = () => {
+      ++epoch;
+      clearTimeout(expiry);
+      detachLease?.();
+      detachLease = undefined;
+      if (checking && (!lease || !locked)) paused = true;
+      if (checking) client?.invalidateSolve();
+      checking = false;
+      admission = undefined;
+    };
+    function cleanup() {
+      if (stopped) return;
+      stopped = true;
+      cancelComparison();
+      show = undefined;
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("pageshow", restore);
+      signal.removeEventListener("abort", cleanup);
+    }
+    stop = cleanup;
+    signal.addEventListener("abort", cleanup, { once: true });
+
+    // Only offer a manual retry when Retry-After has elapsed. Never fetch on a timer.
+    function deferRetry(): boolean {
+      const rest = forecastHold.remaining();
+      if (!owns() || retiredPrices || locked || online || rest <= 0) return false;
+      status = "delayed";
+      paused = true;
+      clearTimeout(expiry);
+      expiry = setTimeout(
+        () => {
+          if (!owns() || locked || online || checking || deferRetry()) return;
+          status = "unavailable";
+          if (show) publish();
+        },
+        Math.min(Math.ceil(rest), 2_147_483_647),
+      );
+      return true;
+    }
+
+    // Start the read now. The admission gate below serializes expensive WASM work.
+    const attempt = (request: Plan) => {
+      if (!owns() || locked || checking || retiredPrices || input.start.level === 15 || document.hidden)
+        return;
+      if (deferRetry()) {
+        if (show) publish();
+        return;
+      }
+      checking = true;
+      const id = ++epoch;
+      clearTimeout(expiry);
+      lease = undefined;
+      status = "checking";
+      online = undefined;
+      if (show) publish();
+      const run = async () => {
+        const [{ createBGuardUiAdapter }, { runtimeForecast, previewLegacyForecast }] = await Promise.all([
+          import("./uiAdapter"),
+          import("../lib/runtimeForecast"),
+        ]);
+        if (!valid(id)) return;
+        client ??= createBGuardUiAdapter(undefined, {
+          beforeComparison: (...args) => {
+            if (!admission) throw new ServiceCertifiedCancelled();
+            return admission(...args);
+          },
+        });
+        admission = async (requestInput, joint, currentSignal) => {
+          await physical;
+          if (!valid(id) || currentSignal.aborted) throw new ServiceCertifiedCancelled();
+          const publication = requestInput.forecastPublication;
+          const off = requestInput.previewJoint?.timedOff;
+          // Production binds its verified primary directly to the production joint.
+          // Preview additionally needs the signed timed OFF pointer and its own lease.
+          if (!publication || requestInput.legacyD0 || !joint ||
+              (rootCandidate ? off !== null || !joint.supplyReference : !off)) throw ended();
+          const first = previewLegacyForecast.currentLease(publication);
+          const timed = off ? runtimeForecast.currentLease(off) : undefined;
+          if (!first || (off && !timed)) throw ended();
+          const until = Math.min(first.until, timed?.until ?? Infinity, joint.until);
+          const wallUntil = Math.min(first.wallUntil, timed?.wallUntil ?? Infinity, joint.wallUntil);
+          lease = {
+            remaining: () =>
+              previewLegacyForecast.currentLease(publication) && (!off || runtimeForecast.currentLease(off))
+                ? Math.min(until - performance.now(), wallUntil - Date.now())
+                : 0,
+          };
+          if (!(lease.remaining() > 0)) throw ended();
+          const { snapshot } = requestInput;
+          const rule = ruleAt(snapshot.rules, dateStart(snapshot.coverage.currentDay));
+          if (
+            snapshot.version !== STOCK_SOURCE.version ||
+            rule?.id !== STOCK_SOURCE.id ||
+            rule.effectiveFrom !== STOCK_SOURCE.effectiveFrom ||
+            rule.effectiveUntil !== STOCK_SOURCE.effectiveUntil ||
+            !stockRuleActive(Date.now()) ||
+            certifiedRecurringRate(snapshot).some(
+              (r, k) =>
+                r.n !== BigInt(STOCK_RATES[k]!.numerator) || r.d !== BigInt(STOCK_RATES[k]!.denominator),
+            )
+          ) {
+            retiredPrices = true;
+            throw new Error("stock_valuation_changed");
+          }
+          // The browser client consumes a parent's seal on submission, including
+          // an attempt that later times out. Do not send the seal a second time.
+          nextParent = undefined;
+        };
+        // The adapter snapshots its argument synchronously. Keep the original
+        // user request identity for the verified acquisition observer.
+        if (inputKey(source) !== inputKey(input)) throw new ServiceCertifiedCancelled();
+        const comparison = await client.solveBestAvailable(
+          source,
+          undefined,
+          request.start,
+          nextParent,
+          request.wall,
+        );
+        if (!valid(id)) return;
+        const local = await physical;
+        const proof = comparison.result.certified;
+        const output: unknown = proof.output;
+        if (
+          !isBGuardOutput(output) ||
+          !proof.final ||
+          proof.previewLegacyD0 ||
+          proof.interruption ||
+          output.status !== "complete" ||
+          !output.current ||
+          !output.accuracy.practical ||
+          output.current.value.successP.numerator !== local.value.successP.numerator ||
+          output.current.value.successP.denominator !== local.value.successP.denominator
+        )
+          throw new Error("stock_comparison_unavailable");
+        if (!valid(id) || !lease || !(lease.remaining() > 0)) throw ended();
+        // A recovered online request may not have an authenticated price parent.
+        // Never silently switch the ongoing batch to a different inventory basis.
+        if (
+          basis.some((v, k) => v !== pieces(input)[k]) &&
+          (output.current.kit !== local.kit || output.current.uses !== local.uses)
+        )
+          throw new Error("stock_basis_changed");
+        paused = false;
+        online = comparison;
+        proof.userRequestedDecision = true;
+        const dropTimed = rootCandidate ? undefined : runtimeForecast.observeLease(scheduleExpiry);
+        const dropLegacy = previewLegacyForecast.observeLease(scheduleExpiry);
+        detachLease = () => {
+          dropTimed?.();
+          dropLegacy();
+        };
+        scheduleExpiry();
+      };
+      void run()
+        .catch((error: unknown) => {
+          if (!valid(id)) return;
+          paused = true;
+          status = retiredPrices
+            ? "changed"
+            : error instanceof PreviewSourceError && error.reason === "expired"
+              ? "expired"
+              : "unavailable";
+        })
+        .finally(() => {
+          if (!valid(id)) return;
+          checking = false;
+          admission = undefined;
+          if (!online) deferRetry();
+          if (show) publish();
+        });
+    };
+
+    function scheduleExpiry() {
+      clearTimeout(expiry);
+      if (!owns() || locked || !online) return;
+      const rest = lease?.remaining() ?? 0;
+      if (!(rest > 0)) {
+        detachLease?.();
+        detachLease = undefined;
+        online = undefined;
+        status = "expired";
+        if (show) publish();
+        return;
+      }
+      expiry = setTimeout(scheduleExpiry, Math.ceil(rest));
+    }
+    const retry = () => {
+      if (!owns() || locked || online || checking || retiredPrices || document.hidden) return;
+      forecastHold.resume();
+      attempt({ start: performance.now(), wall: Date.now() });
+    };
+    let resumeAfterHidden = document.hidden && !paused && !forecastHold.blocked();
+    function restore() {
+      if (document.hidden || !owns() || locked) return;
+      if (online) scheduleExpiry();
+      if (!resumeAfterHidden) return;
+      resumeAfterHidden = false;
+      if (!online && !forecastHold.blocked()) retry();
+    }
+    function visibility() {
+      if (document.hidden) {
+        if (checking || (online && !show)) {
+          resumeAfterHidden = true;
+          cancelComparison();
+          online = undefined;
+          status = "unavailable";
+          if (show) publish();
+        }
+      } else restore();
+    }
+    // Cover the loading transition before the React observer takes ownership.
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("pageshow", restore);
+    if (!paused && !forecastHold.blocked()) attempt(plan);
+    else deferRetry();
+
+    let current: Awaited<typeof physical>;
+    try {
+      current = await physical;
+    } catch (error) {
+      cleanup();
+      if (disposed || signal.aborted) throw new ServiceCertifiedCancelled(disposed);
+      if (error instanceof ServiceH14DeadlineError)
+        throw new Error("certified_total_deadline", { cause: error });
+      throw new PreviewCalculationError("worker", "compute");
+    }
+    if (!owns()) throw new ServiceCertifiedCancelled(disposed);
+    const choice = inventoryAction(input, current);
+    function render(): StockSolveOutcome["result"] {
+      const action = locked ? selected : online ? online.result.certified.action : retiredPrices ? null : choice;
+      const receipt: StockReceipt = {
+        action,
+        views: inventoryViews(
+          input,
+          current,
+          action,
+          status,
+          !checking && !locked && !online && !retiredPrices && status !== "delayed" ? retry : undefined,
+        ),
+        lock() {
+          if (!owns() || !receipt.action || previous?.receipt !== receipt) return false;
+          if (locked) return true;
+          // A delayed timer (e.g. a suspended tab) must not commit an expired choice.
+          if (online && !(lease && lease.remaining() > 0)) {
+            scheduleExpiry();
+            return false;
+          }
+          // The user may already have spent this batch. Retire the timing verdict,
+          // keeping only the selected physical action and its authenticated lineage.
+          locked = true;
+          selected = receipt.action;
+          selectedParent = online?.result.certified.output.inputSha256;
+          online = undefined;
+          cancelComparison();
+          status = "locked";
+          if (show) publish();
+          return true;
+        },
+      };
+      previous = {
+        receipt,
+        batch: { input, basis, action },
+        ...(selectedParent ? { parentHash: selectedParent } : {}),
+      };
+      return { ...(online?.result ?? {}), input, inventory: receipt };
+    }
+    function publish() {
+      if (owns() && show && !show(render(), online)) cleanup();
+    }
+    const initial = render();
+    const initialStatus = status,
+      initialLive = online;
+    return {
+      kind: "stock",
+      result: initial,
+      observe(update) {
+        if (!owns()) return;
+        if (document.hidden) visibility();
+        show = update;
+        if (online && !(lease && lease.remaining() > 0)) scheduleExpiry();
+        else if (initialStatus !== status || initialLive !== online) publish();
+        else if (online && !show(initial, online)) cleanup();
+      },
+    };
+  }
+  return {
+    solve,
+    invalidateSolve() {
+      stop?.();
+      previous = undefined;
+      client?.invalidateSolve();
+    },
+    async dispose() {
+      disposed = true;
+      stop?.();
+      previous = undefined;
+      await client?.dispose();
+    },
+  };
+}

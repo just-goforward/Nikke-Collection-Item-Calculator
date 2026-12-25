@@ -107,7 +107,7 @@ export function PreviewRunEvidence({ evidence }: { evidence: PreviewEvidence }) 
     </section>}
     <section className={box} aria-label={legacy?.title ?? c.verify} data-testid="preview-verification">
       <h3 className="font-semibold">{evidence.conditional ? {ko:'조건부 모델 검증',en:'Conditional model verification',ja:'条件付きモデルの検証'}[locale] : legacy?.title ?? c.verify}</h3>
-      {legacy ? <div data-testid="preview-legacy-d0"><p>{legacy.description}</p><p>{legacy.withheld}</p></div>
+      {legacy ? <div data-testid="preview-legacy-d0"><p>{legacy.description}</p><p>{evidence.supplyStatus ? t(`detail.supply.${evidence.supplyStatus}`) : legacy.withheld}</p></div>
         : <p>{evidence.comparison ? t(`detail.wait.evidence.${evidence.comparison}`)
           : evidence.complete ? c.complete : c.partial}{evidence.withheld && ` · ${c.withheld}`}</p>}
       {evidence.prefixComparison && <p data-testid="preview-prefix-comparison">{prefixComparisonCopy[locale]}</p>}

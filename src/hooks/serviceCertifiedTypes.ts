@@ -1,6 +1,7 @@
+import type { StagingSupplyStatus } from "../../shared/stagingSupplyStatus";
 import type { ServiceH14Output } from "../serviceH14/types";
 import type { Kit, SolverInput } from "../types";
-import type { PreviewTimedSupply } from "../ui-types";
+import type { PreviewTimedSupply, TimingComparison } from "../ui-types";
 import type { RecommendedRun, SolverResult } from "./calculatorShared";
 
 /** Exact physical Current plus validated bounded H14 evidence, never a legacy result. */
@@ -12,7 +13,9 @@ export type ServiceCertifiedResult = {
   retainedPhysical?: true;
   previewConditional?: true;
   previewLegacyD0?: true;
+  supplyStatus?: StagingSupplyStatus;
   previewTimedSupply?: PreviewTimedSupply | null;
+  timingComparison?: TimingComparison;
   previewSourceStatus?: "healthy" | "uncertain";
   interruption?: string;
   interruptionReason?: string;

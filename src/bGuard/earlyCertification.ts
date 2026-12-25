@@ -422,7 +422,7 @@ export const DP_TINY_CUTOFF = 1e-270;
 const DP_TINY_UPPER = 1e-268;
 
 /** Sliding-window flat-array backward DP over [0..maxU] for pure SR15 probability intervals. */
-function solveProbabilityGrid(
+export function solveProbabilityGrid(
   sid0: number,
   maxU: Triple,
   budget: CertifiedEvidenceBudget,

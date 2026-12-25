@@ -5,6 +5,11 @@ import { ServiceCertifiedCancelled, type ServiceCertifiedAdapter } from "../hook
 import { adaptiveShell, rootCandidate } from "../lib/rootCandidate";
 import { serviceH14DeadlineMs } from "../serviceH14/deadline";
 import type { SolverInput } from "../types";
+import type { StockParent } from "../hooks/stockTypes";
+import type { createStockSession } from "./stockSession";
+
+declare const __B_GUARD_STOCK_FIRST__: boolean;
+type LocalSolver = ReturnType<typeof createStockSession>;
 
 const cancelValidationForSolve = () => null;
 const validateBestAvailable = async (): Promise<never> => {
@@ -15,6 +20,7 @@ const validateBestAvailable = async (): Promise<never> => {
 export function useServiceCertifiedSolver(..._unused: unknown[]) {
   const pending = useRef<Promise<ServiceCertifiedAdapter> | null>(null);
   const ready = useRef<ServiceCertifiedAdapter | null>(null);
+  const inventory = useRef<LocalSolver | null>(null);
   const sequence = useRef(0);
   const unmounted = useRef(false);
   const lifetime = useRef(0);
@@ -25,6 +31,7 @@ export function useServiceCertifiedSolver(..._unused: unknown[]) {
     ++sequence.current;
     resumeOwner.current?.abort();
     ready.current?.invalidateSolve();
+    inventory.current?.invalidateSolve();
   }, []);
   useEffect(() => {
     unmounted.current = false;
@@ -35,6 +42,8 @@ export function useServiceCertifiedSolver(..._unused: unknown[]) {
       ++lifetime.current;
       const previous = pending.current;
       const active = ready.current;
+      void inventory.current?.dispose().catch(() => {});
+      inventory.current = null;
       pending.current = null;
       ready.current = null;
       const disposal = active ? active.dispose() : previous?.then((adapter) => adapter.dispose());
@@ -47,10 +56,22 @@ export function useServiceCertifiedSolver(..._unused: unknown[]) {
     input: SolverInput,
     onCurrent?: (result: SolverResult) => void,
     parentInputHash?: string,
+    stockParent?: StockParent,
   ) => {
     const submitted = performance.now(), epoch = Date.now();
     const ticket = ++sequence.current;
     const owner = lifetime.current;
+    if (typeof __B_GUARD_STOCK_FIRST__ !== "undefined" && __B_GUARD_STOCK_FIRST__) {
+      resumeOwner.current?.abort();
+      const logical = new AbortController();
+      resumeOwner.current = logical;
+      const { createStockSession } = await import("./stockSession");
+      if (unmounted.current || lifetime.current !== owner || ticket !== sequence.current)
+        throw new ServiceCertifiedCancelled(unmounted.current);
+      inventory.current ??= createStockSession();
+      return inventory.current.solve(input, stockParent,
+        { start: submitted, wall: epoch, ...(parentInputHash ? {parentHash: parentInputHash} : {}) }, logical.signal);
+    }
     pending.current ??= import("./uiAdapter").then((module) => {
       const adapter = module.createBGuardUiAdapter(() => {
         if (unmounted.current || lifetime.current !== owner || ready.current !== adapter) return;

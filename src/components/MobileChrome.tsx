@@ -249,6 +249,7 @@ function failOutcomeChoice(args: OutcomeChoiceArgs) {
       <button
         className={`${classes.actionButton} ${classes.outcomeButton} ${classes.failButton} fail-button`}
         type="button"
+        disabled={view.guaranteedGreatSuccess === true}
         onClick={() => armOutcome("fail")}
       >
         <AlignedText alignmentRole="action">{t("common.superSuccessNo")}</AlignedText>
@@ -290,10 +291,10 @@ function MobileOutcomeActionBar({
   const preview = adaptiveShell;
 
   return (
-    <MobileToolbar mode={`mode-outcome ${pendingOutcome ? "is-holding-ring" : ""}`}>
+    <MobileToolbar key={`${view.kit}-${view.count}`} mode={`mode-outcome ${pendingOutcome ? "is-holding-ring" : ""}`}>
       {!preview && view.stockOnlyAction && <p className={classes.actionChangeNote}>{t("result.stockOnlyAction")}</p>}
       <p className={classes.actionChangeNote}>{preview
-        ? t("result.conditionalOutcomePrompt")
+        ? t(view.conditionalAction ? "result.onlyIfUsed" : "result.conditionalOutcomePrompt")
         : view.batchAction
           ? t("result.batchOutcomePrompt", { count: view.count })
           : t(view.conditionalAction ? "result.conditionalOutcomePrompt" : "result.outcomePrompt")}</p>

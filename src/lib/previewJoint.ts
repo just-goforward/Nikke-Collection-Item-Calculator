@@ -1,4 +1,6 @@
+import { STAGING_SUPPLY_HEADER, stagingSupplyStatus, type StagingSupplyStatus } from "../../shared/stagingSupplyStatus";
 import {rootCandidate,assertRootCandidateOrigin} from "./rootCandidate";
+import { createInFlightRead, forecastHold, stockFirst } from "./forecastBackoff";
 import { readBoundedJson } from '../../shared/boundedHttp.ts';
 import type { CertifiedSupplySnapshot } from '../../shared/certifiedSupply.ts';
 import { GAME_DAY_MS } from '../../shared/gameDay.ts';
@@ -22,8 +24,10 @@ export type PreviewJoint = {
 };
 
 /** Re-fetch the primary in each JS realm. A caller cannot supply a lease, snapshot, or alternate key. */
-export async function readPreviewJoint(base:CertifiedSupplySnapshot,publication:PublicationBytes,signal:AbortSignal,timedOff:PublicationBytes|null): Promise<PreviewJoint | null> {
-  try { return await verifyJoint(base,publication,signal,timedOff); }
+export async function readPreviewJoint(base:CertifiedSupplySnapshot,publication:PublicationBytes,signal:AbortSignal,timedOff:PublicationBytes|null,
+  onUnavailable?: (reason: StagingSupplyStatus) => void,
+): Promise<PreviewJoint | null> {
+  try { return await verifyJoint(base,publication,signal,timedOff,onUnavailable); }
   catch (error) {
     if (signal.aborted && signal.reason?.name === 'TimeoutError') throw new PreviewSourceError('joint','timeout');
     signal.throwIfAborted();
@@ -31,16 +35,42 @@ export async function readPreviewJoint(base:CertifiedSupplySnapshot,publication:
     throw new PreviewSourceError('joint','invalid');
   }
 }
-async function verifyJoint(base:CertifiedSupplySnapshot,publication:PublicationBytes,signal:AbortSignal,timedOff:PublicationBytes|null) {
-  assertRootCandidateOrigin();
-  demand(rootCandidate ? timedOff === null : previewLegacyD0Enabled && !!timedOff);
+async function fetchJoint(signal: AbortSignal) {
   const start=performance.now(), wallStart=Date.now();
+  if (stockFirst && forecastHold.blocked()) throw new PreviewSourceError("joint", "network");
   const response=await fetch(rootCandidate ? '/api/joint-supply/v2' : '/preview/api/joint-supply/v2',{credentials:'omit',cache:'no-store',redirect:'error',signal})
     .catch(() => { throw new PreviewSourceError('joint','network'); });
-  if(response.status!==200){await response.body?.cancel();if(response.status===503||response.status===404)return null;
-    throw new PreviewSourceError('joint',[502,504].includes(response.status)?'network':'missing');}
+  if (stockFirst) forecastHold.observe(response);
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    if (response.status === 503 || response.status === 404) {
+      const reason = stagingSupplyStatus(
+        response.status === 503 ? response.headers.get(STAGING_SUPPLY_HEADER) : null,
+      );
+      return { start, wallStart, reason, wire: null };
+    }
+    throw new PreviewSourceError('joint', [502, 504].includes(response.status) ? 'network' : 'missing');
+  }
   demand(response.headers.get('content-type')?.split(';')[0]==='application/json');
   const wire=await readBoundedJson(response,65536,'preview_joint_size') as {statement:string;signature:string;remainingMs:number};
+  return { start, wallStart, wire };
+}
+const sharedJoint = /* @__PURE__ */ createInFlightRead(fetchJoint);
+async function verifyJoint(base:CertifiedSupplySnapshot,publication:PublicationBytes,signal:AbortSignal,timedOff:PublicationBytes|null,
+  onUnavailable?: (reason: StagingSupplyStatus) => void,
+) {
+  assertRootCandidateOrigin();
+  demand(rootCandidate ? timedOff === null : previewLegacyD0Enabled && !!timedOff);
+  const result = stockFirst && typeof document !== "undefined" && (rootCandidate || timedOff)
+    ? await sharedJoint(JSON.stringify([timedOff?.pointer.signature ?? null, publication.pointer.signature]), signal)
+    : await fetchJoint(signal);
+  signal.throwIfAborted();
+  const { start, wallStart, wire } = result;
+  if (wire === null) {
+    if (!result.reason) throw new PreviewSourceError('joint','invalid');
+    if (!rootCandidate) onUnavailable?.(result.reason);
+    return null;
+  }
   demand(fields(wire,'remainingMs,signature,statement')&&Number.isSafeInteger(wire.remainingMs)&&wire.remainingMs>=0&&wire.remainingMs<=60000);
   const key=await crypto.subtle.importKey('raw',decodePublicationBase64(trust.publicKeyBase64),'Ed25519',false,['verify']);
   await verifyPublicationSignature({statement:wire.statement,signature:wire.signature},key);

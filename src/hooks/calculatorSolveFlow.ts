@@ -30,6 +30,7 @@ import { previewStopMessage, withoutRecommendedWait } from "./serviceCertifiedPr
 import { physicalParentHash, PreviewCalculationError, PreviewSolverResourceError, ServiceCertifiedCancelled, type ServiceCertifiedSolveOutcome } from "./serviceCertifiedTypes";
 import { observeDecision, type DecisionLifecycle } from "../analytics/decisionLifecycle";
 import { isOutcomeReportPending, retainPendingOutcomeSettlement, withAcceptedOutcomeCapture } from "../analytics/acceptedOutcome";
+import type { StockParent, StockSolveOutcome } from "./stockTypes";
 
 type MutableRef<T> = { current: T };
 
@@ -59,11 +60,13 @@ type SolveFlowOptions = {
     input: SolverInput,
     onCurrent?: (result: SolverResult) => void,
     parentInputHash?: string,
-  ) => Promise<SolveOutcome | ServiceCertifiedSolveOutcome>;
+    stockParent?: StockParent,
+  ) => Promise<SolveOutcome | ServiceCertifiedSolveOutcome | StockSolveOutcome>;
 };
 
 type SolveAndRenderOptions = {
   parentInputHash?: string;
+  stockParent?: StockParent;
   userCalculate?: true;
   onAccepted?: () => void;
   failureContext?: "outcome" | "conversion";
@@ -306,11 +309,11 @@ export async function executeSolveAndRender(
   );
   const previous = context.getCurrentViews();
   const prior = context.latestResultRef.current;
-  const physical = rootCandidate && options.userCalculate && previous.result.type === "recommendation" &&
+  const physical = rootCandidate && !prior?.inventory && options.userCalculate && previous.result.type === "recommendation" &&
     prior?.input && prior.certified?.action && physicalParentHash(prior.certified) &&
     previous.result.kit === prior.certified.action.kit && previous.result.count === prior.certified.action.run.count &&
     inputKey(prior.input) === inputKey(input) ? prior : null;
-  const retain = !rootCandidate && adaptiveShell && options.userCalculate && !!previous.detail.previewEvidence;
+  const retain = !rootCandidate && adaptiveShell && !prior?.inventory && options.userCalculate && !!previous.detail.previewEvidence;
   const previousViews = retain ? previous : { ...previous, detail: withoutRecommendedWait(previous.detail) };
   context.setCalculateBusy(true);
   // Never display or apply a consumed adaptive decision to the next state.
@@ -318,10 +321,11 @@ export async function executeSolveAndRender(
   context.setRetainedReplacement?.(!!retain);
   if (!retain) {
     context.setResultView(LOADING_RESULT);
-    context.setDetailView(!rootCandidate && previousViews.detail.type === "metrics" ? previousViews.detail : LOADING_DETAIL);
+    context.setDetailView(!rootCandidate && !prior?.inventory && previousViews.detail.type === "metrics" ? previousViews.detail : LOADING_DETAIL);
   }
   let completedResult: SolverResult | null = null;
   let completedNative: ServiceCertifiedSolveOutcome | null = null;
+  let completedStock: StockSolveOutcome | null = null;
   let failureViews: { detail: DetailView; result: ResultView } | null = null;
   let restorePreviousViews = false;
   let skipUiCleanup = false;
@@ -329,10 +333,12 @@ export async function executeSolveAndRender(
   try {
     options.onAccepted?.();
     context.prepareForSolve();
+    const stockParent = options.stockParent ?? (options.userCalculate && prior?.inventory && prior.input &&
+      inputKey(prior.input) === inputKey(input) ? { receipt: prior.inventory, transition: "repeat" as const } : undefined);
     const outcome = await context.solveBestAvailable(input, (checkpoint) => {
       if (!retain && owns() && context.inputRevisionRef.current === inputRevision)
         context.renderResult(checkpoint);
-    }, options.parentInputHash);
+    }, options.parentInputHash, ...(stockParent ? [stockParent] as const : []));
     if (!owns() || context.inputRevisionRef.current !== inputRevision) {
       restorePreviousViews = !SERVICE_CERTIFIED_SOLVER;
       intendedResult = false;
@@ -340,6 +346,7 @@ export async function executeSolveAndRender(
       const result = outcome.result;
       completedResult = result;
       if (!("kind" in outcome)) queueOutcomeDiagnostics(context, outcome);
+      else if (outcome.kind === "stock") completedStock = outcome;
       else if (productionBStats) completedNative = outcome;
     }
   } catch (error) {
@@ -403,16 +410,45 @@ export async function executeSolveAndRender(
         if (completedResult.certified?.interruption && options.failureContext) completedResult.certified.followUp = true;
         context.renderResult(completedResult, adaptiveShell ? null : options.previousAction);
         context.setRetainedReplacement?.(false);
-        // The native receipt is counted only after this execution still owns the UI
-        // across deferred loading cleanup. No checkpoint, cache replay, or error path.
-        if (productionBStats && completedNative) {
+        let counted = false;
+        const countNative = (receipt?: ServiceCertifiedSolveOutcome) => {
+          if (!productionBStats || !receipt || counted) return;
           try {
-            const event = makeBCalculationEvent(completedNative, context.calculationLocale);
-            if (event) context.queueStatsEvent(event);
+            const event = makeBCalculationEvent(receipt, context.calculationLocale);
+            if (event) {
+              counted = true;
+              context.queueStatsEvent(event);
+            }
           } catch (error) {
             ignoreExpectedError("Optional B calculation statistics could not be queued.", error);
           }
+        };
+        if (completedStock) {
+          // A late comparison cannot take ownership of a different input, a
+          // consumed batch, or a reset. The physical solve is already finished.
+          const initial = completedStock.result;
+          let owner = completedResult;
+          completedStock.observe((next, verified) => {
+            if (!owns() || context.inputRevisionRef.current !== inputRevision ||
+                context.latestResultRef.current !== owner) return false;
+            if (next !== initial) {
+              context.renderResult(next);
+              owner = next;
+            }
+            if (verified && owner.certified?.output === verified.result.certified.output &&
+                context.latestResultRef.current === owner) {
+              countNative(verified);
+              if (observerOwner !== undefined && context.lifecycle) {
+                const published = owner;
+                observeDecision(() => context.lifecycle!.accepted(observerOwner, input, published, "final"));
+              }
+            }
+            return true;
+          });
         }
+        // The native receipt is counted only after this execution still owns the UI
+        // across deferred loading cleanup. No checkpoint, cache replay, or error path.
+        if (completedNative) countNative(completedNative);
       } else if (failureViews) {
         context.setResultView(failureViews.result);
         context.setDetailView(failureViews.detail);
@@ -423,7 +459,7 @@ export async function executeSolveAndRender(
       context.setCalculateBusy(false);
       context.setLoading({ active: false, text: DEFAULT_LOADING_TEXT });
       if (forecastCurrent && owns() && context.inputRevisionRef.current === inputRevision &&
-          completedResult && observerOwner !== undefined) {
+          completedResult && !completedStock && observerOwner !== undefined) {
         const retainedResult = completedResult;
         const origin = retainedResult.certified?.final === false ? "current_checkpoint" : "final";
         observeDecision(context.lifecycle ?
@@ -644,6 +680,7 @@ export function useSolveFlow({
   const applyOutcomeAndMaybeCalculate = useCallback(
     async (outcome: "success" | "fail") => {
       if (busyRef.current || !ownsRenderedAction()) return null;
+      const stockReceipt = latestResultRef.current?.inventory;
       const parent = adaptiveShell ? latestResultRef.current?.certified : undefined;
       const parentInputHash = parent?.retainedPhysical ? undefined : physicalParentHash(parent);
       let prepared: unknown;
@@ -668,7 +705,10 @@ export function useSolveFlow({
       }
       const next = calculationAfterOutcome(applied);
       if (!next) return applied;
-      const started = await solveAndRenderInput(next.calculation.nextInput, { ...next.options, ...(parentInputHash ? { parentInputHash } : {}) });
+      const started = await solveAndRenderInput(next.calculation.nextInput, {
+        ...next.options, ...(parentInputHash ? { parentInputHash } : {}),
+        ...(stockReceipt ? { stockParent: { receipt: stockReceipt, transition: "outcome" } } : {}),
+      });
       return started ? applied : null;
     },
     [latestResultRef, applyOutcome, solveAndRenderInput, lifecycle, observerOwner, ownsRenderedAction],
@@ -676,16 +716,18 @@ export function useSolveFlow({
 
   const applyConvertAndCalculate = useCallback(async () => {
     if (busyRef.current || !ownsRenderedAction()) return null;
+    const stockReceipt = latestResultRef.current?.inventory;
     const applied = applyConvert();
     if (!applied) return null;
     if (applied.needsStockEdit) return applied;
     const started = await solveAndRenderInput(applied.nextInput, {
       failureContext: "conversion",
+      ...(stockReceipt ? { stockParent: { receipt: stockReceipt, transition: "conversion" } } : {}),
       ...(adaptiveShell
         ? { previousAction: { kit: "convert" as const, count: 1 } } : {}),
     });
     return started ? applied : null;
-  }, [applyConvert, solveAndRenderInput, ownsRenderedAction]);
+  }, [applyConvert, solveAndRenderInput, ownsRenderedAction, latestResultRef]);
 
   return { solveAndRenderInput, applyConvertAndCalculate, applyOutcomeAndMaybeCalculate, runCalculation, captureCalculationOwnership };
 }

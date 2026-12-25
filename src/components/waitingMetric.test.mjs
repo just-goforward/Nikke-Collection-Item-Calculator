@@ -64,34 +64,39 @@ test("waiting card persists with authoritative states and clears stale dates on 
   assert.equal(waitingText(render({ type: "loading" }, true)), "비교 중");
   const input = { start: { grade: "SR", level: 0 } };
   const output = {
-    status: "completed",
+    status: "incomplete", reason: null, accuracy: { practical: true },
+    profile: { policy: "adaptive-next-batch-balanced-v1" },
+    records: Array.from({ length: 15 }, (_, day) => ({ day })),
     current: { status: "preserve", value: { display: { successP: 0.4 } } },
-    waiting: { status: "unresolved" },
   };
   const value = { output, final: true, action: null };
   const view = () => serviceCertifiedViews(input, value).detail;
   const key = () => view().waitingLabel?.key;
   assert.equal(key(), "detail.wait.incomplete");
   assert.equal(waitingText(render(view())), "대기 비교 미완료");
-  output.stableRecommendation = {
-    selection: { status: "STABLE_WAIT_UNCONFIRMED" }, guidance: { status: "INCOMPLETE" },
-  };
+  output.status = "complete";
+  output.adaptive = { mathematical: "unresolved", actionable: "unresolved", nextDay: 3 };
   assert.equal(key(), "detail.wait.unresolved");
-  assert.equal(waitingText(render(view())), "대기 추천 미확정");
-  output.stableRecommendation.guidance = { status: "WITHHELD" };
+  assert.equal(waitingText(render(view())), "대기 실익 미확정");
+  output.status = "withheld";
   assert.equal(key(), "detail.wait.withheld");
   assert.equal(waitingText(render(view())), "예측 불확실 · 추천 보류");
   assert.equal(withoutRecommendedWait(view()).waitingLabel, undefined);
-  output.stableRecommendation = { selection: { status: "NOW" }, guidance: { status: "NOW" } };
-  assert.equal(key(), "detail.wait.now");
-  assert.equal(waitingText(render(view())), "지금 강화 가능");
-  output.stableRecommendation = { selection: { status: "WAIT", day: 3 }, guidance: { status: "WAIT", day: 3 } };
+  output.status = "complete";
+  output.adaptive = { mathematical: "use_now", actionable: "no_material_wait", nextDay: 3 };
+  assert.equal(key(), "detail.wait.noMaterialWait");
+  assert.equal(waitingText(render(view())), "다음 수급까지 기다릴 실용적 이득 없음");
+  output.adaptive = { mathematical: "wait", actionable: "wait", nextDay: 3 };
   const wait = view();
   assert.equal(wait.recommendedWaitDays, 3);
-  output.stableRecommendation.guidance.day = 4;
-  assert.equal(key(), "detail.wait.incomplete");
+  output.adaptive.mathematical = "unresolved";
+  assert.equal(key(), "detail.wait.unresolved");
   assert.equal(view().recommendedWaitDays, undefined);
-  output.stableRecommendation.guidance.day = 3;
+  output.adaptive.mathematical = "wait";
+  output.records.pop();
+  assert.equal(view().recommendedWaitDays, undefined);
+  output.records.push({ day: 14 });
+  assert.equal(view().recommendedWaitDays, 3);
   assert.equal(waitingText(render(wait)), "3일 후");
   const reset = withoutRecommendedWait(wait);
   assert.equal(reset.recommendedWaitDays, undefined);
@@ -105,14 +110,13 @@ test("waiting card persists with authoritative states and clears stale dates on 
   assert.equal(key(), "detail.wait.incomplete");
   assert.equal(view().recommendedWaitDays, undefined);
   value.final = true;
-  output.claimNotice = {};
+  output.status = "claim_required";
   assert.equal(key(), "detail.wait.claim");
   assert.equal(waitingText(render(view())), "보상 수령 확인 필요");
-  delete output.claimNotice;
-  output.status = "refused";
+  output.status = "error";
   assert.equal(key(), "detail.wait.error");
   assert.equal(waitingText(render(view())), "대기 효과 확인 불가");
-  output.status = "completed";
+  output.status = "complete";
   input.start.level = 15;
   output.current.status = "complete";
   assert.equal(key(), "detail.wait.complete");
