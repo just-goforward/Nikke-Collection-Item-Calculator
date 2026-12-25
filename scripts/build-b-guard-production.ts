@@ -14,6 +14,7 @@ import previewTrust from "../preview-gateway/trust.json" with { type: "json" };
 import previousRoot from "../rollback/b-guard-production/previous-root.json" with { type: "json" };
 import retention from "../rollback/b-guard-production/retained.json" with { type: "json" };
 import solverRoot from "../rollback/b-guard-production/solver-root.json" with { type: "json" };
+import stockRoot from "../rollback/b-guard-production/stock-root.json" with { type: "json" };
 import {
   B_GUARD_PRODUCTION_PRIVACY_POLICY,
   FORBIDDEN_B_GUARD_PRIVACY_MARKERS,
@@ -283,7 +284,7 @@ async function assertBGuardProductionPrivacy(dist: string): Promise<void> {
 }
 
 export type BGuardProductionFilePin = { bytes: number; sha256: string };
-const retainedRoots = [previousRoot, solverRoot];
+const retainedRoots = [previousRoot, solverRoot, stockRoot];
 
 function retainedAssetPins(): Map<string, BGuardProductionFilePin> {
   if (retention.version !== 1 || !Array.isArray(retention.generations) || !retention.generations.length) {
@@ -325,8 +326,8 @@ function retainedAssetPins(): Map<string, BGuardProductionFilePin> {
       pins.set(rel, { bytes, sha256 });
     }
   }
-  // The two earlier B-Guard pages share one solver. Keep its lazy workers,
-  // matching WASM and CSS along with the scripts unique to each page.
+  // Earlier pages need their exact lazy chunks. The first two share an old
+  // solver. The stock-first page shares its WASM with the active build.
   for (const root of retainedRoots) {
     if (
       root.profile !== B_GUARD_PRODUCTION_PROFILE ||
@@ -362,6 +363,20 @@ function retainedAssetPins(): Map<string, BGuardProductionFilePin> {
 
 const retainedGenerationCount = retention.generations.length + retainedRoots.length;
 const retainedPins = retainedAssetPins();
+
+// Shared files are served by the active build. If a dependency update changes
+// a URL, archive the original bytes before removing it from the shared set.
+function assertSharedStockAssets(files: Record<string, BGuardProductionFilePin>): void {
+  for (const { url, bytes, sha256 } of stockRoot.shared) {
+    const rel = url.slice(1);
+    const active = files[rel];
+    if (!url.startsWith("/assets/") || retainedPins.has(rel) ||
+        !active || active.bytes !== bytes || active.sha256 !== sha256) {
+      throw new Error(`b_guard_production_shared_stock_asset_mismatch:${url}`);
+    }
+  }
+}
+
 const retainedReferences = new Set([
   "service-fused-h14-",
   SERVICE_H14_BUILD.codeHash,
@@ -547,6 +562,15 @@ function buildProductionHeaders(
 ): string {
   const immutable = new Set<string>();
   for (const file of packagedFiles) {
+    // One rule for B-Guard script generations. Refuse to cache any matching
+    // file without a fingerprint. Keep exact paths for WASM and other scripts.
+    if (/^assets\/[^/]+-bg-[^/]+\.js$/.test(file)) {
+      if (!/^assets\/[\w-]+-bg-[\w-]{8}\.js$/.test(file)) {
+        throw new Error(`b_guard_production_unversioned_script:${file}`);
+      }
+      immutable.add("/assets/:chunk-bg-:hash.js");
+      continue;
+    }
     if (FINGERPRINTED_ASSET_RE.test(file) || CONTENT_ADDRESSED_WASM_RE.test(file) || ROOT_WASM_RE.test(file)) {
       immutable.add(`/${file}`);
     }
@@ -814,6 +838,7 @@ export async function buildBGuardProduction(options: {
 
     // Stage retained rollback runtime assets for conflict-free coexistence with open legacy tabs.
     if (includeCoexistence) {
+      assertSharedStockAssets(fileMap);
       for (const [rel, pin] of retainedPins) {
         const srcPath = join(ROOT, "rollback/b-guard-production/files", rel);
         const bytes = await regularBytes(srcPath);
@@ -1004,6 +1029,7 @@ export async function verifyBGuardProductionArtifact(
   );
   const retainedRelPaths = new Set<string>();
   if (includeCoexistence) {
+    assertSharedStockAssets(receipt.files);
     for (const [rel, pin] of retainedPins) {
       const bytes = bytesByFile.get(rel);
       if (!bytes || bytes.byteLength !== pin.bytes || sha256(bytes) !== pin.sha256) {
