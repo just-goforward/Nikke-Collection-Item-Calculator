@@ -4,7 +4,9 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import previousRoot from "../rollback/b-guard-production/previous-root.json" with { type: "json" };
 import retention from "../rollback/b-guard-production/retained.json" with { type: "json" };
+import solverRoot from "../rollback/b-guard-production/solver-root.json" with { type: "json" };
 import {
   assertBGuardProductionUploadApproved,
   assertProductionWorkerWranglerConfig,
@@ -24,7 +26,7 @@ const liveWasm = `wasm/service-fused-h14-${liveWasmSha}.wasm`;
 const liveCodeHash = "e9e2f332f9869b65f44bcb3e8ceb9e12e76916107752b7fb76fd04511802f854";
 const liveEntry = "assets/index-DNrz8std.js";
 
-test("B-Guard production packager emits verified dual-worker root artifact with B-Stats, coexistence, and fail-closed approval gate", async (t) => {
+test("B-Guard production packager emits verified three-worker root artifact with B-Stats, coexistence, and fail-closed approval gate", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "b-guard-prod-test-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const outDir = join(dir, "dist");
@@ -44,11 +46,14 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
   assert.equal(receipt.gitTreeClean, true);
   assert.equal(receipt.publicationApproved, false);
   assert.equal(receipt.deploymentApproved, false);
-  const retained = new Set(retention.generations[0].assets.map(({ url }) => url.slice(1)));
+  const legacy = retention.generations[0].assets;
+  const retained = new Set([...legacy, ...previousRoot.assets, ...solverRoot.assets].map(({ url }) => url.slice(1)));
+  const formerWasm = solverRoot.assets.find(({ url }) => url.endsWith(".wasm")).url.slice(1);
   await t.test("open B-1 tabs keep their exact 22 assets from one live generation", async () => {
-    assert.equal(receipt.coexistence.retainedGenerationCount, 1);
-    assert.equal(receipt.coexistence.retainedFileCount, 22);
-    assert.equal(retained.size, 22);
+    assert.equal(receipt.coexistence.retainedGenerationCount, 3);
+    assert.equal(receipt.coexistence.retainedFileCount, 49);
+    assert.equal(legacy.length, 22);
+    assert.equal(retained.size, 49);
     for (const rel of retained) assert.ok(Object.hasOwn(receipt.files, rel), rel);
     for (const [rel, digest] of [
       [liveWasm, liveWasmSha],
@@ -60,14 +65,40 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
     }
   });
 
+  await t.test("open B-Guard tabs can still load all ten superseded scripts", async () => {
+    assert.equal(previousRoot.assets.length, 10);
+    for (const { url, bytes, sha256: digest } of previousRoot.assets) {
+      const content = await readFile(join(outDir, url.slice(1)));
+      assert.equal(content.byteLength, bytes, url);
+      assert.equal(sha256(content), digest, url);
+    }
+  });
+
+  await t.test("the last production page can start both workers and fetch the matching WASM after rollout", async () => {
+    assert.equal(solverRoot.assets.length, 17);
+    assert.equal(solverRoot.wasmSha256, "5b12cd771b9d401cbecfb47eb9db34be700a6d7e354266a8b295bd849a23dc00");
+    assert.notEqual(receipt.bGuardNative.wasmSha256, solverRoot.wasmSha256);
+    for (const { url, bytes, sha256: digest } of solverRoot.assets) {
+      const content = await readFile(join(outDir, url.slice(1)));
+      assert.equal(content.byteLength, bytes, url);
+      assert.equal(sha256(content), digest, url);
+    }
+    for (const rel of [
+      "assets/browserWorker-bg-BEv6tcTh.js", "assets/browserAuditWorker-bg-DxVd1_R7.js",
+      "assets/index-bg-Dv7Royem.js", "assets/index-bg-Dl74R_g9.css", formerWasm,
+    ]) assert.ok(retained.has(rel), rel);
+    assert.equal(sha256(await readFile(join(outDir, formerWasm))), solverRoot.wasmSha256);
+  });
+
   const boundary = JSON.parse(await readFile(join(outDir, ".vite/certified-boundary.json"), "utf8"));
   const workerSources = boundary.perWorker.map((w) => w.source).sort();
   assert.deepEqual(workerSources, [
     "src/bGuard/browserAuditWorker.ts",
+    "src/bGuard/browserStockWorker.ts",
     "src/bGuard/browserWorker.ts",
     "src/worker.ts",
   ]);
-  await t.test("B-Guard pages, chunks, workers and Vite metadata never reference retained B-1", async () => {
+  await t.test("B-Guard pages, chunks, workers and Vite metadata never reference retained scripts or B-1", async () => {
     const markers = ["service-fused-h14-", liveCodeHash, ...[...retained].map((f) => f.split("/").at(-1))];
     for (const rel of Object.keys(receipt.files)) {
       if (retained.has(rel)) continue;
@@ -79,11 +110,11 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
     }
   });
 
-  await t.test("both WASMs are immutable within the 100-rule limit", async () => {
+  await t.test("all three WASMs are immutable within the 100-rule limit", async () => {
     const headers = await readFile(join(outDir, "_headers"), "utf8");
     const rules = headers.trim().split("\n\n");
     assert.ok(rules.length <= 100, `Expected <= 100 header rules, got ${rules.length}`);
-    for (const wasm of [receipt.bGuardNative.wasmAssetFile, liveWasm]) {
+    for (const wasm of [receipt.bGuardNative.wasmAssetFile, liveWasm, formerWasm]) {
       assert.ok(rules.includes(`/${wasm}\n  Cache-Control: public, max-age=31536000, immutable`), wasm);
     }
     assert.equal(headers.includes("noindex"), false, "Production root must remain indexable");
@@ -179,8 +210,25 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
       return swapped;
     }, /b_guard_production_served_wasm_mismatch/);
   });
+  await t.test("both paths must use the new solver and local inventory cannot call an API", async () => {
+    for (const rel of [receipt.workers.stockEntry, receipt.workers.solverEntry]) {
+      await rejectForgedFile(rel, (bytes) =>
+        Buffer.from(bytes.toString().replaceAll(receipt.bGuardNative.wasmSha256, "e".repeat(64))),
+      /b_guard_production_worker_native_mismatch/);
+    }
+    await rejectForgedFile(receipt.workers.stockEntry, (bytes) =>
+      Buffer.from(`${bytes}\nfetch("/api/forecast")`), /b_guard_production_stock_worker_not_local/);
+  });
   await t.test("a rewritten receipt cannot authorize tampered retained B-1 bytes", async () => {
     await rejectForgedFile(liveEntry, () => Buffer.from("tampered"), /b_guard_production_retained_file_mismatch/);
+  });
+  await t.test("a rewritten receipt cannot authorize a changed previous B-Guard script", async () => {
+    await rejectForgedFile("assets/uiAdapter-bg-BLSl9Vjy.js", () => Buffer.from("tampered"), /b_guard_production_retained_file_mismatch/);
+  });
+  await t.test("a rewritten receipt cannot substitute the old solver or its workers", async () => {
+    for (const rel of [formerWasm, "assets/browserWorker-bg-BEv6tcTh.js", "assets/browserAuditWorker-bg-DxVd1_R7.js"]) {
+      await rejectForgedFile(rel, () => Buffer.from("tampered"), /b_guard_production_retained_file_mismatch/);
+    }
   });
   await t.test("a rewritten receipt cannot authorize an unpinned Solver A WASM", async () => {
     await rejectForgedFile("wasm/service-fused-h14-fake.wasm", () => Buffer.from("fake"), /b_guard_production_solver_a_file_packaged/);
@@ -196,6 +244,7 @@ test("B-Guard production packager emits verified dual-worker root artifact with 
   await t.test("a rewritten receipt cannot hide active references to B-1", async () => {
     for (const [rel, leak] of [
       ["index.html", `/${liveEntry}`],
+      ["ja/index.html", "/assets/uiAdapter-bg-BLSl9Vjy.js"],
       [receipt.workers.solverEntry, "./browserWorker-Dp7BlEnn.js"],
       [receipt.workers.auditEntry, liveCodeHash],
       [".vite/manifest.json", "assets/incidentTransport-CY4vqrCH.js"],

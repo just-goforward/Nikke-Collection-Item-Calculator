@@ -365,11 +365,11 @@ export function DetailPanelRegion({
   if (preview) {
     const retained = calculator.resultView.type === "loading" ? calculator.resultView.previousFinalDetail : undefined;
     const visible = retained ?? detailView;
-    if (!visible.previewEvidence || (!retained && !calculator.stockPanel.history && (loading || calculator.inputLocked ||
+    if ((!visible.previewEvidence && !visible.stockNotice) || (!retained && !calculator.stockPanel.history && (loading || calculator.inputLocked ||
         calculator.loading.active || calculator.stockPanel.isStale))) return null;
     return <>
       <PreviewDetailPanel view={visible} showSolverBackend={showSolverBackend} showWaiting />
-      <PreviewRunEvidence evidence={visible.previewEvidence} />
+      {visible.previewEvidence && <PreviewRunEvidence evidence={visible.previewEvidence} />}
       {!rootCandidate && visible.previewTimedSupply !== undefined && <PreviewSupply supply={!rootCandidate && visible.previewTimedSupply} />}
     </>;
   }
@@ -626,6 +626,13 @@ export function AppLayout({
   const { actions } = calculator;
   const { t, text } = useI18n();
   const history = calculator.stockPanel.history;
+  const { resultView, detailView } = calculator;
+  // Derive the headline at display time. An old recommendation can remain
+  // visible when edits, retries or expiry have already cleared its proof.
+  const result = adaptiveShell && resultView.type === "recommendation" && resultView.conditionalAction &&
+    detailView.type === "metrics" && detailView.previewEvidence?.kitTiming?.kind === "recheck" &&
+    !history && !calculator.stockPanel.isStale && !calculator.inputLocked && !calculator.loading.active
+    ? { ...resultView, waitForSupply: true as const } : resultView;
 
   return (
     <AppShell
@@ -674,7 +681,7 @@ export function AppLayout({
       }}
       mobileActions={
         <MobileActionBar
-          view={calculator.resultView}
+          view={result}
           loading={calculator.loading}
           calculateDisabled={calculator.solvePanel.calculateDisabled}
           correction={calculator.stockPanel.correction}
@@ -722,7 +729,7 @@ export function AppLayout({
             staleSource={calculator.stockPanel.staleSource}
             stockEditNotice={calculator.stockPanel.notice}
             state={calculator.statePanel}
-            view={calculator.resultView}
+            view={result}
             loading={calculator.loading}
             outcomeDisabled={calculator.loading.active || (!!history && !(rootCandidate && history.problem))}
             pendingOutcome={pendingOutcome}

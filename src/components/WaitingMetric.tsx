@@ -4,6 +4,21 @@ import { useDecisionReceipt } from "../analytics/DecisionPresentation";
 import { useI18n } from "../i18n/locale";
 import type { DetailView } from "../ui-types";
 
+// Keep the receipt's original instant. The Korean game clock is shared by
+// every locale and can roll over to tomorrow within the first 24-hour window.
+export function arrivalClock(instant: string): string {
+  const date = new Date(instant);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    ...(date.getUTCSeconds() || date.getUTCMilliseconds() ? { second: "2-digit" } : {}),
+    ...(date.getUTCMilliseconds() ? { fractionalSecondDigits: 3 } : {}),
+  }).formatToParts(date);
+  const part = (key: string) => parts.find(p => p.type === key)?.value;
+  const seconds = part("second") ? `:${part("second")}` : "";
+  const fraction = part("fractionalSecond") ? `.${part("fractionalSecond")}` : "";
+  return `${part("month")}/${part("day")} ${part("hour")}:${part("minute")}${seconds}${fraction} KST`;
+}
+
 export default function WaitingMetric({ view, loading, fallback = false, help }: {
   view: DetailView; loading: boolean; fallback?: boolean; help?: ReactNode;
 }) {
@@ -15,6 +30,8 @@ export default function WaitingMetric({ view, loading, fallback = false, help }:
   const showDays = !running && typeof days === "number" &&
     Number.isInteger(days) && days > 0 && days <= 14;
   const showWait = showDays && (!preview || (!!at && Number.isFinite(Date.parse(at))));
+  const timing = preview && !running && view.type === "metrics" && !fallback ? view.previewEvidence?.kitTiming : undefined;
+  const dated = timing?.kind === "recheck" || timing?.kind === "singleDay";
   const receiptRef = useDecisionReceipt("wait", showWait && !fallback);
   const focusSummary = !running && view.type === "metrics" && view.focusRequestedSummary;
   useLayoutEffect(() => {
@@ -41,17 +58,25 @@ export default function WaitingMetric({ view, loading, fallback = false, help }:
       <span className="metric-copy block text-[12px] font-semibold text-muted max-tablet:whitespace-nowrap max-tablet:text-[11px] max-mobile:flex max-mobile:items-center max-mobile:justify-center max-mobile:whitespace-normal max-mobile:text-[9.5px] max-mobile:leading-[1.25]">
         <span className={help
           ? "relative max-mobile:[overflow-wrap:anywhere] max-mobile:[&>.info-tip]:static max-mobile:[&>.info-tip]:ml-[3px] max-mobile:[&>.info-tip]:inline-grid max-mobile:[&>.info-tip]:translate-y-0 max-mobile:[&>.info-tip]:align-middle"
-          : "relative"}>{t(preview ? "detail.recommendedWaitAt" : "detail.recommendedWaitDays")}{help}</span>
+          : "relative"}>{t(timing || view.stockNotice ? "detail.timing.title" : preview ? "detail.recommendedWaitAt" : "detail.recommendedWaitDays")}{help}</span>
       </span>
       <strong className={`mt-[5px] block text-[24px] font-semibold leading-[1.16] text-text-strong max-tablet:text-[clamp(16px,3.5vw,20px)] max-mobile:text-[16px]${
         preview ? " max-w-full whitespace-normal [overflow-wrap:anywhere]" : ""
       }`}>
-        {showWait ? (preview ? (
+        {timing && (!dated || showDays) ? t(`detail.timing.${timing.kind}`) :
+          showWait ? (preview ? (
           <time dateTime={at}>{t(days === 1 ? "detail.wait.recommendOneDay" : "detail.wait.recommendDays", { days })}</time>
         ) : t(days === 1 ? "detail.waitOneDay" : "detail.waitAfterDays", { days })) :
           running ? t("detail.wait.running") :
           previewLabel ?? (label ? text(label) : t("detail.wait.idle"))}
       </strong>
+      {dated && showDays && (
+        <span className="mt-1 text-[12px] font-medium tabular-nums text-muted max-mobile:text-[10px]">
+          {showWait && at && timing.arrival === at
+            ? <time dateTime={at}>{arrivalClock(at)}</time>
+            : t("detail.timing.day", { days })}
+        </span>
+      )}
       {!preview && showWait && label && (
         <span data-testid="wait-strength" className="mt-1 text-[11px] text-muted max-mobile:text-[9.5px]">
           {text(label)}

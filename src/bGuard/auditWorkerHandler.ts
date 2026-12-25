@@ -1,4 +1,5 @@
-import type { Q } from '../../shared/certifiedRational.ts';
+import { cmp, fromBinary64, ONE, q, sub, type Q } from '../../shared/certifiedRational.ts';
+import { GAME_DAY_MS } from '../../shared/gameDay.ts';
 import { CertifiedLimit, WorkBudget, evidenceBudgetView } from '../certified/budget.ts';
 import { KIT_INDICES, type KitIndex, type StateId } from '../certified/game.ts';
 import type { Triple } from '../certified/types.ts';
@@ -7,8 +8,9 @@ import { ServiceH14DeadlineError } from '../serviceH14/deadline.ts';
 import { certifyJointSourcePlan } from '../serviceH14/sourcePlan.ts';
 import type { JointSourcePlan } from '../serviceH14/types.ts';
 import { compute1DMarginalBounds } from './earlyCertification.ts';
+import { certifyCurrentTiming, type ShiftedBatchBound } from './shiftedBatch.ts';
 import { computeRescueLowerWitness, type ForcedBatchStep, type RescueLowerWitness } from './rescueWitness.ts';
-import type { BGuardFuturePBound } from './types.ts';
+import type { BGuardFuturePBound, BGuardH14Date } from './types.ts';
 
 export type BGuardCertifiedPlanPatch = {
   hostWork: { hostScalarOps: number; hostStateVisits: number; hostIntegerOps: number };
@@ -35,6 +37,7 @@ export type BGuardAuditWorkRequest = {
   needRescue: boolean;
   needExchange: boolean;
   needMarginalBounds: boolean;
+  shiftSchedule?: { openingOnly: boolean; asOfMs: number; epochs: { day: number; at: number }[]; opening: BGuardH14Date };
 };
 
 export type BGuardAuditWorkResponse =
@@ -45,6 +48,7 @@ export type BGuardAuditWorkResponse =
       rescue: RescueLowerWitness | null;
       exchange: Partial<Record<KitIndex, number>>;
       marginalBounds: BGuardFuturePBound[] | null | undefined;
+      shifted?: ShiftedBatchBound | null | 'deferred';
       peakBytes: number;
     }
   | {
@@ -60,6 +64,24 @@ export type BGuardAuditWorkerPort = {
   listen(message: (value: BGuardAuditWorkResponse) => void, error: (error: unknown) => void): () => void;
   terminate(): unknown;
 };
+
+/**
+ * This is just a scheduling hint, never an assertion that an action is best.
+ * With only the opening record, the validator uses a shifted comparison only
+ * if waitHi - nowLo > 1/400. WAIT pays at least the first delay. The audit
+ * worker has already constructed a feasible policy starting with this kit.
+ * For a full curve the comparison threshold is zero, so leave it alone.
+ */
+export function mayDeferOpeningShift(
+  openingOnly: boolean, asOfMs: number, firstAt: number | undefined, lower: number | undefined,
+): boolean {
+  if (!openingOnly || !Number.isSafeInteger(asOfMs) || firstAt === undefined || !Number.isSafeInteger(firstAt) ||
+      lower === undefined || !Number.isFinite(lower) || lower < 0 || lower > 1) return false;
+  const delay = firstAt - asOfMs;
+  if (delay <= 0 || delay > GAME_DAY_MS) return false;
+  const waitCeiling = sub(ONE, q(delay, 400 * GAME_DAY_MS));
+  return cmp(sub(waitCeiling, fromBinary64(lower)), q(1, 400)) <= 0;
+}
 
 export function createBGuardAuditWorkerHandler(post: (message: BGuardAuditWorkResponse) => void) {
   let closed = false;
@@ -130,6 +152,14 @@ export function createBGuardAuditWorkerHandler(post: (message: BGuardAuditWorkRe
           if (bound === 0) break;
         }
       }
+      const schedule = req.shiftSchedule;
+      let shifted: ShiftedBatchBound | null | 'deferred' | undefined;
+      if (schedule && req.curKit !== null) {
+        shifted = mayDeferOpeningShift(
+          schedule.openingOnly, schedule.asOfMs, schedule.epochs[0]?.at, rescue?.firstLower[req.curKit],
+        ) ? 'deferred' : certifyCurrentTiming(req.plan, req.priors, schedule.epochs, schedule.asOfMs,
+          req.curKit, req.batchPath.length, budget, req.p0, schedule.opening);
+      }
       const marginalBounds = req.needMarginalBounds
         ? compute1DMarginalBounds(req.plan, req.priors, req.sid, req.p0, budget)
         : undefined;
@@ -141,6 +171,7 @@ export function createBGuardAuditWorkerHandler(post: (message: BGuardAuditWorkRe
         rescue,
         exchange,
         marginalBounds,
+        ...(shifted !== undefined ? { shifted } : {}),
         peakBytes: base.managedPayloadPeakBytes,
       });
     } catch (error) {

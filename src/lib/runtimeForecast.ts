@@ -115,6 +115,8 @@ export function createRuntimeForecastClient(options: {
   const request = options.fetch ?? globalThis.fetch;
   const now = options.now ?? (() => performance.now());
   const listeners = new Set<(status: RuntimeForecastStatus) => void>();
+  // A view that only needs revocation must never start a renewal request.
+  const observers = new Set<() => void>();
   const legacyD0 = options.trust === previewLegacyD0Trust;
   let boundOff: PublicationBytes | null = null;
   let status: RuntimeForecastStatus = options.enabled ? "checking" : "bundled";
@@ -136,6 +138,7 @@ export function createRuntimeForecastClient(options: {
 
   function publish(next: RuntimeForecastStatus) {
     status = next;
+    for (const observer of observers) observer();
     for (const listener of listeners) listener(next);
   }
 
@@ -248,6 +251,17 @@ export function createRuntimeForecastClient(options: {
   return {
     refresh,
     peek,
+    observeLease(observer: () => void) {
+      observers.add(observer);
+      return () => { observers.delete(observer); };
+    },
+    /** The caller may shorten this lease, never renew it from a cached result. */
+    currentLease(expected: PublicationBytes) {
+      if (!collectedPreview || !current || !samePointer(current.pointer, expected.pointer) ||
+          (status !== "active" && status !== "off") ||
+          now() >= leaseUntil || Date.now() < wallLeaseStart || Date.now() >= wallLeaseUntil) return null;
+      return { until: leaseUntil, wallUntil: wallLeaseUntil };
+    },
     lastFailure: () => problem,
     peekOff(): PublicationBytes | null {
       return status === "off" && current && !current.artifact && now() < leaseUntil && Date.now() >= wallLeaseStart && Date.now() < wallLeaseUntil ? structuredClone(current) : null;

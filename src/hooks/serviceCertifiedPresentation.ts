@@ -18,7 +18,7 @@ export function previewStopMessage(stop: string | undefined, followUp = false) {
 }
 
 export function withoutRecommendedWait(view: DetailView): DetailView {
-  if (view.type === "loading") return view;
+  if (view.type === "loading" || view.stockNotice) return view;
   if (view.type === "empty") {
     const { waitingLabel: _label, previewTimedSupply: _supply, previewEvidence: _evidence, ...rest } = view;
     return rest;

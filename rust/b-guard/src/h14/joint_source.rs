@@ -1,3 +1,5 @@
+mod daily;
+
 use super::{
     check, spectral::{self, Category::*, Complex, Ledger, HALF, RAW, SMALL, UNIT},
     spectral_roots, supply::{Pieces, Supply, SAFE}, Result, Units,
@@ -489,6 +491,8 @@ impl Request {
             }
             zkeys.push(keys);
         }
+        self.work.ledger.charge(Powers, (128 + laws.len()*8) as u64)?;
+        let daily = daily::Daily::compile(laws, &products, groups, stops);
         let ledger = &mut self.work.ledger;
         for x in 0..151 {
             if x != 0 && x % 30 == 0 { continue; }
@@ -517,7 +521,14 @@ impl Request {
                 let mirror = x != 0 && x != 150;
                 let other = xy_until.min(stops[2]);
                 let modes = if other == 0 { 1 } else { 71 };
-                ledger.charge(Fold, 71 + (xy_until + 70*other) as u64 * if mirror {4} else {2})?;
+                if daily.is_some() {
+                    // 71 active modes. Exactly 11 z modes can map to their
+                    // own mirror when both x and y are also self-conjugate.
+                    let self_pairs = if mirror && x%30 == 15 && y%6 == 0 {11} else {0};
+                    ledger.charge(Fold, 12 + 5*71 + 2*14*(71+self_pairs))?;
+                } else {
+                    ledger.charge(Fold, 71 + (xy_until + 70*other) as u64 * if mirror {4} else {2})?;
+                }
                 ledger.charge(Powers, static_powers * modes + 6*(ends[xy_until] + 70*ends[other]) as u64)?;
                 ledger.charge(Forward, fwd[0] + if other == 0 { 0 } else { fwd[1] } - prepaid_indices)?;
                 prepaid_indices = 0;
@@ -530,6 +541,11 @@ impl Request {
                         sum = power_values[product_slots + law.power_result];
                     }
                     xy[i][0] = sum;
+                }
+                if let Some(plan) = &daily {
+                    plan.sweep(x, y, mirror, &xy, &zkeys, &raw_roots[2], filter_xy[0],
+                        &filters[0][2], &mut power_values, product_slots, &mut local, ledger)?;
+                    continue;
                 }
                 for z in 0..80 {
                     if z != 0 && z % 8 == 0 { continue; }
@@ -581,6 +597,7 @@ impl Request {
                 }
             }
         }
+        if daily.is_some() { daily::restore(&mut local, ledger, deadline)?; }
         self.work.release(zkeys, false);
         self.work.release(slots, false);
         self.work.release(coefficients, false);
@@ -649,7 +666,7 @@ impl Request {
                 self.projected.push(Projected { units, weight });
             }
         }
-        sort_rows(&mut self.projected, |row| row.units.map(u64::from), &mut self.work.ledger, chunk_clock(self.deadline))?;
+        sort_projected::<false>(&mut self.projected, &mut self.work.ledger, self.deadline)?;
         let mut end = 0;
         for i in 0..self.projected.len() {
             if end > 0 && self.projected[end-1].units == self.projected[i].units {
@@ -658,7 +675,7 @@ impl Request {
         }
         self.projected.truncate(end);
         if end > self.row_limit { return Err(SUPPORT); }
-        order_rows(&mut self.projected, &mut self.work.ledger, chunk_clock(self.deadline))?;
+        order_rows(&mut self.projected, &mut self.work.ledger, self.deadline)?;
         check(self.deadline)?;
         self.offset = 0;
         Ok(())
@@ -705,8 +722,79 @@ fn checked_scaled(a: Pieces, b: Pieces, count: usize) -> Result<Pieces> {
     }
     Ok(out)
 }
-fn order_rows(rows: &mut [Projected], ledger: &mut Ledger, mut poll: impl FnMut() -> Result<()>) -> Result<()> {
-    sort_rows(rows, |row| [row.weight, row.units[0] as u64, row.units[1] as u64, row.units[2] as u64], ledger, &mut poll)?;
+// At most 2880 periodic bins plus four cohort point masses enter a date.
+// Sort indices only. Two bounded index buffers and the counts fit inside
+// SCRATCH. Stable weight order preserves the prior lexicographic unit order.
+fn sort_projected<const WEIGHT: bool>(rows: &mut [Projected], ledger: &mut Ledger, deadline: f64) -> Result<()> {
+    const MAX: usize = SMALL + 4;
+    let n = rows.len();
+    if n < 64 {
+        return if WEIGHT {
+            sort_rows(rows, |r| [r.weight, r.units[0] as u64, r.units[1] as u64, r.units[2] as u64],
+                ledger, chunk_clock(deadline))
+        } else {
+            sort_rows(rows, |r| r.units.map(u64::from), ledger, chunk_clock(deadline))
+        };
+    }
+    if n > MAX { return Err(CONTRACT); }
+    // Each unit is capped by game::CAPS (at most 225 for any colour).
+    let passes = if WEIGHT { 8 } else { 3 };
+    let digit = |i: usize, pass: usize| -> usize {
+        if WEIGHT { ((rows[i].weight >> (8*pass)) & 255) as usize }
+        else { rows[i].units[2-pass] as usize }
+    };
+    check(deadline)?;
+    ledger.charge(Conversion, (2*MAX + 2*n) as u64)?;
+    let mut a = [0usize; MAX];
+    let mut b = [0usize; MAX];
+    for (i, index) in a[..n].iter_mut().enumerate() { *index = i; }
+    let (mut input,mut output) = (&mut a[..n],&mut b[..n]);
+    for pass in 0..passes {
+        // Two scans including reads, indexing, shifts, counts and moves.
+        ledger.charge(Conversion, (24*n + 5*256 + 8) as u64)?;
+        let mut counts = [0usize; 256];
+        for (j,&i) in input.iter().enumerate() {
+            if j % 64 == 0 { check(deadline)?; }
+            *counts.get_mut(digit(i,pass)).ok_or(CONTRACT)? += 1;
+        }
+        let mut total = 0;
+        for count in &mut counts {
+            let next = total + *count;
+            *count = total;
+            total = next;
+        }
+        for (j,&i) in input.iter().enumerate() {
+            if j % 64 == 0 { check(deadline)?; }
+            let at = &mut counts[digit(i,pass)];
+            output[*at] = i;
+            *at += 1;
+        }
+        std::mem::swap(&mut input,&mut output);
+    }
+    // input[d] is the original index of the row destined for d. Restore
+    // each cycle to the identity as it is consumed.
+    ledger.charge(Conversion, (24*n) as u64)?;
+    let mut poll = chunk_clock(deadline);
+    for i in 0..n {
+        poll()?;
+        if input[i] == i { continue; }
+        let first = rows[i];
+        let mut at = i;
+        loop {
+            poll()?;
+            let src = input[at];
+            input[at] = at;
+            if src == i { rows[at] = first; break; }
+            rows[at] = rows[src];
+            at = src;
+        }
+    }
+    Ok(())
+}
+
+fn order_rows(rows: &mut [Projected], ledger: &mut Ledger, deadline: f64) -> Result<()> {
+    sort_projected::<true>(rows, ledger, deadline)?;
+    let mut poll = chunk_clock(deadline);
     let mut prelude = 0;
     let mut sum = 0.0;
     loop {
@@ -722,7 +810,7 @@ fn order_rows(rows: &mut [Projected], ledger: &mut Ledger, mut poll: impl FnMut(
         prelude += 1;
     }
     ledger.charge(Conversion, 2)?;
-    sort_rows(&mut rows[prelude..], |row| row.units.map(u64::from), ledger, poll)
+    sort_projected::<false>(&mut rows[prelude..], ledger, deadline)
 }
 fn chunk_clock(deadline: f64) -> impl FnMut() -> Result<()> {
     let mut step = 0u8;
@@ -828,3 +916,6 @@ pub(super) fn failure(buf: &mut Vec<u8>, last: usize, reason: &'static str) -> u
     finish_metadata(buf);
     if limit { 1 } else { 2 }
 }
+
+#[cfg(test)]
+mod tests;

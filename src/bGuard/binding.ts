@@ -14,10 +14,11 @@ import { assertJointSourceCertificate, certifyJointSourcePlan } from '../service
 import type { AdaptiveDecision, Bound, JointDatePlan, JointSourcePlan } from '../serviceH14/types.ts';
 import {
   bGuardAdaptiveDecision, bGuardAdaptivePrefixDecision, buildAdaptiveTollSchedule, buildForcedBatchPath,
-  isCertifiedEarlyAdaptive,
+  exchangeCanTighten, guaranteedCurrentBatch, isCertifiedEarlyAdaptive, type BGuardShiftMemo,
 } from './adaptiveDecision.ts';
 import type { BGuardAuditWorkRequest, BGuardAuditWorkResponse, BGuardCertifiedPlanPatch } from './auditWorkerHandler.ts';
 import { compute1DMarginalBounds } from './earlyCertification.ts';
+import { depletionCandidate } from './shiftedBatch.ts';
 import {
   assessProbabilityAccuracy, bGuardCurrentDate, classifyProbabilityOnlyH14, classifyProbabilityPrefixH14,
   computeWBound, isCertifiedEarlyDecision, parseBGuardWire,
@@ -300,6 +301,7 @@ export type BGuardAuditPrecomputed = {
   rescueCache?: Map<string, RescueLowerWitness | null>;
   exchangeCache?: Map<number, number>;
   marginalBounds?: BGuardFuturePBound[] | null;
+  shiftMemo?: BGuardShiftMemo;
 };
 
 export type BGuardAuditMathPlan = {
@@ -387,6 +389,7 @@ export function prepareBGuardAuditMath(
     let rescueKey: string | null = null;
     let needRescue = false;
     let needExchange = false;
+    let shiftSchedule: BGuardAuditWorkRequest['shiftSchedule'];
 
     if ((ready || prefix) && current.status !== 'complete' && input.stock.some(p => p >= 10)) {
       let source: ReturnType<typeof createAdaptiveSource> | undefined;
@@ -404,13 +407,32 @@ export function prepareBGuardAuditMath(
             const forced = buildForcedBatchPath(sid, input.exp, input.stock, current, input.batchLimit);
             curKit = forced.curKitIndex;
             batchPath = forced.batchPath;
-            if (!lastLevel) {
+            if (ready && (!output.earlyCertification || output.earlyCertification.kind === 'adaptive_d0_bound') &&
+                ((sid >= 450 && sid < 570) || depletionCandidate(sid, p0)) &&
+                curKit !== null && batchPath.length === current.uses) {
+              shiftSchedule = {
+                openingOnly: records.length === 1 && output.earlyCertification?.kind === 'adaptive_d0_bound',
+                asOfMs: Date.parse(input.asOf), epochs: source.epochs, opening: records[0]!,
+              };
+            }
+            // The calendar-only proof runs directly in the final validator.
+            // This is just a scheduling hint. A bad hint still requires all
+            // missing work and cannot authorize any action.
+            const maybeCalendar = ready && output.earlyCertification?.kind === 'adaptive_d0_bound' &&
+              ((sid >= 100 && sid < 150 && input.stock[0] < 10 && input.stock[1] < 10 &&
+                output.adaptive?.actionable === 'wait') ||
+               ((sid === 0 || sid === 150) && current.status === 'preserve' &&
+                input.stock[0] >= 10 && input.stock[0] < 20 && input.stock[1] < 10 && input.stock[2] < 10 &&
+                output.adaptive?.actionable === 'no_material_wait'));
+            const guaranteed = ready && guaranteedCurrentBatch(output.earlyCertification, current, p0, curKit, batchPath.length);
+            if (!lastLevel && !maybeCalendar && !guaranteed) {
               needRescue = true;
               rescueKey = `${horizon}:${firstDay}:${curKit ?? 'none'}:${batchPath.length}`;
               const adaptiveHint = ready ? output.adaptive : output.prefixDecision?.adaptive;
               const upperHint = adaptiveHint && typeof adaptiveHint === 'object' && adaptiveHint.delta &&
                 typeof adaptiveHint.delta.upper === 'number' ? adaptiveHint.delta.upper : null;
-              needExchange = upperHint === null || !(upperHint <= 0);
+              // This hint only schedules work. Final validation recomputes every missing bound.
+              needExchange = upperHint === null || exchangeCanTighten(sid, upperHint);
             }
           }
         } finally {
@@ -439,6 +461,7 @@ export function prepareBGuardAuditMath(
         needRescue,
         needExchange,
         needMarginalBounds,
+        ...(shiftSchedule ? { shiftSchedule } : {}),
       },
     };
   } finally {
@@ -522,6 +545,30 @@ export function validateBGuardAuditMathResponse(
       exchangeCache.set(k, v);
     }
     out.exchangeCache = exchangeCache;
+  }
+  // A deferral supplies no memo, including no cached null. The independent
+  // validator computes the full comparison itself if it ever needs one.
+  if (response.shifted === 'deferred') {
+    if (!plan.request.shiftSchedule?.openingOnly) throw new Error('b_guard_audit_worker_shifted');
+  } else if (plan.request.shiftSchedule) {
+    const shifted = response.shifted;
+    if (shifted !== null) {
+      const n = plan.request.batchPath.length;
+      if (!shifted || !Array.isArray(shifted.upperByUses) || shifted.upperByUses.length !== n + 1 ||
+          shifted.upperByUses[0] !== 1) throw new Error('b_guard_audit_worker_shifted');
+      let certified = 0;
+      for (let i = 1; i <= n; i++) {
+        const v = shifted.upperByUses[i]!;
+        if (!Number.isFinite(v) || v < -1 || v > 2 || (i > 1 && shifted.upperByUses[i - 1]! > v)) {
+          throw new Error('b_guard_audit_worker_shifted');
+        }
+        if (cmp(fromBinary64(v), q(1, 400)) <= 0) certified = i;
+      }
+      if (shifted.lower !== undefined && (!Number.isFinite(shifted.lower) ||
+          shifted.lower < -2 || shifted.lower > shifted.upperByUses[1]!)) throw new Error('b_guard_audit_worker_shifted');
+      if (certified !== shifted.certifiedUses) throw new Error('b_guard_audit_worker_shifted');
+    }
+    out.shiftMemo = { value: shifted };
   }
   if (plan.request.needMarginalBounds) {
     const bounds = response.marginalBounds;
@@ -629,7 +676,7 @@ export function assertBGuardOutput(output: BGuardOutput, request: BGuardRequest,
         audit.release(VALIDATION_SCRATCH);
         expectedAdaptive = bGuardAdaptiveDecision(input, admission, records, current, audit, {
           early: output.earlyCertification, usePortable: portable,
-          exchangeCache: precomputed?.exchangeCache, rescueCache: precomputed?.rescueCache,
+          exchangeCache: precomputed?.exchangeCache, rescueCache: precomputed?.rescueCache, shiftMemo: precomputed?.shiftMemo,
         });
         audit.reserve(VALIDATION_SCRATCH);
       }

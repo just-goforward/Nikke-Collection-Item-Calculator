@@ -4,6 +4,7 @@ import { CAPS, EDGES, KIT_INDICES, minPositiveUses, TERMINAL, type KitIndex, typ
 import type { CertifiedEvidenceBudget } from '../certified/types.ts';
 import { down, rationalBound, up } from '../serviceH14/numeric.ts';
 import type { JointSourcePlan } from '../serviceH14/types.ts';
+import { bandSpend, yellowLimit } from './reachableStock.ts';
 import type { BGuardCurrent, BGuardEarlyCertification, BGuardFuturePBound } from './types.ts';
 
 const CERTAIN = q(397, 400);
@@ -148,56 +149,67 @@ function buildBox1DPowers(box: readonly { pieces: Triple; mass: Q }[], color: Ki
 
 /** Outward-rounded 4-cohort dispatch raw-board distributions (local, zero BigInt / global cache). */
 function dispatchRawModels(cohortCount: number, check: () => void): RawBoardInterval[][] {
-  let kept = new Map<string, BoardInterval>();
-  kept.set('0', { counts: DISPATCH_CLASSES.map(() => 0), lo: 1, hi: 1 });
+  // Four slots imply base-five digits in the class-count key.
+  // A raw digit is the sum of at most four one-slot rewards.
+  const places = DISPATCH_CLASSES.map((_, i) => 5 ** i);
+  const radix = 1 + 4 * Math.max(...DISPATCH_CLASSES.flatMap(cls => [...cls.raw]));
+  if (!Number.isSafeInteger(5 ** places.length) || !Number.isSafeInteger(radix ** 5)) {
+    throw new Error('b_guard_dispatch_key_width');
+  }
+  let kept = new Map<number, BoardInterval>();
+  kept.set(0, { counts: DISPATCH_CLASSES.map(() => 0), lo: 1, hi: 1 });
   const result: RawBoardInterval[][] = [];
-  const merge = (map: Map<string, BoardInterval>, counts: number[], lo: number, hi: number) => {
-    const key = counts.join(',');
+  const merge = (map: Map<number, BoardInterval>, key: number, counts: number[], lo: number, hi: number, addClass = -1) => {
     const old = map.get(key);
     if (old) {
       old.lo = plusLo(old.lo, lo);
       old.hi = plusHi(old.hi, hi);
     } else {
+      if (addClass >= 0) {
+        counts = counts.slice();
+        counts[addClass] = counts[addClass]! + 1;
+      }
       map.set(key, { counts, lo, hi });
     }
   };
   for (let c = 0; c < cohortCount; c++) {
-    const buckets = Array.from({ length: 5 }, () => new Map<string, BoardInterval>());
-    for (const row of kept.values()) {
-      merge(buckets[row.counts.reduce((a, b) => a + b, 0)]!, row.counts, row.lo, row.hi);
+    const buckets = Array.from({ length: 5 }, () => new Map<number, BoardInterval>());
+    for (const [key, row] of kept) {
+      buckets[row.counts.reduce((a, b) => a + b, 0)]!.set(key, row);
     }
     for (let size = 0; size < 4; size++) {
-      for (const row of buckets[size]!.values()) {
+      for (const [key, row] of buckets[size]!) {
         check();
         let total = 0;
         for (let i = 0; i < DISPATCH_CLASSES.length; i++) total += (4 - row.counts[i]!) * DISPATCH_CLASSES[i]!.weight;
         for (let i = 0; i < DISPATCH_CLASSES.length; i++) {
           const available = 4 - row.counts[i]!;
           if (!available) continue;
-          const counts = row.counts.slice();
-          counts[i] = counts[i]! + 1;
           const num = available * DISPATCH_CLASSES[i]!.weight;
           const ratio = num / total;
           const pLo = Math.max(0, down(ratio));
           const pHi = Math.min(1, up(ratio));
-          merge(buckets[size + 1]!, counts, timesLo(row.lo, pLo), timesHi(row.hi, pHi));
+          merge(buckets[size + 1]!, key + places[i]!, row.counts, timesLo(row.lo, pLo), timesHi(row.hi, pHi), i);
         }
       }
     }
-    const rawMap = new Map<string, RawBoardInterval>();
-    const nextKept = new Map<string, BoardInterval>();
+    const rawMap = new Map<number, RawBoardInterval>();
+    const nextKept = new Map<number, BoardInterval>();
     for (const row of buckets[4]!.values()) {
       check();
       const raw = [0, 0, 0, 0, 0];
       const rem = row.counts.slice();
+      let keptKey = 0;
       for (let i = 0; i < DISPATCH_CLASSES.length; i++) {
         const count = row.counts[i]!;
         if (!count) continue;
         const cls = DISPATCH_CLASSES[i]!;
         for (let j = 0; j < 5; j++) raw[j] = raw[j]! + count * cls.raw[j]!;
         if (!cls.keep) rem[i] = 0;
+        else keptKey += count * places[i]!;
       }
-      const rawKey = raw.join(',');
+      let rawKey = 0;
+      for (const amount of raw) rawKey = rawKey * radix + amount;
       const oldRaw = rawMap.get(rawKey);
       if (oldRaw) {
         oldRaw.lo = plusLo(oldRaw.lo, row.lo);
@@ -205,7 +217,7 @@ function dispatchRawModels(cohortCount: number, check: () => void): RawBoardInte
       } else {
         rawMap.set(rawKey, { raw, lo: row.lo, hi: row.hi });
       }
-      if (c + 1 < cohortCount) merge(nextKept, rem, row.lo, row.hi);
+      if (c + 1 < cohortCount) merge(nextKept, keptKey, rem, row.lo, row.hi);
     }
     result.push([...rawMap.values()]);
     kept = nextKept;
@@ -410,7 +422,7 @@ export const DP_TINY_CUTOFF = 1e-270;
 const DP_TINY_UPPER = 1e-268;
 
 /** Sliding-window flat-array backward DP over [0..maxU] for pure SR15 probability intervals. */
-function solveProbabilityGrid(
+export function solveProbabilityGrid(
   sid0: number,
   maxU: Triple,
   budget: CertifiedEvidenceBudget,
@@ -474,12 +486,15 @@ function solveProbabilityGrid(
       const pm2 = e2[0], qm2 = 1000 - pm2;
       const minUses = minPositiveUses(s);
 
-      for (let u0 = 0; u0 <= u0Max; u0++) {
+      const { blue, purple, groups } = bandSpend(sid0, s);
+      const blueLimit = u0Max - blue, purpleLimit = u1Max - purple;
+      for (let u0 = 0; u0 <= blueLimit; u0++) {
         const base0 = u0 * s1;
-        for (let u1 = 0; u1 <= u1Max; u1++) {
+        for (let u1 = 0; u1 <= purpleLimit; u1++) {
           const base1 = base0 + u1 * s2;
           const u2Start = minUses - (u0 + u1);
-          for (let u2 = u2Start > 0 ? u2Start : 0; u2 <= u2Max; u2++) {
+          const last = yellowLimit(groups, blueLimit - u0, purpleLimit - u1, u2Max);
+          for (let u2 = u2Start > 0 ? u2Start : 0; u2 <= last; u2++) {
             const idx = base1 + u2;
             let bestLo = 0;
             let bestHi = 0;
@@ -749,3 +764,6 @@ export function tailBoundsForEarlyCertification(
   }
   return early.futurePBounds.map((row) => ({ day: row.day, lower: row.lower, upper: row.upper }));
 }
+
+// The adaptive first-batch comparison reuses the certified scalar convolution and dispatch model.
+export { buildBox1DPowers, buildDispatch1D, buildIntervalPmf, convolve1D, dispatchRawModels, impulse1D, pow1D };

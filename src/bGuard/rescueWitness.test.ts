@@ -88,7 +88,7 @@ const bundle = await build({
 
 const {
   createCertifiedForecastIdentity,
-  bGuardAdaptiveDecision, createBGuardAuditWorkerHandler, assertBGuardOutput,
+  bGuardAdaptiveDecision, createBGuardAuditWorkerHandler, mayDeferOpeningShift, assertBGuardOutput,
   prepareBGuardAuditMath, validateBGuardAuditMathResponse, BGuardAuditBudgetError,
   BGuardClient, BGuardRuntimeError, runBGuardRequest, bGuardCurrentDate,
   loadBGuardModule, createNodeBGuardClient, computeRescueLowerWitness, createBGuardRequestSession,
@@ -658,6 +658,10 @@ test('off-main-thread certifyJointSourcePlan matches sync certification, rejects
   assert.equal(reply.type, 'auditMathResult');
   if (reply.type !== 'auditMathResult') throw new Error('expected auditMathResult');
   assert.ok(reply.certifiedPlan !== undefined);
+  assert.throws(
+    () => validateBGuardAuditMathResponse(plan, 11, { ...reply, shifted: 'deferred' }, 64 * 1024 * 1024),
+    /b_guard_audit_worker_shifted/,
+  );
 
   const precomputed = validateBGuardAuditMathResponse(plan, 11, reply, 64 * 1024 * 1024);
   assert.ok(precomputed.certifiedPlan !== undefined);
@@ -726,4 +730,58 @@ test('off-main-thread certifyJointSourcePlan matches sync certification, rejects
   } finally {
     await forgeClient.dispose();
   }
+});
+
+test('audit shift deferral compares the exact first delay and the audited lower bound', () => {
+  const start = Date.parse(asOf);
+  // A 9/16 day wait and one more day's tolerance equal 1/256 exactly.
+  const at = start + 9 * GAME_DAY_MS / 16;
+  const cut = 255 / 256;
+  assert.equal(mayDeferOpeningShift(true, start, at, cut), true);
+  assert.equal(mayDeferOpeningShift(true, start, at, down(cut)), false);
+  assert.equal(mayDeferOpeningShift(true, start, at, up(cut)), true);
+  assert.equal(mayDeferOpeningShift(true, start, at - 1, cut), false);
+  assert.equal(mayDeferOpeningShift(true, start, at + 1, cut), true);
+  assert.equal(mayDeferOpeningShift(false, start, at, 1), false);
+  for (const t of [undefined, NaN, Infinity, start, start - 1, at + 0.5, start + GAME_DAY_MS + 1]) {
+    assert.equal(mayDeferOpeningShift(true, start, t, 1), false);
+  }
+  for (const lower of [undefined, NaN, Infinity, -0.1, up(1)]) {
+    assert.equal(mayDeferOpeningShift(true, start, at, lower), false);
+  }
+  for (let i = 1; i <= 1024; ++i) {
+    const dt = Math.floor(i * GAME_DAY_MS / 1024);
+    const floor = 1 - (GAME_DAY_MS + dt) / (400 * GAME_DAY_MS);
+    for (const v of [down(floor), floor, up(floor)]) {
+      // Near one each binary64 value is an integer multiple of 2^-53.
+      const ticks = BigInt((1 - v) * 2 ** 53);
+      const fits = 400n * BigInt(GAME_DAY_MS) * ticks <= (BigInt(GAME_DAY_MS + dt) << 53n);
+      assert.equal(mayDeferOpeningShift(true, start, start + dt, v), fits);
+    }
+  }
+});
+
+test('a deferred opening shift is never cached as absence of a proof', async () => {
+  const { input, request, admission } = await prepareAdaptiveCase('SR', 11, [34, 48, 66], 0);
+  const output = await runBGuardRequest(request, admission,
+    new ServiceH14WorkBudget(input, {}, performance.now()), undefined, loaders);
+  assert.equal(output.earlyCertification?.kind, 'adaptive_d0_bound');
+  const budget = { check() {}, reserve() {}, release() {} };
+  const plan = prepareBGuardAuditMath(output, request, admission, 'final', budget);
+  assert.ok(plan?.request.shiftSchedule?.openingOnly);
+  const replies: BGuardAuditWorkResponse[] = [];
+  const handler = createBGuardAuditWorkerHandler(r => replies.push(r));
+  const limit = 64 * 1024 * 1024;
+  handler.handle({ ...plan.request, id: 17, maxManagedPayloadBytes: limit });
+  const reply = replies[0]!;
+  assert.equal(reply.type, 'auditMathResult');
+  if (reply.type !== 'auditMathResult') throw new Error('audit reply missing');
+  assert.equal(reply.shifted, 'deferred');
+  const checked = validateBGuardAuditMathResponse(plan, 17, reply, limit);
+  assert.equal(checked.shiftMemo, undefined);
+  assertBGuardOutput(output, request, admission, 'final', budget, checked);
+  const tampered = structuredClone(output);
+  tampered.adaptive!.delta.upper = -0.05;
+  assert.throws(() => assertBGuardOutput(tampered, request, admission, 'final', budget, checked),
+    /b_guard_binding_adaptive_decision/);
 });

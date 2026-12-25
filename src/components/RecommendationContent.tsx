@@ -132,12 +132,33 @@ function ActionChip({
   );
 }
 
-function ActionCardContent({ count, kit, practical=false }: { kit: ResultKit; count?: number; practical?:boolean|'conditional' }) {
-  const { t } = useI18n();
+type ActionLabel = boolean | "conditional" | "recheck" | "stock" | "selected";
+
+function ActionCardContent({ count, kit, practical = false }: {
+  kit: ResultKit; count?: number; practical?: ActionLabel;
+}) {
+  const { t, formatCount } = useI18n();
+  if (adaptiveShell && practical === "recheck" && kit !== "convert") {
+    return (
+      <div className={classes.nextInner} data-testid="wait-for-supply">
+        <strong className="block text-[clamp(18px,2.1vw,28px)] font-extrabold leading-tight [word-break:keep-all]">
+          {t("result.waitForSupply")}
+        </strong>
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-sm max-mobile:text-xs">
+          <span className={classes.actionLabel}>{t("result.ifUsingNow")}</span>
+          <ActionChip kit={kit} large={false} />
+          <span>× {formatCount(count ?? 1, "use")}</span>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className={classes.nextInner}>
-      <span className={classes.actionLabel}>{t(adaptiveShell || practical === "conditional"
-        ? "result.recommendedAction" : practical ? "result.availableToday" : "common.recommended")}</span>
+      <span className={classes.actionLabel}>{t(practical === "selected" ? "result.selectedBatch" :
+        practical === "stock" ? "result.stockAction" : adaptiveShell && practical === "conditional"
+        ? "result.ifUsingNow"
+        : adaptiveShell || practical === "conditional"
+          ? "result.recommendedAction" : practical ? "result.availableToday" : "common.recommended")}</span>
       <strong className={classes.nextStrong}>
         <ActionChip
           kit={kit}
@@ -150,7 +171,7 @@ function ActionCardContent({ count, kit, practical=false }: { kit: ResultKit; co
 }
 
 function NextActionCard({ kit, count, transition, practical=false }: {
-  kit: ResultKit; count: number; transition?: RecommendationActionTransition; practical?:boolean|'conditional';
+  kit: ResultKit; count: number; transition?: RecommendationActionTransition; practical?: ActionLabel;
 }) {
   const style = transition
     ? ({ "--next-action-feedback-ms": `${STATE_FEEDBACK_VISIBLE_MS}ms` } as CSSProperties)
@@ -186,7 +207,7 @@ function RecommendationBlock({
   actionContent?: ReactNode;
   kit: ResultKit;
   count?: number;
-  practical?:boolean|'conditional';
+  practical?: ActionLabel;
   outcomePending?: boolean;
   outcomeRing?: boolean;
   title: string;
@@ -391,6 +412,7 @@ function ConvertRecommendation({ onConvert, transition, onTransitionComplete, di
 
 function OutcomeActionButtons({
   disabled,
+  guaranteedGreatSuccess,
   failPreview,
   pendingOutcome,
   successPreview,
@@ -398,6 +420,7 @@ function OutcomeActionButtons({
   onPendingOutcomeChange,
 }: {
   disabled: boolean;
+  guaranteedGreatSuccess: boolean;
   failPreview: OutcomePreview;
   pendingOutcome: "success" | "fail" | null;
   successPreview: OutcomePreview;
@@ -489,7 +512,7 @@ function OutcomeActionButtons({
         <button
           className={`${classes.outcomeButton} ${classes.failButton}`}
           type="button"
-          disabled={disabled}
+          disabled={disabled || guaranteedGreatSuccess}
           onClick={() => armOutcome("fail")}
         >
           <AlignedText alignmentRole="action">{t("common.superSuccessNo")}</AlignedText>
@@ -534,7 +557,9 @@ export default function RecommendationContent({
     <RecommendationBlock
       actionContent={
         <OutcomeActionButtons
+          key={`${view.kit}-${view.count}`}
           disabled={outcomeDisabled}
+          guaranteedGreatSuccess={view.guaranteedGreatSuccess === true}
           failPreview={view.failPreview}
           pendingOutcome={pendingOutcome}
           successPreview={view.successPreview}
@@ -544,7 +569,7 @@ export default function RecommendationContent({
       }
       kit={view.kit}
       count={view.count}
-      practical={view.conditionalAction ? "conditional" : view.practicalAction===true}
+      practical={view.selectedBatch ? "selected" : view.waitForSupply ? "recheck" : preview && view.stockOnlyAction ? "stock" : view.conditionalAction ? "conditional" : view.practicalAction === true}
       outcomePending={pendingOutcome !== null}
       outcomeRing
       onTransitionComplete={onActionTransitionComplete}
@@ -553,7 +578,7 @@ export default function RecommendationContent({
     >
       {!preview && view.stockOnlyAction && <p className={classes.changeNote}>{t("result.stockOnlyAction")}</p>}
       <p className={classes.changeNote}>{preview
-        ? t("result.conditionalOutcomePrompt")
+        ? t(view.conditionalAction ? "result.onlyIfUsed" : "result.conditionalOutcomePrompt")
         : view.batchAction
           ? t("result.batchOutcomePrompt", { count: view.count })
           : t(view.conditionalAction ? "result.conditionalOutcomePrompt" : "result.outcomePrompt")}</p>

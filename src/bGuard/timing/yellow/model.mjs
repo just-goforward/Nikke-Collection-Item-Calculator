@@ -1,0 +1,126 @@
+// Offline deterministic table builder, run under Node's TypeScript stripping.
+// All probabilities are rounded DOWN on an integer lattice. No forecasts or HTTP.
+import {readFileSync,writeFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+import assert from 'node:assert/strict';
+const base=process.env.BASE;if(!base)throw Error('set BASE to the read-only candidate directory');
+const {getCertifiedLawDistribution,DISPATCH_CLASSES,BOX_LAWS}=await import(pathToFileURL(base+'/shared/certifiedSupplyLaws.ts'));
+const {EDGES}=await import(pathToFileURL(base+'/src/certified/game.ts'));
+const S=2**26;
+const CAP_B=150,CAP_P=60,W=CAP_P+1;
+const grid=()=>new Float64Array((CAP_B+1)*W);
+function projectedLaw(rows){
+ const acc=grid();let one=0;
+ for(const {mass,pieces:[b,p,y]} of rows){
+  const m=Number(mass.n*BigInt(S)/mass.d);
+  acc[Math.min(b,CAP_B)*W+Math.min(p,CAP_P)]+=m;
+  if(Math.max(b,p,y)>=10)one+=m;
+ }
+ const law=[];for(let b=0;b<=CAP_B;b++)for(let p=0;p<=CAP_P;p++){
+  const m=acc[b*W+p];if(m>0)law.push([b,p,m]);
+ }
+ assert(acc.reduce((a,b)=>a+b,0)<=S);
+ return {law,one};
+}
+// Each accumulator holds a nonnegative integer <= S^2 = 2^52.
+// We clip each coordinate downward. Future increments are nonnegative.
+function convolve(prev,kernel){
+ const acc=grid();
+ for(let b=0;b<=CAP_B;b++)for(let p=0;p<=CAP_P;p++){
+  const m=prev[b*W+p];if(!m)continue;
+  for(let z=0;z<kernel.length;z++){
+   const row=kernel[z],i=Math.min(CAP_B,b+row[0])*W+Math.min(CAP_P,p+row[1]);
+   acc[i]+=m*row[2];
+  }
+ }
+ for(let i=0;i<acc.length;i++)acc[i]=Math.floor(acc[i]/S);
+ assert(acc.reduce((a,b)=>a+b,0)<=S);
+ return acc;
+}
+// DP for static blue+purple rescue. Multiplications by per-mille rates
+// and sums fit exactly. Dividing by 1000 cannot cross an integer here.
+const B=CAP_B/10+2,P=CAP_P/10+2,L=(B+1)*(P+1);
+const prob=new Float64Array(601*L);prob.fill(S,600*L);
+for(let s=599;s>=300;s--)for(let b=0;b<=B;b++)for(let p=0;p<=P;p++){
+ const off=b*(P+1)+p;
+ for(let k=0;k<2;k++)if(k===0?b:p){
+  const j=off-(k===0?P+1:1);
+  const [r,g,n]=EDGES[s][k];
+  const z=r*prob[g*L+j]+(1000-r)*prob[n*L+j];
+  prob[s*L+off]=Math.max(prob[s*L+off],(z-z%1000)/1000);
+ }
+}
+function units(acc){
+ const u=new Float64Array(L);
+ for(let b=0;b<=CAP_B;b++)for(let p=0;p<=CAP_P;p++)
+  u[Math.floor(b/10)*(P+1)+Math.floor(p/10)]+=acc[b*W+p];
+ return u;
+}
+const out=process.argv[2];assert(out);
+const rows=[];
+for(let i=0;i<5;i++){
+ const a=getCertifiedLawDistribution(i<4?{lawId:'dispatch-board-v1',count:1}:{lawId:'box-ii-v1',count:5},i<4?i:0);
+ rows.push(a);
+}
+for(let s=100;s<150;s++)assert.deepEqual(EDGES[s][2].slice(0,2),[1000,300]);
+for(let s=450;s<600;s++)for(const [p,g] of EDGES[s])assert(p>=12&&g===600);
+const exact=[];
+for(const a of rows){
+ exact.push(String(a.length));
+ for(const {pieces,mass} of a)exact.push([...pieces,mass.n*(2n**27n)/mass.d].join(' '));
+}
+for(let s=0;s<600;s++)for(const e of EDGES[s])exact.push(e.join(' '));
+writeFileSync(out+'/law.txt',exact.join('\n')+'\n');
+const rescue={};
+const boxes=projectedLaw(rows[4]).law;
+for(let c=0;c<4;c++){
+ const {law,one}=projectedLaw(rows[c]);
+ assert(one*12*400>1000*S); // Even a one-day rescue has positive utility from SR10.
+ let dispatch=grid();dispatch[0]=S;
+ for(let n=1;n<=14;n++){
+  dispatch=convolve(dispatch,law);let acc=dispatch;
+  for(let m=0;m<=Math.ceil(n/7);m++){
+   if(m)acc=convolve(acc,boxes);
+   if(m<Math.floor(n/7))continue;
+   const u=units(acc);
+   for(let f=Math.floor(n/7);f<=Math.ceil(n/7);f++){
+     let sum=0;
+     for(let j=0;j<L;j++)if(u[j])sum+=u[j]*prob[300*L+j+f*(P+2)];
+     assert(Number.isSafeInteger(sum)&&sum<=S*S);
+     const key=[n,m,f].join();
+     rescue[key]=Math.min(rescue[key]??S,Math.floor(sum/S));
+   }
+  }
+ }
+}
+const stops=[];
+for(let h=1;h<=7;h++){
+ const weekly=h%7+1;
+ let earliest=14,worst=0;
+ for(let d=0;d<=13;d++){
+  const n=14-d,m=2-Number(d>=h)-Number(d>=h+7),f=2-Number(d>=weekly)-Number(d>=weekly+7);
+  const charge=n*S-rescue[[n,m,f].join()]*400;
+  assert(Number.isSafeInteger(charge));
+  if(charge>0){earliest=Math.min(earliest,d);worst=Math.max(worst,charge)}
+ }
+ assert(earliest>0&&earliest<=13);
+ stops.push([h,earliest,worst].join(' '));
+}
+writeFileSync(out+'/stop.tsv',stops.join('\n')+'\n');
+const rates=Array.from({length:30},(_,l)=>EDGES[l<15?l*10:150+(l-15)*30].map(e=>e[0]));
+const classes=DISPATCH_CLASSES.map(row=>[row.weight,Number(row.keep),...row.raw]);
+const boxesById=['regular','boxII'].map(kind=>BOX_LAWS[kind].map(row=>[...row.pieces,Number(row.mass.n),Number(row.mass.d)]));
+const gcd=(a,b)=>b?gcd(b,a%b):a;
+function yellow(s,n){
+ if(s===600)return 1000n**BigInt(n);
+ if(!n)return 0n;
+ const [a,g,b]=EDGES[s][2];
+ return BigInt(a)*yellow(g,n-1)+BigInt(1000-a)*yellow(b,n-1);
+}
+const p0=Array.from({length:9},(_,used)=>{
+ const n=yellow(300,used),d=1000n**BigInt(used),g=gcd(n,d);
+ return [String(n/g),String(d/g)];
+});
+const content='// Generated by model.mjs from the pinned game and physical laws.\n'+
+ Object.entries({rates,classes,boxesById,p0}).map(([k,v])=>'export const '+k+' = '+JSON.stringify(v)+' as const;\n').join('');
+writeFileSync(out+'/model.ts',content);

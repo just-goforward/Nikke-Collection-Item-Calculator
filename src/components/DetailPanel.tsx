@@ -18,6 +18,7 @@ import type { DetailView, ValidationView } from "../ui-types";
 import { KIT_LABEL_KEYS, KIT_PANEL_LABEL_KEYS, kitDotClass } from "./kitPresentation";
 import { ValidationSuccessChart } from "./ValidationSuccessChart";
 import WaitingMetric from "./WaitingMetric";
+import KitTimingComparison from "./KitTimingComparison";
 
 const KIT_SHORT_LABEL_KEYS: Record<Kit, MessageKey> = {
   blue: "kit.blueShort",
@@ -409,6 +410,32 @@ function DetailMetricGrid({ view, loading, showWaiting }: {
 }) {
   const { t } = useI18n();
   const probabilityLabel = t("detail.sr15Probability");
+  const notice = !loading && view.stockNotice;
+  const timing = !loading && view.type === "metrics" ? view.previewEvidence?.kitTiming : undefined;
+  const missing = !loading && view.type === "metrics" && view.previewEvidence?.legacyD0
+    ? view.previewEvidence.supplyStatus : undefined;
+  // A small advantage concerns the best first use, which may differ from
+  // the stock-only batch. Round outwards on the same 100-point scale.
+  const smallGain = timing?.kind === "small" && timing.delta && timing.delta.upper > 0 && timing.delta.upper <= 1 / 400
+    ? Math.min(0.25, (Math.floor(timing.delta.upper * 10_000) + 1) / 100) : undefined;
+  const timingHelp = timing ? [
+    smallGain !== undefined
+      ? t("detail.timing.smallBound", { gain: smallGain })
+      : timing.kind === "now" && timing.certainStock
+        ? t("detail.timing.help.certainStock")
+        : t(`detail.timing.help.${timing.kind}`),
+    ...(timing.kind === "recheck" && timing.delta && timing.delta.lower > 1 / 400
+      // Strictly round the certified lower endpoint down, even when a
+      // floating-point product rounds up to an exact hundredth of a point.
+      ? [t("detail.timing.minimum", { gain: (Math.ceil(timing.delta.lower * 10_000) - 1) / 100 })] : []),
+    ...(timing.kind === "uncertain" && timing.delta && timing.delta.lower < 0 && timing.delta.upper > 0
+      ? [t("detail.timing.span", {
+        loss: (Math.floor(-timing.delta.lower * 10_000) + 1) / 100,
+        gain: (Math.floor(timing.delta.upper * 10_000) + 1) / 100,
+      })] : []),
+    ...(timing.kind === "now" && timing.certainStock ? [] : [t("detail.timing.toll")]),
+    ...(view.type === "metrics" && view.previewEvidence?.conditional ? [t("detail.timing.partialSupply")] : []),
+  ].join(" ") : t("detail.waitHorizonHelp");
   return (
     <div className={showWaiting ? classes.metricGrid.replace("grid-cols-2", "grid-cols-3") : classes.metricGrid}>
       <div className={`${classes.metric} ${classes.metricHighlight}`}>
@@ -433,9 +460,29 @@ function DetailMetricGrid({ view, loading, showWaiting }: {
         </strong>
       </div>
       {showWaiting && <WaitingMetric view={view} loading={loading} help={
-        adaptiveShell && !view.previewEvidence?.legacyD0 &&
-          <InfoTip label={t("detail.recommendedWaitAt")}>{t("detail.waitHorizonHelp")}</InfoTip>
+        adaptiveShell && !notice && !view.previewEvidence?.legacyD0 &&
+          <InfoTip label={t(timing ? "detail.timing.title" : "detail.recommendedWaitAt")}>{timingHelp}</InfoTip>
       } />}
+      {showWaiting && notice && (
+        <div className="col-span-full flex flex-wrap items-center gap-x-3 gap-y-2 rounded-control border border-border bg-surface px-3 py-2 text-sm leading-normal"
+          data-stock-status={notice.status}>
+          <p role="status" className="min-w-0 flex-[1_1_16rem] text-muted [overflow-wrap:anywhere]">
+            {t(notice.certain && (notice.status === "expired" || notice.status === "unavailable")
+              ? "detail.stock.certain" : `detail.stock.${notice.status}`)}
+          </p>
+          {notice.retry && <button type="button" data-stock-retry=""
+            className="min-h-10 rounded-control border border-border bg-surface-strong px-3 py-2 font-semibold text-text-strong hover:underline focus-visible:outline-2"
+            onClick={notice.retry}>{t("detail.stock.retry")}</button>}
+        </div>
+      )}
+      {showWaiting && adaptiveShell && missing && (
+        <p className="col-span-full text-sm leading-normal text-muted" role="status" data-testid="supply-status">
+          {t(`detail.supply.${missing}`)}
+        </p>
+      )}
+      {showWaiting && adaptiveShell && timing?.comparison && (
+        <KitTimingComparison comparison={timing.comparison} />
+      )}
     </div>
   );
 }

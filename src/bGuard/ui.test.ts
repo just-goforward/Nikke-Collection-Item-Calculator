@@ -6,6 +6,10 @@ import { pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
 import { describe, test, vi } from "vitest";
 import { toWire, q } from "../../shared/certifiedRational.ts";
+import { CERTIFIED_SUPPLY_LAWS } from "../../shared/certifiedSupplyLaws.ts";
+import { receiptTables } from "../../scripts/b-guard-rewards.ts";
+import { comparisonPercent } from "../components/KitTimingComparison.tsx";
+import { compareKitTiming } from "./timingComparison.ts";
 import {
   buildCertifiedSupplySnapshot,
   type CertifiedSupplyEvent,
@@ -197,6 +201,15 @@ function makeSnapshot(): CertifiedSupplySnapshot {
     },
   ];
   return { ...base, events };
+}
+
+type SolverHook = typeof import("./uiHook.ts").useServiceCertifiedSolver;
+function SolverHarness({ useSolver, capture }: {
+  useSolver: SolverHook;
+  capture: (solve: ReturnType<SolverHook>["solveBestAvailable"]) => void;
+}) {
+  capture(useSolver().solveBestAvailable);
+  return null;
 }
 
 describe("B-Guard Phase 3b UI presentation and adapter", () => {
@@ -453,6 +466,60 @@ describe("B-Guard Phase 3b UI presentation and adapter", () => {
     assert.deepEqual(req.receivedEventIds, ["ev-claimable"]);
     assert.equal(req.forecastSource, "local");
   });
+
+  test.each([true, false])("only preview renders a pending checkpoint (root=%s)", async (rootCandidate) => {
+    const snapshot = makeSnapshot();
+    const output = makeOutput();
+    const renderCheckpoint = vi.fn();
+    const parentHash = "f".repeat(64);
+    let interrupt = false;
+    const adapter = createBGuardUiAdapter(undefined, {
+      asOf: () => snapshot.asOf,
+      prepareForecast: async () => ({ snapshot, forecastSource: "local" }),
+      createClient: () => ({
+        async request(_input, options) {
+          assert.equal(options?.parentInputHash, parentHash);
+          options?.onCurrent?.(makeOutput({ status: "incomplete", records: makeRecords(1) }));
+          if (interrupt) throw new BGuardRuntimeError("deadline", "b_guard_deadline_exceeded");
+          return { output, receipt: makeReceipt(output) };
+        },
+        async dispose() {},
+      }),
+    });
+
+    vi.resetModules();
+    vi.doMock("../lib/rootCandidate", () => ({ rootCandidate, adaptiveShell: true }));
+    vi.doMock("./uiAdapter", () => ({ createBGuardUiAdapter: () => adapter }));
+    vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+    try {
+      const { createElement } = await import("react");
+      const { renderToStaticMarkup } = await import("react-dom/server");
+      const { useServiceCertifiedSolver } = await import("./uiHook.ts");
+      let solve!: ReturnType<typeof useServiceCertifiedSolver>["solveBestAvailable"];
+      renderToStaticMarkup(createElement(SolverHarness, {
+        useSolver: useServiceCertifiedSolver,
+        capture: (value) => { solve = value; },
+      }));
+      const completed = await solve(BASE_INPUT, renderCheckpoint, parentHash);
+      assert.equal(completed.kind, "service-certified");
+      assert.equal(completed.result.certified.action?.kit, "blue");
+      assert.equal(renderCheckpoint.mock.calls.length, rootCandidate ? 0 : 1);
+
+      interrupt = true;
+      const stopped = await solve(BASE_INPUT, renderCheckpoint, parentHash);
+      assert.equal(stopped.kind, "service-certified");
+      assert.equal(stopped.result.certified.interruption, "deadline");
+      assert.equal(stopped.result.certified.final, false);
+      assert.equal(renderCheckpoint.mock.calls.length, rootCandidate ? 0 : 2);
+    } finally {
+      await adapter.dispose();
+      vi.unstubAllGlobals();
+      vi.doUnmock("./uiAdapter");
+      vi.doUnmock("../lib/rootCandidate");
+      vi.resetModules();
+    }
+  });
+
 
   test("createBGuardUiAdapter forwards parentInputHash, emits checkpoint, and preserves checkpoint on interruption", async () => {
     const snapshot = makeSnapshot();
@@ -846,6 +913,49 @@ describe("B-Guard Phase 3b UI presentation and adapter", () => {
       assert.ok(waitViews.detail.previewEvidence, "previewEvidence must populate under adaptiveShell");
       assert.equal(waitViews.detail.previewEvidence.complete, true);
       assert.equal(waitViews.detail.previewEvidence.lastDay, 14);
+      assert.deepEqual(waitViews.detail.previewEvidence.kitTiming, { kind: "singleDay" });
+
+      const asOf = "2026-10-13T08:00:00.000Z";
+      const nextAt = "2026-10-13T20:00:00.000Z";
+      const review = (out: BGuardOutput, final = true, arrivals?: string[]) => {
+        const result = adaptive.projectBGuardResult(BASE_INPUT, out, final, asOf, arrivals).result;
+        const views = adaptive.bGuardViews(BASE_INPUT, result.certified, out);
+        assert.equal(views.detail.type, "metrics");
+        return views.detail.previewEvidence?.kitTiming;
+      };
+      const at = "2026-10-14T20:01:00.000Z";
+      assert.deepEqual(review(earlyWait, true, [nextAt, at]), { kind: "singleDay", arrival: at });
+      const choice: NonNullable<BGuardOutput["adaptive"]> = {
+        mathematical: "unresolved", actionable: "unresolved", delta: { lower: -0.002, upper: 0.03 },
+        nextAt, nextDay: 1, practicalBatchUses: 0, firstKit: null, practicalFirstKit: null,
+      };
+      const timing = (part: Partial<typeof choice>) => review(makeOutput({ adaptive: { ...choice, ...part } }));
+      assert.equal(timing({})?.kind, "uncertain");
+      assert.equal(timing({ mathematical: "wait", delta: { lower: 0.002, upper: 0.01 } })?.kind, "positive");
+      const wait = { mathematical: "wait", actionable: "wait", delta: { lower: 0.01, upper: 0.02 } } as const;
+      assert.deepEqual(timing(wait), { kind: "recheck", arrival: nextAt, delta: wait.delta });
+      assert.equal(timing({ ...wait, nextAt: asOf })?.arrival, undefined);
+      assert.equal(timing({ ...wait, nextAt: at })?.arrival, undefined);
+      const small = { actionable: "no_material_wait", delta: { lower: -0.001, upper: 0.002 } } as const;
+      assert.equal(timing(small)?.kind, "small");
+      assert.equal(timing({ ...small, practicalFirstKit: "blue", practicalBatchUses: 1 })?.kind, "now");
+      // Decimal formatting may round to 100%. Only a certified exact 1
+      // and matching immediate batch justify the current-stock explanation.
+      const finish = (p: typeof HALF, final = true) => {
+        const { value } = makeCurrent();
+        const current = makeCurrent({ value: { ...value, successP: p, display: { ...value.display, successP: 1 } } });
+        return review(makeOutput({ current, adaptive: {
+          ...choice, ...small, practicalFirstKit: "blue", practicalBatchUses: 1,
+          mathematical: "use_now", delta: { lower: -0.001, upper: 0 },
+        } }), final);
+      };
+      assert.equal(finish(toWire(q(1)))?.certainStock, true);
+      assert.equal(finish(toWire(q(10n ** 28n - 1n, 10n ** 28n)))?.certainStock, undefined);
+      assert.equal(finish(toWire(q(1)), false), undefined);
+      assert.equal(timing({ ...small, mathematical: "use_now", delta: { lower: -0.01, upper: 0 } })?.kind, "noGain");
+      assert.equal(review(makeOutput({ adaptive: choice }), false), undefined);
+      assert.equal(review(makeOutput({ adaptive: choice, records: makeRecords(8) })), undefined);
+      assert.equal(review(makeOutput({ adaptive: choice, status: "incomplete" })), undefined);
     } finally {
       vi.doUnmock("../lib/rootCandidate");
       vi.resetModules();
@@ -981,5 +1091,190 @@ describe("B-Guard Phase 3b UI presentation and adapter", () => {
   test("B_GUARD_PROFILE exposes a valid 64-hex producer codeHash for production B-Stats outcome reporting", () => {
     assert.match(B_GUARD_PROFILE.codeHash, /^[a-f0-9]{64}$/);
     assert.equal(B_GUARD_PROFILE.codeHash, B_GUARD_NATIVE_PIN.sourceHash);
+  });
+});
+
+describe("kit timing comparison", () => {
+  const asOf = "2026-10-13T08:00:00.000Z";
+  const at = (day: number) => new Date(Date.parse("2026-10-12T20:00:00.000Z") + day * 86400000).toISOString();
+  const point = (p: number) => ({ lower: p, upper: p, estimate: p });
+  const event = (day: number): CertifiedSupplyEvent => ({
+    id: "dispatch-" + day, at: at(day), kind: "dispatch", gameDate: at(day).slice(0, 10), status: "confirmed",
+    ruleId: "test", refs: [{ lawId: "dispatch-board-v1", count: 1 }],
+  });
+  function example() {
+    const pointer = { statement: "test", signature: "test" };
+    const snapshot: CertifiedSupplySnapshot = { ...makeSnapshot(), version: "certified-daily-v4",
+      laws: CERTIFIED_SUPPLY_LAWS, events: [event(1)] };
+    const input = bGuardUiInput(BASE_INPUT, snapshot, asOf, { pointer, artifact: { authorization: pointer, candidate: "test" } });
+    input.previewJoint = { timedOff: null };
+    const out = makeOutput({ adaptive: {
+      mathematical: "unresolved", actionable: "unresolved", delta: { lower: -0.01, upper: 0.1 },
+      nextAt: at(1), nextDay: 1, practicalBatchUses: 0, firstKit: null, practicalFirstKit: null,
+    } });
+    for (const row of out.records.slice(1)) {
+      row.p = point(row.day < 4 ? 0.6 : 0.8);
+      row.batchEvidence = { day: row.day, prefixKey: row.prefixKey, kit: "blue", uses: 1,
+        mean: point(0.0011), mass: point(0), thresholdTicks: 0 };
+    }
+    const result = projectBGuardResult(BASE_INPUT, out, true, asOf).result.certified;
+    const arrivals = [1, 2, 3, 4].map(d => ({ at: at(d), pieces: [1, 1, 1] as const, cumulative: [d, d, d] as const }));
+    result.previewTimedSupply = { asOf, arrivals, conditional: true };
+    return { input, out, result, arrivals, read: () => compareKitTiming(input, out, result) };
+  }
+
+  test("compares the same batch and same deadline, separately from immediate completion and wait score", () => {
+    const { read, out, result } = example();
+    const c = read();
+    assert(c?.kind === "batch" && !c.solo);
+    assert.equal(c.at, at(1));
+    assert.equal(c.saved, 0.6);
+    assert.equal(c.started, 0.6 - 0.0011);
+    assert.equal(comparisonPercent(c.immediate), "1.20%");
+    assert.equal(c.gapUpper, 0.0011);
+    out.records[1]!.batchEvidence!.uses = 2;
+    assert.equal(read(), undefined);
+    out.records[1]!.batchEvidence!.uses = 1;
+    result.action!.run.success = { grade: "R", level: 15, exp: 0 };
+    const conversion = read();
+    assert(conversion?.kind === "batch" && conversion.immediate === 0);
+  });
+
+  test("a matching Solo Raid day 3 uses day 7, and incomplete or shifted evidence cannot qualify", () => {
+    const { read, input, arrivals } = example();
+    const solo = [0, 1, 2, 3, 4].map(d => ({ ...event(d), kind: "solo" as const, round: 42, dayNumber: d + 3 }));
+    input.snapshot.events = solo;
+    const c = read();
+    assert(c?.kind === "batch" && c.solo);
+    assert.equal(c.at, at(4));
+    assert.equal(c.started, 0.8 - 0.0011);
+    arrivals[1]!.at = new Date(Date.parse(at(2)) - 1).toISOString();
+    assert.equal(read(), undefined);
+    arrivals[1]!.at = at(2);
+    solo[3]!.round = 43;
+    assert.equal(read(), undefined);
+    solo[3]!.round = 42;
+    solo.pop();
+    assert.equal(read(), undefined);
+  });
+
+  test("a wait uses the last receipt of the first interval, never the adjusted score", () => {
+    const { arrivals, read, out } = example();
+    const first = "2026-10-13T09:00:00.000Z";
+    arrivals.unshift({ ...arrivals[0]!, at: first });
+    Object.assign(out.adaptive!, { mathematical: "wait", nextAt: first });
+    const c = read();
+    assert.deepEqual(c, { kind: "supply", at: at(1), current: 0.5, saved: 0.6, tinyGain: false });
+    out.adaptive!.actionable = "wait";
+    assert.deepEqual(read(), c);
+    out.records[1]!.p.lower = 0.57;
+    assert.equal(read(), undefined);
+    out.records.length = 1;
+    assert.equal(read(), undefined);
+  });
+
+  test("no estimate for use-now, exact certainty, stale, unverified or interrupted results", () => {
+    const { result, out, read } = example();
+    assert(read());
+    result.retainedPhysical = true;
+    assert.equal(read(), undefined);
+    delete result.retainedPhysical;
+    result.interruption = "deadline";
+    assert.equal(read(), undefined);
+    delete result.interruption;
+    result.final = false;
+    assert.equal(read(), undefined);
+    result.final = true;
+    out.adaptive!.actionable = "no_material_wait";
+    assert.equal(read(), undefined);
+    out.adaptive!.actionable = "unresolved";
+    out.current!.value.successP = toWire(q(1));
+    assert.equal(read(), undefined);
+    assert.equal(comparisonPercent(0.9999999), ">99.99%");
+    assert.equal(comparisonPercent(0.0000001), "<0.01%");
+  });
+
+  test("early WAIT projects only an admitted first dispatch and includes carry and weekly or shop rewards", () => {
+    const { input, result, out } = example();
+    Object.assign(input, { grade: "R", level: 11, exp: 0, stock: [6, 5, 71] });
+    Object.assign(out.adaptive!, { mathematical: "wait", actionable: "wait" });
+    out.current!.value.successP = toWire(q(21270119, 64000000));
+    out.records.length = 1;
+    out.records[0]!.p = point(21270119 / 64000000);
+    out.earlyCertification = { kind: "adaptive_d0_bound", certifiedThrough: 0 };
+    const tables = receiptTables();
+    const read = () => compareKitTiming(input, out, result, tables, Infinity);
+    const check = (expected: number) => {
+      const estimate = read();
+      assert(estimate?.kind === "supply" && Math.abs(estimate.saved - expected) < 1e-9);
+    };
+    check(0.3585605177675641);
+    const extra: CertifiedSupplyEvent = { ...event(1), id: "weekly", kind: "weekly-kits",
+      refs: [{ lawId: "deterministic:10,10,0", count: 1 }] };
+    input.snapshot.events = [event(1), extra];
+    check(0.42440399221138675);
+    extra.kind = "shop";
+    extra.refs = [{ lawId: "box-ii-v1", count: 5 }];
+    check(0.39962447345930446);
+    extra.refs = [{ lawId: "box-ii-v1", count: 6 }];
+    assert.equal(read(), undefined);
+    input.snapshot.events = [event(1)];
+    input.snapshot.laws = [{ ...CERTIFIED_SUPPLY_LAWS[0]!, outcomes: [] }, ...CERTIFIED_SUPPLY_LAWS.slice(1)];
+    assert.equal(read(), undefined);
+  });
+  test("root conditional displays the comparison only under a valid authenticated result envelope", async () => {
+    vi.resetModules();
+    vi.stubGlobal("__B_GUARD_COMPARISON__", true);
+    vi.stubGlobal("__B_GUARD_RECEIPTS__", receiptTables());
+    vi.doMock("../lib/rootCandidate", () => ({rootCandidate:true, adaptiveShell:true, assertRootCandidateOrigin() {}}));
+    try {
+      const { createBGuardUiAdapter } = await import("./uiAdapter.ts");
+      const {bGuardViews}=await import("./uiPresentation.ts");
+      const {input,out}=example();
+      const snapshot=input.snapshot,publication=input.forecastPublication!;
+      publication.pointer.statement='{"sequence":10}';
+      let expired=false,missing=false,includeReference=true;
+      const { B_CONDITIONAL_PROJECTION_POLICY } = await import("../../shared/publicSupplyReference.ts");
+      const adapter=createBGuardUiAdapter(undefined,{
+        asOf:()=>asOf,prepareForecast:async()=>({snapshot,publication,rootConditional:true}),
+        readJoint:async(_snap,_pub,_signal,off)=>{
+          assert.equal(off,null);
+          if(missing)return null;
+          return {
+            snapshot, sequence: 10, until: performance.now() + 45_000, wallUntil: Date.now() + (expired ? -1 : 45_000),
+            ...(includeReference ? {supplyReference: {
+              publicationContentHash: "b".repeat(64), projectionPolicyVersion: B_CONDITIONAL_PROJECTION_POLICY,
+              conditionalStatementHash: "c".repeat(64), gameDay: asOf.slice(0,10),
+              slotStart: asOf, slotEnd: new Date(Date.parse(asOf) + 900000).toISOString(),
+            }} : {}),
+          };
+        },
+        createClient:()=>({
+          request:async actual=>{
+            assert.equal(actual.previewJoint?.timedOff,null);
+            assert.equal(actual.computeWaiting,true);
+            return {receipt:makeReceipt(out),output:out};
+          },
+          dispose:async()=>{},
+        }),
+      });
+      const a = await  adapter.solveBestAvailable(BASE_INPUT);
+      assert(a.result.certified.previewConditional);
+      assert.equal(a.result.certified.previewTimedSupply,undefined);
+      assert.equal(a.result.certified.timingComparison?.kind,'batch');
+      assert.equal(bGuardViews(BASE_INPUT,a.result.certified,out).detail.previewEvidence?.kitTiming?.comparison?.kind,'batch');
+      Object.assign(out.adaptive!,{mathematical:"wait",actionable:"wait",delta:{lower:0.001,upper:0.12}});
+      const b = await  adapter.solveBestAvailable(BASE_INPUT);
+      assert.equal(b.result.certified.timingComparison?.kind,"supply");
+      assert.equal(bGuardViews(BASE_INPUT,b.result.certified,out).detail.previewEvidence?.kitTiming?.comparison?.kind,'supply');
+      includeReference = false;
+      assert.equal((await adapter.solveBestAvailable(BASE_INPUT)).result.certified.timingComparison, undefined);
+      includeReference = true;
+      expired=true;
+      assert.equal((await adapter.solveBestAvailable(BASE_INPUT)).result.certified.timingComparison,undefined);
+      missing=true;
+      await assert.rejects(()=>adapter.solveBestAvailable(BASE_INPUT));
+      await adapter.dispose();
+    } finally { vi.doUnmock("../lib/rootCandidate");vi.unstubAllGlobals();vi.resetModules(); }
   });
 });

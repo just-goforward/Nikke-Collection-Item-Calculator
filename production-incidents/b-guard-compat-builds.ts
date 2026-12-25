@@ -1,5 +1,5 @@
 // Additive superset of live collection-kit-production-incidents v20 (7096946c, c61324dd)
-// plus the live and candidate B-Guard production builds. Fixed Stage U INCIDENT_BUILD binding stays deployedBuild.
+// plus previous, live, and timing B-Guard builds. Fixed Stage U INCIDENT_BUILD binding stays deployedBuild.
 export const deployedBuild = '670227ca951c6390ec4bfc94705f645378720de51edab254bafa3e5ec3a5f951';
 export const previousBuild = '8a6d56d8b69b0871ea991040ca5bc9b12dcc945d2d28d948b37d0a8b08b80168';
 export const candidateBuild = '4632bb9312f83b39b10cea7cbd3e1bf60ce9a8094c1f9377e5878d6a0509379a';
@@ -13,7 +13,8 @@ export const productionB1PnpmBuild = '5631d21f9f70f00ccfae60bbe853be99d02185f730
 export const productionB1RootStatsGuardBuild = 'bd0f9d93dc75181aa17746b75aa5e94f9a60f2f62c111681915d71e52972617d';
 export const liveB1Build = 'e9e2f332f9869b65f44bcb3e8ceb9e12e76916107752b7fb76fd04511802f854';
 export const previousBGuardBuild = '76457060a0a4307d03040292d8a8b522972a34dfef44557c40d011bb683e7097';
-export const bGuardBuild = '0e34d63a123ccb2da97d3d5bee36f6ddc8392ce6cbd66c4113718f24d0c5e11a';
+export const liveBGuardBuild = '0e34d63a123ccb2da97d3d5bee36f6ddc8392ce6cbd66c4113718f24d0c5e11a';
+export const bGuardBuild = '42682ac470cb08881999d1304a35ed9a0e972d7177573819320861eb8a968d6f';
 
 export const liveV20Builds = [
   deployedBuild,
@@ -30,7 +31,7 @@ export const liveV20Builds = [
   liveB1Build,
 ] as const;
 
-export const bGuardBuilds = [previousBGuardBuild, bGuardBuild] as const;
+export const bGuardBuilds = [previousBGuardBuild, liveBGuardBuild, bGuardBuild] as const;
 export const bGuardCompatBuilds = [...liveV20Builds, ...bGuardBuilds] as const;
 
 export function acceptsPublicBuild(binding: string, build: unknown): build is typeof bGuardCompatBuilds[number] {

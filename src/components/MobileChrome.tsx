@@ -1,6 +1,7 @@
 import { adaptiveShell } from "../lib/rootCandidate";
 import type { KeyboardEvent, ReactNode } from "react";
 import { useRef } from "react";
+import { flushSync } from "react-dom";
 
 import { useAnimatedStateProgress } from "../hooks/useAnimatedStateProgress";
 import { useI18n } from "../i18n/locale";
@@ -248,6 +249,7 @@ function failOutcomeChoice(args: OutcomeChoiceArgs) {
       <button
         className={`${classes.actionButton} ${classes.outcomeButton} ${classes.failButton} fail-button`}
         type="button"
+        disabled={view.guaranteedGreatSuccess === true}
         onClick={() => armOutcome("fail")}
       >
         <AlignedText alignmentRole="action">{t("common.superSuccessNo")}</AlignedText>
@@ -289,10 +291,10 @@ function MobileOutcomeActionBar({
   const preview = adaptiveShell;
 
   return (
-    <MobileToolbar mode={`mode-outcome ${pendingOutcome ? "is-holding-ring" : ""}`}>
+    <MobileToolbar key={`${view.kit}-${view.count}`} mode={`mode-outcome ${pendingOutcome ? "is-holding-ring" : ""}`}>
       {!preview && view.stockOnlyAction && <p className={classes.actionChangeNote}>{t("result.stockOnlyAction")}</p>}
       <p className={classes.actionChangeNote}>{preview
-        ? t("result.conditionalOutcomePrompt")
+        ? t(view.conditionalAction ? "result.onlyIfUsed" : "result.conditionalOutcomePrompt")
         : view.batchAction
           ? t("result.batchOutcomePrompt", { count: view.count })
           : t(view.conditionalAction ? "result.conditionalOutcomePrompt" : "result.outcomePrompt")}</p>
@@ -371,8 +373,19 @@ function MobileCalculateActionBar({
         }`}
         type="button"
         disabled={calculateDisabled || loading.active}
-        onPointerDown={commitFocusedInput}
-        onClick={onCalculate}
+        // Hiding the keyboard on pointerdown can move a level button under the pending tap.
+        // Keep the field focused through the compatibility mouse event as well.
+        onMouseDown={(event) => {
+          if (event.button === 0 && document.activeElement instanceof HTMLInputElement) {
+            event.preventDefault();
+          }
+        }}
+        onClick={(event) => {
+          const button = event.currentTarget;
+          // Blur normalizes experience and out-of-range stock before collectInput reads them.
+          flushSync(commitFocusedInput);
+          if (button.isConnected && !button.disabled) onCalculate();
+        }}
       >
         <AlignedText alignmentRole="action" className="gap-2">
           {calculateLabel}

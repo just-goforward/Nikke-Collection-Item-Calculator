@@ -50,12 +50,14 @@ function bGuardUiAliasPlugin(): Plugin {
 
 function bGuardBuildGuardPlugin(): Plugin {
   let root = "";
+  let stockFirst = false;
   let expectedWasmBase = "";
   return {
     name: "b-guard-build-guard",
     enforce: "post",
     configResolved(config) {
       root = config.root;
+      stockFirst = config.define?.["__B_GUARD_STOCK_FIRST__"] === "true";
       if (config.env["VITE_SERVICE_CERTIFIED_SOLVER"] !== "true" || config.env["VITE_B_GUARD_SOLVER"] !== "true") {
         throw new Error("b_guard_vite_env_required");
       }
@@ -75,6 +77,8 @@ function bGuardBuildGuardPlugin(): Plugin {
       if (!assets.includes(".vite/worker-boundary/src_bGuard_browserAuditWorker.ts.json")) {
         throw new Error("b_guard_audit_worker_boundary_missing");
       }
+      if (assets.includes(".vite/worker-boundary/src_bGuard_browserStockWorker.ts.json") !== stockFirst)
+        throw new Error("b_guard_stock_worker_boundary");
       if (assets.includes(".vite/worker-boundary/src_serviceH14_browserWorker.ts.json")) {
         throw new Error("b_guard_unexpected_solver_a_worker");
       }
@@ -86,6 +90,7 @@ export default defineConfig({
   ...(process.env["B_GUARD_VITE_CACHE_DIR"] ? { cacheDir: process.env["B_GUARD_VITE_CACHE_DIR"] } : {}),
   base: process.env["B_GUARD_BASE"] ?? "/",
   define: {
+    __B_GUARD_STOCK_FIRST__: "false",
     __ISOLATED_ROOT_CANDIDATE__: "false",
     __PRODUCTION_ROOT_SITE__: "false",
     __PREVIEW_B_STATS_ENABLED__: "false",

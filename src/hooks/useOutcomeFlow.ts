@@ -47,7 +47,7 @@ export function useOutcomeFlow(options: UseOutcomeFlowOptions) {
   });
   const terminalSuccessContextRef = useRef<TerminalSuccessContext | null>(null);
   const attemptOwners = useRef(new WeakMap<TerminalSuccessContext, unknown>());
-  const attemptReceipts = useRef(new WeakMap<TerminalSuccessContext, NonNullable<SolverResult["certified"]>>());
+  const attemptReceipts = useRef(new WeakMap<TerminalSuccessContext, NonNullable<SolverResult["certified"] | SolverResult["inventory"]>>());
   const attemptLifecycles = useRef(new WeakMap<TerminalSuccessContext, DecisionLifecycle>());
   const reportContexts = useRef(new WeakSet<TerminalSuccessContext>());
   const queueStatsEvent = useCallback((event: StatsSubmissionEvent) => {
@@ -87,7 +87,7 @@ export function useOutcomeFlow(options: UseOutcomeFlowOptions) {
   });
   const applyOutcome = useCallback((outcome: "success" | "fail") => {
     const owner = options.observerOwner;
-    const receipt = options.latestResultRef.current?.certified;
+    const receipt = options.latestResultRef.current?.certified ?? options.latestResultRef.current?.inventory;
     const applied = applyInnerOutcome(outcome);
     const context = terminalSuccessContextRef.current;
     if (applied && context && receipt) attemptReceipts.current.set(context, receipt);
@@ -107,7 +107,7 @@ export function useOutcomeFlow(options: UseOutcomeFlowOptions) {
       setModal((current) => ({ ...current, open: false }));
       if (!context) return;
       const receipt = attemptReceipts.current.get(context);
-      if (receipt && receipt !== options.latestResultRef.current?.certified) return;
+      if (receipt && receipt !== (options.latestResultRef.current?.certified ?? options.latestResultRef.current?.inventory)) return;
       if (aggregateBStats && adaptive) {
         if (successAttempt === null && !confirmUnknown) {
           setLegacyOutcomeRecovery(null);

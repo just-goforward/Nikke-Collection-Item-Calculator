@@ -470,6 +470,35 @@ mod tests {
     }
 
     #[test]
+    fn guard_slack_and_exact_fallback_match_individual_rankings() -> Result<()> {
+        // Small enough for the independent rank table, but also exercise the
+        // three-colour sweep, changes from A0, and overlapping attempt bounds.
+        for (s, stock) in [
+            (510, [450, 42, 25]),
+            (535, [124, 133, 63]),
+            (546, [124, 133, 63]),
+            (575, [41, 65, 25]),
+        ] {
+            let budget = Budget::new();
+            let rates = std::array::from_fn(|_| Q::one());
+            let initial = stock.map(|n| n / 10);
+            let prices = Prices::new(stock, stock, &rates, &budget)?;
+            let mut ranked = Policy::new(&[s], initial, prices, Model::Guard, 15, &budget)?;
+            assert!(ranked.table.is_some());
+            let expected = ranked.decide(s, Model::Guard, 15, &budget)?;
+            let prices = Prices::new(stock, stock, &rates, &budget)?;
+            let cp = checkpoint::Checkpoint::new(&[s], initial, &prices, Model::Guard, 15, &budget)?;
+            let actual = cp.decide(s, 15, &budget)?;
+            assert_eq!(
+                serde_json::json!(actual),
+                serde_json::json!(expected),
+                "{stock:?}, state {s}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn interior_rankings_leave_room_for_exact_replay_under_pressure() -> Result<()> {
         let budget = Budget::new();
         let stock = [2250, 0, 0];

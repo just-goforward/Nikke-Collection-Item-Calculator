@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -20,9 +21,8 @@ const bundle = await build({
   write: false,
   logLevel: "silent",
 });
-const { default: gateway } = await import(
-  `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`
-);
+const gatewayModule = `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`;
+const { default: gateway } = await import(gatewayModule);
 const config = readFileSync(new URL("../cloudflare/wrangler.toml", import.meta.url), "utf8");
 const productionOrigins = JSON.parse(config.match(/^\[vars\]\s*\r?\nALLOWED_ORIGINS = ("[^"]*")/m)[1]);
 const stagingOrigins = JSON.parse(config.match(/^\[env\.staging\.vars\]\s*\r?\nALLOWED_ORIGINS = ("[^"]*")/m)[1]);
@@ -273,4 +273,198 @@ test("v3 decision preflight preserves legacy CORS but retires without fallback i
   assert.deepEqual(await named.json(), { error: "decision_v3_retired" });
   assert.equal(namedCalls, 0);
   assert.equal(fallbackCalls, 0);
+});
+
+test("forecast and version share a bounded, guarded primary read", async t => {
+  const cutoff = Date.parse("2026-12-25T00:18:39.434+09:00");
+  let now = cutoff;
+  t.mock.method(Date, "now", () => now);
+  const warnings = [];
+  t.mock.method(console, "warn", line => warnings.push(JSON.parse(line)));
+  // The endpoint captures Date.now on module initialization.
+  const { default: site } = await import(`${gatewayModule}#forecast`);
+  const forecast = "/api/forecast", version = "/api/forecast/version";
+  const iso = ms => new Date(ms).toISOString();
+  const guard = (ageMinutes, action = "normal") => ({
+    action, observed_at: iso(cutoff - ageMinutes * 60_000),
+    period_start: "2026-12-01T00:00:00Z", period_end: "2027-01-01T00:00:00Z",
+    evidence_hash: "a".repeat(64),
+  });
+  function active(sequence, environment = "production") {
+    const candidateId = `forecast-fixture-${sequence}`;
+    const payload = JSON.stringify({ candidateId });
+    const contentHash = createHash("sha256").update(payload).digest("hex");
+    const statement = { sequence, environment, mode: "active", candidateId, contentHash };
+    return {
+      sequence, environment, signed_pointer_json: JSON.stringify({ statement, signature: "fixture" }),
+      candidate_id: candidateId, payload_hash: contentHash, sealed_hash: contentHash,
+      key_id: "fixture", artifact_signature: "fixture", payload_json: payload,
+    };
+  }
+  function fixture(guardRow, environment = "production") {
+    const rows = { guard: guardRow, active: active(1, environment) };
+    const reads = { guard: 0, active: 0 };
+    function database(key, table) {
+      return { withSession(constraint) {
+        assert.equal(constraint, "first-primary");
+        return { prepare(sql) {
+          assert.match(sql, /^SELECT /);
+          assert.match(sql, table);
+          return { async first() {
+            reads[key]++;
+            return typeof rows[key] === "function" ? rows[key]() : rows[key];
+          } };
+        } };
+      } };
+    }
+    const env = {
+      ASSETS, SITE_ENV: environment, FORECAST_RUNTIME_MODE: "enabled",
+      USAGE_GUARD_DB: database("guard", /FROM usage_guard_state/),
+      FORECAST_DB: database("active", /FROM forecast_runtime_active/),
+      FORECAST_RATE_LIMITER: { limit: async () => ({ success: true }) },
+    };
+    async function get(path = forecast, status = 200) {
+      const response = await site.fetch(new Request(production + path, {
+        headers: { "CF-Connecting-IP": "192.0.2.1" },
+      }), env);
+      assert.equal(response.status, status);
+      assert.equal(response.headers.get("Cache-Control"), "no-store");
+      const body = await response.json();
+      if (status === 200) {
+        assert.equal(Object.hasOwn(body, "artifact"), path === forecast);
+        assert(body.remainingMs > 0 && body.remainingMs <= 60_000);
+      } else {
+        assert.deepEqual(body, { error: status === 429 ? "forecast_rate_limited" : "forecast_unavailable" });
+      }
+      return body;
+    }
+    const burst = status => Promise.all(Array.from({ length: 32 }, (_, i) => get(i % 2 ? version : forecast, status)));
+    return { get, burst, rows, reads, env };
+  }
+
+  await t.test("at the exclusive guard cutoff a burst observes a new approval and revalidated payload", async () => {
+    const { get, burst, rows, reads } = fixture(guard(45));
+    now = cutoff - 10_000;
+    assert.equal((await get()).remainingMs, 10_000);
+    rows.guard = guard(0);
+    rows.active = active(2);
+    now = cutoff - 1;
+    assert.equal((await get(version)).remainingMs, 1);
+    assert.deepEqual(reads, { guard: 1, active: 1 });
+    now = cutoff;
+    for (const body of await burst(200)) {
+      assert.equal(JSON.parse(body.pointer.statement).sequence, 2);
+      if (body.artifact) assert.equal(body.artifact.candidate, rows.active.payload_json);
+      assert.equal(body.remainingMs, 60_000);
+    }
+    now += 59_999;
+    assert.equal((await get()).remainingMs, 1);
+    assert.deepEqual(reads, { guard: 2, active: 2 });
+    rows.guard = guard(0, "hard_stop");
+    now++;
+    await get(version, 503);
+    assert.deepEqual(reads, { guard: 3, active: 2 });
+  });
+
+  await t.test("only stale telemetry retries after five seconds, including on a cold cache", async () => {
+    for (const action of ["normal", "warning"]) {
+      const { get, burst, rows, reads } = fixture(guard(45, action));
+      if (action === "normal") {
+        now = cutoff - 1;
+        await get(version);
+      }
+      const initial = { ...reads };
+      now = cutoff;
+      await burst(503);
+      now += 4_999;
+      await get(forecast, 503);
+      assert.deepEqual(reads, { guard: initial.guard + 1, active: initial.active });
+      now++;
+      await burst(503);
+      rows.guard = guard(0);
+      now += 4_999;
+      await get(version, 503);
+      assert.deepEqual(reads, { guard: initial.guard + 2, active: initial.active });
+      now++;
+      await burst(200);
+      assert.deepEqual(reads, { guard: initial.guard + 3, active: initial.active + 1 });
+    }
+  });
+
+  await t.test("quota, hard stop, invalid telemetry and database failures stay closed for a minute", async () => {
+    for (const [row, environment = "production"] of [
+      [guard(0, "disable_forecast_production")], [guard(45, "disable_statistics_writes")],
+      [guard(45, "hard_stop")], [guard(120)], [guard(45, "disable_staging")],
+      [guard(0, "disable_staging"), "staging"], [guard(45, "unknown")],
+      [null], [{ ...guard(45), evidence_hash: "invalid" }],
+      [{ ...guard(45), observed_at: "invalid" }], [guard(-2)],
+      [{ ...guard(45), period_end: iso(cutoff) }],
+      [() => { throw new Error("private-provider-message"); }],
+    ]) {
+      now = cutoff;
+      const { get, rows, reads } = fixture(row, environment);
+      await get(version, 503);
+      rows.guard = guard(0);
+      now += 59_999;
+      await get(forecast, 503);
+      assert.deepEqual(reads, { guard: 1, active: 0 });
+      now++;
+      await get();
+      assert.deepEqual(reads, { guard: 2, active: 1 });
+    }
+    assert(!JSON.stringify(warnings).includes("private-provider-message"));
+  });
+
+  await t.test("renewal cannot prolong an old payload or retry a corrupt replacement early", async () => {
+    const { get, rows, reads } = fixture(guard(45));
+    now = cutoff - 1;
+    await get();
+    now++;
+    rows.guard = guard(0);
+    rows.active = { ...active(2), payload_json: "{}" };
+    await get(version, 503);
+    assert.equal(warnings.at(-1).code, "forecast_hash_mismatch");
+    rows.active = active(2);
+    now += 59_999;
+    await get(forecast, 503);
+    assert.deepEqual(reads, { guard: 2, active: 2 });
+    now++;
+    assert.equal((await get()).artifact.candidate, rows.active.payload_json);
+  });
+
+  await t.test("an expiring period or slow primary read cannot yield stale bytes", async () => {
+    const { get, reads } = fixture({ ...guard(1), period_end: iso(cutoff) });
+    now = cutoff - 1;
+    assert.equal((await get()).remainingMs, 1);
+    now++;
+    await get(version, 503);
+    assert.deepEqual(reads, { guard: 2, active: 1 });
+    for (const offset of [1, 60_000]) {
+      now = cutoff - offset;
+      const slow = fixture(offset === 1 ? guard(45) : guard(1));
+      slow.rows.active = () => { now = cutoff; return active(1); };
+      await slow.get(forecast, 503);
+      slow.rows.guard = guard(0);
+      slow.rows.active = active(2);
+      assert.equal((await slow.get()).artifact.candidate, slow.rows.active.payload_json);
+      assert.deepEqual(slow.reads, { guard: 2, active: 2 });
+    }
+    now = cutoff - 1;
+    const delayed = fixture(() => { now = cutoff; return guard(45); });
+    await delayed.get(version, 503);
+    assert.deepEqual(delayed.reads, { guard: 1, active: 0 });
+  });
+
+  await t.test("limiter rejection or failure cannot drive a guard refresh", async () => {
+    const { get, env, reads } = fixture(guard(45));
+    now = cutoff - 1;
+    await get();
+    now++;
+    env.FORECAST_RATE_LIMITER.limit = async () => ({ success: false });
+    await get(version, 429);
+    env.FORECAST_RATE_LIMITER.limit = async () => { throw new Error("private-limiter-message"); };
+    await get(forecast, 503);
+    assert.deepEqual(reads, { guard: 1, active: 1 });
+    assert(!JSON.stringify(warnings).includes("private-limiter-message"));
+  });
 });

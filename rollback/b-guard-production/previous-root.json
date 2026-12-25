@@ -1,0 +1,57 @@
+{
+  "profile": "b-guard-production-root-v1",
+  "sourceSha": "d7a7ceee272a4da74ab28feb29d4fef1627deb15",
+  "receiptSha256": "7fd372e3e7f4415b653277a84e671abacc00373c0487b4f6144469ae3bfd09e7",
+  "assets": [
+    {
+      "url": "/assets/RecommendationContent-bg-CTt_WMxc.js",
+      "bytes": 14128,
+      "sha256": "1610030443a8777f51d8426e97f75f7f5bc176821b2a5d3ca9ff6ad6980b5eda"
+    },
+    {
+      "url": "/assets/StatsPanelBody-bg-BrA_fk6Q.js",
+      "bytes": 24689,
+      "sha256": "01a429f82b69fc79d998280c13ebb5b44c6d487b383498083139482663ba3c59"
+    },
+    {
+      "url": "/assets/SuccessAttemptModal-bg-DBSkdm84.js",
+      "bytes": 6726,
+      "sha256": "192430cf92a947c56f90a16c7f5b6a277e5f87806cfbe513d59f3ee8aa08ee90"
+    },
+    {
+      "url": "/assets/demoStats-bg-M1xZDr4a.js",
+      "bytes": 3398,
+      "sha256": "905ef91ea7bc3b544d75cce640ef10a98c389efa1a2e5537764f9777ee62614b"
+    },
+    {
+      "url": "/assets/incidentTransport-bg-CcadU4J4.js",
+      "bytes": 571,
+      "sha256": "2b40db20c29674fe9dbf984254473faee95734d95f82ee28b174bf7e3320e6d1"
+    },
+    {
+      "url": "/assets/index-bg-BpONRDht.js",
+      "bytes": 190838,
+      "sha256": "420ae866dd58c98df2b62b9fd830a9b4d6a84d7e378e2eed64f1a72cd5450a73"
+    },
+    {
+      "url": "/assets/profile-bg-BkbGtTh_.js",
+      "bytes": 5315,
+      "sha256": "1ebad87a5c0b90affc3624fdb116ac735496905693b3b2fc9b23f6afd26e5eb0"
+    },
+    {
+      "url": "/assets/runtimeForecast-bg-_i5gxo3o.js",
+      "bytes": 89,
+      "sha256": "3b7fe9ba3ebf41d3597be069418820eb71aa477f0c9f4f02d7c03fa9ee9cf925"
+    },
+    {
+      "url": "/assets/statsErrorResponse-bg-DOIEjYVa.js",
+      "bytes": 445,
+      "sha256": "d7afebaa1a53546f1ebf70c8be6f237eceb0951a202204acc95be891eae36941"
+    },
+    {
+      "url": "/assets/uiAdapter-bg-BLSl9Vjy.js",
+      "bytes": 205317,
+      "sha256": "d932c9441c52451a484ef263a4254b8b27981b7954d1c96048420a1f8ba4a0ca"
+    }
+  ]
+}

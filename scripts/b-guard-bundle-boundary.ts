@@ -6,6 +6,7 @@ import { assertCertifiedHtmlBoundary } from "./certified-bundle-boundary.ts";
 export const B_GUARD_WORKER_SOURCE_KINDS = {
   "src/worker.ts": "worker",
   "src/bGuard/browserWorker.ts": "b-guard-worker",
+  "src/bGuard/browserStockWorker.ts": "b-guard-stock-worker",
   "src/bGuard/browserAuditWorker.ts": "b-guard-audit-worker",
 } as const;
 
@@ -29,7 +30,7 @@ export function bGuardWorkerWhitespacePlugin(): Plugin {
         if (
           output.type !== "chunk" ||
           !output.isEntry ||
-          !/\/src\/bGuard\/browser(?:Audit)?Worker\.ts$/.test(output.facadeModuleId?.replaceAll("\\", "/") ?? "")
+          !/\/src\/bGuard\/browser(?:Audit|Stock)?Worker\.ts$/.test(output.facadeModuleId?.replaceAll("\\", "/") ?? "")
         )
           continue;
         output.code = (

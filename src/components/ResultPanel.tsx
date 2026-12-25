@@ -195,6 +195,27 @@ function createRecommendation() {
     return recommendationLoad;
   });
 }
+// Remounting a new lazy wrapper around an already resolved promise suspends
+// the result again. Share just the component type, never a view or props.
+// The module request still begins at the first real recommendation.
+let recommendationComponent = createRecommendation();
+
+// Start loading the recommendation module while the first result is
+// computing. A pending or failed offer still uses the normal lazy loader,
+// including its URL validation, retry generation and failure UI.
+let offeredRecommendation = false;
+let readyRecommendation: RecommendationModule | undefined;
+export function prepareRecommendation() {
+  if (offeredRecommendation || recommendationLoad || recommendationRetryUrl) return;
+  offeredRecommendation = true;
+  void import("./RecommendationContent").then(
+    module => {
+      if (!recommendationLoad && !recommendationRetryUrl) readyRecommendation = module;
+    },
+    () => { /* A real render owns retry and error handling. */ },
+  );
+}
+
 function recommendationFallbackKey(reloadFailed: boolean) {
   if (reloadFailed) return "error.reloadInputsUnavailable" as const;
   if (recommendationRetryUrl) return "error.sectionDetail" as const;
@@ -203,11 +224,13 @@ function recommendationFallbackKey(reloadFailed: boolean) {
 
 function LazyRecommendation(props: RecommendationProps) {
   const { t } = useI18n();
-  const [Recommendation, setRecommendation] = useState(createRecommendation);
+  const [Recommendation, setRecommendation] = useState(() => readyRecommendation?.default ?? recommendationComponent);
   const [reloadFailed, setReloadFailed] = useState(false);
   const retry = useCallback(() => {
     recommendationLoad = null;
-    setRecommendation(createRecommendation());
+    readyRecommendation = undefined;
+    recommendationComponent = createRecommendation();
+    setRecommendation(recommendationComponent);
   }, []);
   const reload = () => {
     if (!reloadWithLegacyInputs()) setReloadFailed(true);

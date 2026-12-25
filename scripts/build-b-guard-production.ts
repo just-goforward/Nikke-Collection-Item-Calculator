@@ -11,7 +11,9 @@ import { parseSync, Visitor } from "oxc-parser";
 import { parse } from "parse5";
 import type { Manifest } from "vite";
 import previewTrust from "../preview-gateway/trust.json" with { type: "json" };
+import previousRoot from "../rollback/b-guard-production/previous-root.json" with { type: "json" };
 import retention from "../rollback/b-guard-production/retained.json" with { type: "json" };
+import solverRoot from "../rollback/b-guard-production/solver-root.json" with { type: "json" };
 import {
   B_GUARD_PRODUCTION_PRIVACY_POLICY,
   FORBIDDEN_B_GUARD_PRIVACY_MARKERS,
@@ -40,6 +42,7 @@ const IMMUTABLE = "Cache-Control: public, max-age=31536000, immutable";
 const ORPHAN_RE = /^(?:worker|previewCalendar|previewTimedSupplyReader)-[\w-]+\.js$/;
 const FINGERPRINTED_ASSET_RE = /^assets\/[\w-]+-[\w-]{8}\.(?:js|css)$/;
 const CONTENT_ADDRESSED_WASM_RE = /^wasm\/[^/]+-[0-9a-f]{64}\.wasm$/;
+const ROOT_WASM_RE = /^assets\/b-guard-([0-9a-f]{64})-bg-[\w-]{8}\.wasm$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
@@ -280,6 +283,7 @@ async function assertBGuardProductionPrivacy(dist: string): Promise<void> {
 }
 
 export type BGuardProductionFilePin = { bytes: number; sha256: string };
+const retainedRoots = [previousRoot, solverRoot];
 
 function retainedAssetPins(): Map<string, BGuardProductionFilePin> {
   if (retention.version !== 1 || !Array.isArray(retention.generations) || !retention.generations.length) {
@@ -321,9 +325,42 @@ function retainedAssetPins(): Map<string, BGuardProductionFilePin> {
       pins.set(rel, { bytes, sha256 });
     }
   }
+  // The two earlier B-Guard pages share one solver. Keep its lazy workers,
+  // matching WASM and CSS along with the scripts unique to each page.
+  for (const root of retainedRoots) {
+    if (
+      root.profile !== B_GUARD_PRODUCTION_PROFILE ||
+      !/^[0-9a-f]{40}$/.test(root.sourceSha) ||
+      !SHA256_RE.test(root.receiptSha256) ||
+      !Array.isArray(root.assets) || !root.assets.length
+    ) {
+      throw new Error("b_guard_production_previous_root_invalid");
+    }
+    let wasmCount = 0;
+    for (const { url, bytes, sha256 } of root.assets) {
+      const rel = url.slice(1);
+      const wasm = ROOT_WASM_RE.exec(rel);
+      const valid = wasm
+        ? root === solverRoot && wasm[1] === sha256 && sha256 === solverRoot.wasmSha256
+        : FINGERPRINTED_ASSET_RE.test(rel) && (root === solverRoot || rel.endsWith(".js"));
+      if (
+        !url.startsWith("/") || !valid ||
+        !Number.isSafeInteger(bytes) || bytes < 1 || !SHA256_RE.test(sha256)
+      ) {
+        throw new Error(`b_guard_production_retained_pin_invalid:${url}`);
+      }
+      if (wasm) wasmCount++;
+      if (pins.has(rel)) throw new Error(`b_guard_production_asset_url_conflict:${url}`);
+      pins.set(rel, { bytes, sha256 });
+    }
+    if (wasmCount !== (root === solverRoot ? 1 : 0)) {
+      throw new Error("b_guard_production_retained_wasm_invalid");
+    }
+  }
   return pins;
 }
 
+const retainedGenerationCount = retention.generations.length + retainedRoots.length;
 const retainedPins = retainedAssetPins();
 const retainedReferences = new Set([
   "service-fused-h14-",
@@ -374,6 +411,7 @@ export type BGuardProductionReceiptBody = {
   workers: {
     solverEntry: string;
     auditEntry: string;
+    stockEntry: string;
   };
   coexistence: {
     retainedGenerationCount: number;
@@ -448,12 +486,12 @@ export function assertProductionWorkerWranglerConfig(tomlText: string): void {
   }
 }
 
-function assertDualWorkerBoundary(
+function assertCalculatorWorkerBoundary(
   boundary: {
     version?: unknown;
     perWorker?: BGuardWorkerChunkGraph[];
   },
-): { solver: BGuardWorkerChunkGraph; audit: BGuardWorkerChunkGraph } {
+): { solver: BGuardWorkerChunkGraph; audit: BGuardWorkerChunkGraph; stock: BGuardWorkerChunkGraph } {
   if (boundary?.version !== "certified-initial-boundary-v1" || !Array.isArray(boundary.perWorker)) {
     throw new Error("b_guard_production_boundary_invalid");
   }
@@ -466,7 +504,19 @@ function assertDualWorkerBoundary(
   }
   const solver = boundary.perWorker.find((w) => w.source === "src/bGuard/browserWorker.ts");
   const audit = boundary.perWorker.find((w) => w.source === "src/bGuard/browserAuditWorker.ts");
-  if (!solver || !audit) throw new Error("b_guard_production_dual_worker_missing");
+  const stock = boundary.perWorker.find((w) => w.source === "src/bGuard/browserStockWorker.ts");
+  if (!solver || !audit || !stock || !sources.includes("src/worker.ts") || sources.length !== 4 ||
+      new Set([solver.entryFile, audit.entryFile, stock.entryFile]).size !== 3) {
+    throw new Error("b_guard_production_calculator_worker_mismatch");
+  }
+  for (const mod of ["browserStockWorker", "stockRuntimeProtocol", "stockRules", "wasmBackend", "loader"]) {
+    if (!stock.modules.includes(`src/bGuard/${mod}.ts`)) throw new Error(`b_guard_production_stock_module_missing:${mod}`);
+  }
+  for (const mod of stock.modules) {
+    if (/^src\/(?:analytics\/|lib\/(?:runtimeForecast|forecastRead|previewJoint)|bGuard\/(?:browserWorker|controller|workerHandler))/.test(mod)) {
+      throw new Error(`b_guard_production_stock_worker_not_local:${mod}`);
+    }
+  }
 
   for (const mod of REQUIRED_SOLVER_WORKER_MODULES) {
     if (!solver.modules.includes(mod)) {
@@ -481,14 +531,14 @@ function assertDualWorkerBoundary(
       throw new Error(`b_guard_production_audit_module_missing:${mod}`);
     }
   }
-  for (const worker of [solver, audit]) {
+  for (const worker of [solver, audit, stock]) {
     for (const mod of worker.modules) {
       if (/src\/localH14|\.artifacts|fixtureCatalog/.test(mod)) {
         throw new Error(`b_guard_production_forbidden_worker_module:${mod}`);
       }
     }
   }
-  return { solver, audit };
+  return { solver, audit, stock };
 }
 
 function buildProductionHeaders(
@@ -497,7 +547,7 @@ function buildProductionHeaders(
 ): string {
   const immutable = new Set<string>();
   for (const file of packagedFiles) {
-    if (FINGERPRINTED_ASSET_RE.test(file) || CONTENT_ADDRESSED_WASM_RE.test(file)) {
+    if (FINGERPRINTED_ASSET_RE.test(file) || CONTENT_ADDRESSED_WASM_RE.test(file) || ROOT_WASM_RE.test(file)) {
       immutable.add(`/${file}`);
     }
   }
@@ -631,7 +681,7 @@ export async function buildBGuardProduction(options: {
     const boundary = JSON.parse(
       await readFile(join(viteBuildDir, ".vite/certified-boundary.json"), "utf8"),
     ) as { version: string; initialModules: string[]; perWorker: BGuardWorkerChunkGraph[] };
-    const { solver, audit } = assertDualWorkerBoundary(boundary);
+    const { solver, audit, stock } = assertCalculatorWorkerBoundary(boundary);
 
     const emittedAssets = await readdir(join(viteBuildDir, "assets"));
     const orphans = emittedAssets.filter((name) => ORPHAN_RE.test(name)).sort();
@@ -673,7 +723,7 @@ export async function buildBGuardProduction(options: {
       }
     };
     await collectFonts("fonts");
-    if (!baseFiles.includes(solver.entryFile) || !baseFiles.includes(audit.entryFile)) {
+    if (!baseFiles.includes(solver.entryFile) || !baseFiles.includes(audit.entryFile) || !baseFiles.includes(stock.entryFile)) {
       throw new Error("b_guard_production_worker_entry_not_packaged");
     }
 
@@ -853,9 +903,10 @@ export async function buildBGuardProduction(options: {
       workers: {
         solverEntry: solver.entryFile,
         auditEntry: audit.entryFile,
+        stockEntry: stock.entryFile,
       },
       coexistence: {
-        retainedGenerationCount: includeCoexistence ? retention.generations.length : 0,
+        retainedGenerationCount: includeCoexistence ? retainedGenerationCount : 0,
         retainedFileCount: includeCoexistence ? retainedPins.size : 0,
       },
       orphansOmitted: orphans,
@@ -946,7 +997,7 @@ export async function verifyBGuardProductionArtifact(
   assert.deepEqual(
     receipt.coexistence,
     {
-      retainedGenerationCount: includeCoexistence ? retention.generations.length : 0,
+      retainedGenerationCount: includeCoexistence ? retainedGenerationCount : 0,
       retainedFileCount: includeCoexistence ? retainedPins.size : 0,
     },
     "b_guard_production_coexistence_mismatch",
@@ -1036,17 +1087,32 @@ export async function verifyBGuardProductionArtifact(
     "b_guard_production_assetsignore_mismatch",
   );
 
-  // Re-verify dual-worker boundary and chunk inventory.
+  // Re-verify calculator worker boundary and chunk inventory.
   const boundary = JSON.parse(
     Buffer.from(bytesByFile.get(".vite/certified-boundary.json") ?? []).toString("utf8"),
   ) as { version: string; initialModules: string[]; perWorker: BGuardWorkerChunkGraph[] };
-  const { solver, audit } = assertDualWorkerBoundary(boundary);
+  const { solver, audit, stock } = assertCalculatorWorkerBoundary(boundary);
   assert.equal(solver.entryFile, receipt.workers.solverEntry);
   assert.equal(audit.entryFile, receipt.workers.auditEntry);
-  for (const worker of [solver, audit]) {
+  assert.equal(stock.entryFile, receipt.workers.stockEntry);
+  for (const worker of [solver, audit, stock]) {
     for (const chunk of worker.chunks) {
       assert.ok(bytesByFile.get(chunk.file)?.length, `b_guard_production_worker_chunk_missing:${chunk.file}`);
     }
+  }
+  // The inventory path must not need a live publication, and must use the
+  // exact same arithmetic as the signed comparison, even with old files present.
+  for (const worker of [solver, stock]) {
+    const entry = bytesByFile.get(worker.entryFile)?.toString("utf8") ?? "";
+    if (!entry.includes(basename(receipt.bGuardNative.wasmAssetFile)) ||
+        !entry.includes(native.sourceHash) || retainedRelPaths.has(worker.entryFile)) {
+      throw new Error(`b_guard_production_worker_native_mismatch:${worker.entryFile}`);
+    }
+  }
+  if (stock.chunks.length !== 1 || stock.chunks[0]?.file !== stock.entryFile ||
+      stock.chunks[0].imports.length || stock.chunks[0].dynamicImports.length ||
+      bytesByFile.get(stock.entryFile)?.includes("/api/")) {
+    throw new Error("b_guard_production_stock_worker_not_local");
   }
 
   const manifest = JSON.parse(
@@ -1169,7 +1235,7 @@ export async function assertBGuardProductionUploadApproved(
     throw new Error("b_guard_production_receipt_not_from_clean_tree");
   }
   if (
-    receipt.coexistence.retainedGenerationCount !== retention.generations.length ||
+    receipt.coexistence.retainedGenerationCount !== retainedGenerationCount ||
     receipt.coexistence.retainedFileCount !== retainedPins.size
   ) {
     throw new Error("b_guard_production_coexistence_required");
@@ -1215,6 +1281,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       wasmSha256: receipt.bGuardNative.wasmSha256,
       solverWorker: receipt.workers.solverEntry,
       auditWorker: receipt.workers.auditEntry,
+      stockWorker: receipt.workers.stockEntry,
       fileCount: Object.keys(receipt.files).length,
       retainedFiles: receipt.coexistence.retainedFileCount,
       receiptSha256: receipt.receiptSha256,

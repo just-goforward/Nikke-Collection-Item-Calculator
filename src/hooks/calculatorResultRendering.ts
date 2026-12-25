@@ -86,8 +86,20 @@ export function useCalculatorResultRendering({
   const renderResult = useCallback(
     (result: SolverResult, previousAction?: RecommendationAction | null) => {
       latestResultRef.current = result;
+      if (result.inventory && !result.certified) {
+        const { result: recommendation, detail } = result.inventory.views;
+        setResultView(withActionTransition(recommendation, previousAction, actionTransitionIdRef));
+        setDetailView(detail);
+        setValidationView({ ...INITIAL_VALIDATION, disabled: true });
+        return;
+      }
       if (result.certified && result.input) {
         const views = serviceCertifiedViews(result.input, result.certified);
+        const physical = result.inventory?.views.detail;
+        if (physical?.type === "metrics" && views.detail.type === "metrics")
+          views.detail.successProbability = physical.successProbability;
+        if (views.result.type === "recommendation" && result.inventory?.action?.run.noGreatSuccessProbability === 0)
+          views.result.guaranteedGreatSuccess = true;
         setResultView(withActionTransition(views.result, previousAction, actionTransitionIdRef));
         setDetailView(views.detail);
         setValidationView({ ...INITIAL_VALIDATION, disabled: true });

@@ -196,6 +196,12 @@ impl PowerBuilder {
     }
 }
 
+// Inline a common graph only after checking its exact multiplication order.
+pub(super) fn is_fifth(steps: &[PowerStep], output: usize) -> bool {
+    output == 3 && matches!(steps, [_, PowerStep { left: 0, right: 0 },
+        PowerStep { left: 1, right: 0 }, PowerStep { left: 1, right: 2 }])
+}
+
 pub(super) fn evaluate_prepaid(steps: &[PowerStep], base: Complex, values: &mut [Complex]) {
     values[0] = base;
     for (i, step) in steps.iter().enumerate().skip(1) {
@@ -203,13 +209,61 @@ pub(super) fn evaluate_prepaid(steps: &[PowerStep], base: Complex, values: &mut 
     }
 }
 
+// An 80-point forward transform has four radix-two levels over 16
+// radix-five leaves. With support in [0,16], only the first leaf can have
+// a second nonzero input. Preserve the original stage order and roots.
+fn short_z80(input: &[Complex], output: &mut [Complex], roots: &[Complex],
+    ledger: &mut Ledger) -> Result<()> {
+    const fn cost(m: u64) -> u64 { 1 + 5*m + 6*(m-1) }
+    // The other 15 leaves each need one bit reversal and shift, two
+    // additions, and ten scalar writes. Prepay 20 units per leaf.
+    ledger.charge(Forward, 3+53 + 15*20 + 8*cost(5) + 4*cost(10) + 2*cost(20) + cost(40))?;
+    let values: &mut [Complex; 80] = output.try_into().map_err(|_| "joint_source_contract")?;
+    let roots: &[Complex; 80] = roots.try_into().map_err(|_| "joint_source_contract")?;
+    let a = input[0];
+    let b = input[16];
+    let (c1,c2) = (roots[16],roots[32]);
+    let s = b.add(Complex::ZERO);
+    let d = b.sub(Complex::ZERO);
+    let h1 = a.add(s.scale(c1.re)).add(Complex::ZERO.scale(c2.re));
+    let h2 = a.add(s.scale(c2.re)).add(Complex::ZERO.scale(c1.re));
+    let t1 = d.scale(c1.im).add(Complex::ZERO.scale(c2.im)).rotate();
+    let t2 = d.scale(c2.im).sub(Complex::ZERO.scale(c1.im)).rotate();
+    values[..5].copy_from_slice(&[a.add(s).add(Complex::ZERO),h1.add(t1),h2.add(t2),h2.sub(t2),h1.sub(t1)]);
+    for (i, chunk) in values.chunks_exact_mut(5).enumerate().skip(1) {
+        // Original recursive order is four reversed low bits. Adding
+        // zero also gives the original sign for a zero component.
+        let k = i.reverse_bits() >> (usize::BITS-4);
+        chunk.fill(input[k].add(Complex::ZERO));
+    }
+    #[inline(always)]
+    fn pass<const M: usize>(values: &mut [Complex; 80], roots: &[Complex; 80]) {
+        for chunk in values.chunks_exact_mut(2*M) {
+            let (a,b) = chunk.split_at_mut(M);
+            for k in 0..M {
+                let value = if k == 0 { b[k] } else { b[k].times(roots[k * (40/M)]) };
+                b[k] = a[k].sub(value);
+                a[k] = a[k].add(value);
+            }
+        }
+    }
+    pass::<5>(values, roots);
+    pass::<10>(values, roots);
+    pass::<20>(values, roots);
+    pass::<40>(values, roots);
+    Ok(())
+}
+
 // A sparse axis uses at most five terms, hence no more error than a radix-five stage.
-fn sparse_axis(input: &[Complex], output: &mut [Complex], roots: &[Complex], ledger: &mut Ledger) -> Result<()> {
+fn sparse_axis<const SHORT_Z: bool>(input: &[Complex], output: &mut [Complex], roots: &[Complex], ledger: &mut Ledger) -> Result<()> {
     let mut indices = [0usize; 5];
     let mut count = 0;
     for (i, value) in input.iter().enumerate() {
         if value.re == 0.0 && value.im == 0.0 { continue; }
-        if count == 5 { return transform(input, output, roots, false, ledger, Forward); }
+        if count == 5 {
+            if SHORT_Z { return short_z80(input, output, roots, ledger); }
+            return transform(input, output, roots, false, ledger, Forward);
+        }
         indices[count] = i;
         count += 1;
     }
@@ -255,26 +309,37 @@ pub(super) fn forward_half(atoms: &[([u64; 3], u64)], output: &mut [Complex],
         }
         ledger.charge(Conversion, 600)?;
         for x in 0..300 { input[x] = Complex { re: (integers[x] as f64) * (1.0 / 9_223_372_036_854_775_808.0), im: 0.0 }; }
-        sparse_axis(&input, &mut transformed, roots[0], ledger)?;
+        sparse_axis::<false>(&input, &mut transformed, roots[0], ledger)?;
         for x in 0..151 { output[(x * 120 + y) * 80 + z] = transformed[x]; }
         occupied[z] = true;
         start = end;
     }
+    ledger.charge(Forward, 3 * 151 * (80+120))?;
     for z in 0..80 {
         if !occupied[z] { continue; }
         for x in 0..151 {
+            // axis_filter sets the nonzero multiples of UNIT to zero.
+            if x != 0 && x % UNIT[0] == 0 { continue; }
             check()?;
             for y in 0..120 { input[y] = output[(x * 120 + y) * 80 + z]; }
-            sparse_axis(&input[..120], &mut transformed[..120], roots[1], ledger)?;
+            sparse_axis::<false>(&input[..120], &mut transformed[..120], roots[1], ledger)?;
             for y in 0..120 { output[(x * 120 + y) * 80 + z] = transformed[y]; }
         }
     }
+    ledger.charge(Forward, 80)?;
+    let short_z = !occupied[17..].contains(&true);
     for x in 0..151 {
+        if x != 0 && x % UNIT[0] == 0 { continue; }
         for y in 0..120 {
+            if y != 0 && y % UNIT[1] == 0 { continue; }
             check()?;
             let offset = (x * 120 + y) * 80;
             input[..80].copy_from_slice(&output[offset..offset + 80]);
-            sparse_axis(&input[..80], &mut transformed[..80], roots[2], ledger)?;
+            if short_z {
+                sparse_axis::<true>(&input[..80], &mut transformed[..80], roots[2], ledger)?;
+            } else {
+                sparse_axis::<false>(&input[..80], &mut transformed[..80], roots[2], ledger)?;
+            }
             output[offset..offset + 80].copy_from_slice(&transformed[..80]);
         }
     }
@@ -323,4 +388,39 @@ pub(super) fn axis_filter(roots: &[Complex], stock: u64, output: &mut [Complex],
         output[k] = ledger.multiply(sum, roots[(k * residue) % n], Filters)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_forward_transform_matches_all_bits_with_fewer_operations() -> Result<()> {
+        let mut roots = [Complex::ZERO;80];
+        super::super::spectral_roots::fill(&mut roots, &mut Ledger::default())?;
+        let mut seed = 557_317u64;
+        let mut sample = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed as i64) as f64 / 9_223_372_036_854_775_808.0
+        };
+        for n in 0..192 {
+            let mut input=[Complex::ZERO;80];
+            for k in 0..17 {
+                if n < 17 && k != n { continue; }
+                input[k] = Complex { re:sample(), im:sample() };
+                if n % 3 == 0 { input[k].im = 0.; }
+                if n % 5 == 0 { input[k].re = -0.; }
+            }
+            let mut generic=[Complex::ZERO;80];
+            let mut short=[Complex::ZERO;80];
+            let (mut a,mut b)=(Ledger::default(),Ledger::default());
+            transform(&input,&mut generic,&roots,false,&mut a,Forward)?;
+            short_z80(&input,&mut short,&roots,&mut b)?;
+            assert!(a.total > b.total);
+            for (l,r) in generic.iter().zip(&short) {
+                assert_eq!([l.re.to_bits(),l.im.to_bits()],[r.re.to_bits(),r.im.to_bits()]);
+            }
+        }
+        Ok(())
+    }
 }

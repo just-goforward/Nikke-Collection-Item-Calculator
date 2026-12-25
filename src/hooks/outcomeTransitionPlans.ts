@@ -34,13 +34,13 @@ export function prepareRecommendedOutcome(
   currentStockSnapshot: () => Stock,
 ): PreparedOutcome | null {
   if (!latest?.input) return null;
-  const certifiedAction = latest.certified?.action;
-  const best: OutcomeBest | undefined = latest.certified
+  const certifiedAction = latest.certified ? latest.certified.action : latest.inventory?.action;
+  const best: OutcomeBest | undefined = latest.certified || latest.inventory
     ? certifiedAction ? { firstAction: certifiedAction.kit } : undefined
     : latest.possible ? latest.best : undefined;
   if (!best) return null;
   const currentStock = currentStockSnapshot();
-  if (latest.certified && (
+  if ((latest.certified || latest.inventory) && (
     currentStock.blue !== latest.input.stock.blue ||
     currentStock.purple !== latest.input.stock.purple ||
     currentStock.yellow !== latest.input.stock.yellow
@@ -53,7 +53,7 @@ export function prepareRecommendedOutcome(
     currentStock,
     input: latest.input,
     run,
-    ...(physicalParentHash(latest.certified) ? {adaptiveBatch:true} : {}),
+    ...(physicalParentHash(latest.certified) || latest.inventory?.action ? {adaptiveBatch:true} : {}),
     startSnapshot: { ...latest.input.start },
     stockBeforeSnapshot: { ...latest.input.stock },
   };

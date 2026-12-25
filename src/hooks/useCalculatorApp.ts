@@ -312,15 +312,20 @@ export function useCalculatorApp(
     const latest = latestResultRef.current;
     const parent = latest?.certified;
     const parentInputHash = physicalParentHash(parent);
-    if (parentInputHash && (attempt !== null || confirmUnknown)) {
+    const stockReceipt = latest?.inventory;
+    const hasBatch = !!parentInputHash || !!stockReceipt?.action;
+    if (hasBatch && (attempt !== null || confirmUnknown)) {
       const input = latest?.input, stock = calculatorState.stateRef.current.stock;
-      if (!input || !parent?.action || (attempt !== null && (!Number.isInteger(attempt) || attempt < 1 || attempt > parent.action.run.count)) ||
+      const action = parent ? parent.action : stockReceipt?.action;
+      if (!input || !action || (attempt !== null && (!Number.isInteger(attempt) || attempt < 1 || attempt > action.run.count)) ||
           !sameState(currentStateSnapshot(),input.start) || stock.blue !== input.stock.blue ||
           stock.purple !== input.stock.purple || stock.yellow !== input.stock.yellow) return;
     }
-    const settled = outcomeFlow.submitSuccessAttempt(attempt, !!parentInputHash, confirmUnknown);
-    if (settled && parentInputHash) void solveAndRenderInput(settled.nextInput, {
-      ...(!parent?.retainedPhysical ? {parentInputHash} : {}), previousAction:settled.previousAction, failureContext:"outcome",
+    const settled = outcomeFlow.submitSuccessAttempt(attempt, hasBatch, confirmUnknown);
+    if (settled && hasBatch) void solveAndRenderInput(settled.nextInput, {
+      ...(parentInputHash && !parent?.retainedPhysical ? {parentInputHash} : {}),
+      ...(stockReceipt ? {stockParent: {receipt: stockReceipt, transition: "outcome"}} : {}),
+      previousAction:settled.previousAction, failureContext:"outcome",
     });
     return settled;
   }, [calculatorState.stateRef, checkForecastBoundary, currentStateSnapshot, outcomeFlow.submitSuccessAttempt, ownsRenderedOutcome, solveAndRenderInput]);
@@ -387,5 +392,12 @@ export function useCalculatorApp(
       if (pendingStatsEventRef.current === pendingStatsEvent && inputRevisionRef.current === revision)
         confirmCorrectionAttempt(pendingStatsEvent, checked ? correctionResolution.successAttempt : null);
     } } : undefined;
-  return { ...model, correctionReport };
+  const lockStockChoice = () => {
+    const receipt = latestResultRef.current?.inventory;
+    if (!receipt) return true;
+    if (!receipt.action || resultView.type !== "recommendation" ||
+        receipt.action.kit !== resultView.kit || receipt.action.run.count !== resultView.count) return false;
+    return receipt.lock();
+  };
+  return { ...model, correctionReport, lockStockChoice };
 }

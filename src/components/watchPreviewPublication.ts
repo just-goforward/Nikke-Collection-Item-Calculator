@@ -1,4 +1,5 @@
 import type { PreviewInvalidation, PreviewReader } from '../lib/previewCalendar';
+import { forecastHold, stockFirst } from "../lib/forecastBackoff";
 
 export type PublicationView<T> =
   | { status: 'checking' | 'unavailable'; value: null }
@@ -25,7 +26,8 @@ export function watchPreviewPublication<T>(load: () => Promise<PreviewReader<T>>
   };
   const refresh = async () => {
     if (disposed || active || !visible()) return;
-    const controller = active = new AbortController();
+    const controller = new AbortController();
+    active = controller;
     const timeout = window.setTimeout(() => controller.abort(), 5000);
     let delay = 15_000;
     updating();
@@ -59,7 +61,8 @@ export function watchPreviewPublication<T>(load: () => Promise<PreviewReader<T>>
           if (view.status === 'updating') return;
           updating();
         } else withdraw();
-        if (!active) schedule(0);
+        if (!active && (!stockFirst || reason === "superseded")) schedule(0);
+        else if (stockFirst && reason === "unavailable") window.clearTimeout(poll);
       };
       const unsubscribe = observe?.(invalidate);
       registering = false;
@@ -89,7 +92,10 @@ export function watchPreviewPublication<T>(load: () => Promise<PreviewReader<T>>
       }
     } finally {
       window.clearTimeout(timeout);
-      if (controller === active) { active = null; schedule(delay); }
+      if (controller === active) {
+        active = null;
+        if (!stockFirst || view.status !== "unavailable" || delay === 0) schedule(delay);
+      }
     }
   };
   const stopRead = () => {
@@ -100,6 +106,7 @@ export function watchPreviewPublication<T>(load: () => Promise<PreviewReader<T>>
   };
   const visibility = () => {
     stopRead();
+    if (stockFirst && visible()) forecastHold.resume();
     publish({ status: visible() ? 'checking' : 'unavailable', value: null });
     void refresh();
   };

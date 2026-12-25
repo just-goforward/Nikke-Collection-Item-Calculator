@@ -56,7 +56,9 @@ function charge(category: keyof SpectralHostWork, count = 1): void {
   if (!activeWork) return;
   if (count > remainingWork) throw new BoundWorkLimit();
   remainingWork -= count;
-  activeWork[category] += count;
+  if (category === "hostScalarOps") activeWork.hostScalarOps += count;
+  else if (category === "hostIntegerOps") activeWork.hostIntegerOps += count;
+  else activeWork.hostStateVisits += count;
 }
 function up(x: number): number {
   // A rounded operation and its nextafter enclosure, including one logical
@@ -108,23 +110,35 @@ export type SpectralDateBound = { window: Triple; sourceL1Upper: number };
  * count-state model rather than assuming independent slots or using a cached
  * producer distribution. Removed classes reenter the pool on each reroll. */
 function dispatchModels(cohortCount: number, check: () => void): Raw[][] {
-  let kept = new Map<string, Board>();
-  kept.set("0", { counts: DISPATCH_CLASSES.map(() => 0), mass: 1 });
+  // Four dispatch slots give digits in [0,4]. A raw axis contains at
+  // most four one-slot rewards. Only the Map keys change: keep the original
+  // insertion order and directed-rounding steps, including on rerolls.
+  const places = DISPATCH_CLASSES.map((_, i) => 5 ** i);
+  const radix = 1 + 4 * Math.max(...DISPATCH_CLASSES.flatMap(cls => [...cls.raw]));
+  if (!Number.isSafeInteger(5 ** places.length) || !Number.isSafeInteger(radix ** 5))
+    throw new Error("joint_dispatch_key_width");
+  let kept = new Map<number, Board>();
+  kept.set(0, { counts: DISPATCH_CLASSES.map(() => 0), mass: 1 });
   const result: Raw[][] = [];
-  const merge = (map: Map<string, Board>, counts: number[], mass: number) => {
-    const key = counts.join(",");
+  const merge = (map: Map<number, Board>, key: number, counts: number[], mass: number, add = -1) => {
     const old = map.get(key);
     if (old) old.mass = plus(old.mass, mass);
-    else map.set(key, { counts, mass });
+    else {
+      if (add >= 0) {
+        counts = counts.slice();
+        counts[add] = counts[add]! + 1;
+      }
+      map.set(key, { counts, mass });
+    }
   };
   for (let c = 0; c < cohortCount; c++) {
-    const buckets = Array.from({ length: 5 }, () => new Map<string, Board>());
-    for (const row of kept.values()) {
+    const buckets = Array.from({ length: 5 }, () => new Map<number, Board>());
+    for (const [key, row] of kept) {
       charge("hostScalarOps", row.counts.length);
-      merge(buckets[row.counts.reduce((a, b) => a + b, 0)]!, row.counts, row.mass);
+      buckets[row.counts.reduce((a, b) => a + b, 0)]!.set(key, row);
     }
     for (let size = 0; size < 4; size++) {
-      for (const row of buckets[size]!.values()) {
+      for (const [key, row] of buckets[size]!) {
         check();
         let total = 0;
         for (let i = 0; i < DISPATCH_CLASSES.length; i++) { charge("hostScalarOps", 3); total += (4 - row.counts[i]!) * DISPATCH_CLASSES[i]!.weight; }
@@ -133,14 +147,13 @@ function dispatchModels(cohortCount: number, check: () => void): Raw[][] {
           charge("hostScalarOps");
           const available = 4 - row.counts[i]!;
           if (!available) continue;
-          const counts = row.counts.slice();
           charge("hostScalarOps", 3); // count increment, bucket increment, numerator multiplication
-          counts[i] = counts[i]! + 1;
-          merge(buckets[size + 1]!, counts, times(row.mass, up(available * DISPATCH_CLASSES[i]!.weight / total)));
+          merge(buckets[size + 1]!, key + places[i]!, row.counts,
+            times(row.mass, up(available * DISPATCH_CLASSES[i]!.weight / total)), i);
         }
       }
     }
-    const raw = new Map<string, Raw>();
+    const raw = new Map<number, Raw>();
     kept = new Map();
     for (const row of buckets[4]!.values()) {
       check();
@@ -151,11 +164,14 @@ function dispatchModels(cohortCount: number, check: () => void): Raw[][] {
         if (!count) continue;
         for (let k = 0; k < 5; k++) { charge("hostScalarOps", 2); pieces[k] = pieces[k]! + count * DISPATCH_CLASSES[i]!.raw[k]!; }
       }
-      const key = pieces.join(",");
+      const key = pieces.reduce((v,x) => v * radix + x, 0);
       const old = raw.get(key);
       if (old) old.mass = plus(old.mass, row.mass);
       else raw.set(key, { raw: pieces, mass: row.mass });
-      if (c + 1 < cohortCount) merge(kept, row.counts.map((n, i) => DISPATCH_CLASSES[i]!.keep ? n : 0), row.mass);
+      if (c + 1 < cohortCount) {
+        const counts = row.counts.map((n, i) => DISPATCH_CLASSES[i]!.keep ? n : 0);
+        merge(kept, counts.reduce((k, n, i) => k + n * places[i]!, 0), counts, row.mass);
+      }
     }
     result.push([...raw.values()]);
   }

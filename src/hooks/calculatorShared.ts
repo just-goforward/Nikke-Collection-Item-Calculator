@@ -87,6 +87,8 @@ type SolverCandidate = {
 };
 
 export type SolverResult = {
+  /** The inventory result never serves as a signed forecast or an online price parent. */
+  inventory?: import("./stockTypes").StockReceipt;
   /** Native service-certified lane; legacy possible/best/stats are deliberately absent. */
   certified?: ServiceCertifiedResult;
   terminal?: boolean;

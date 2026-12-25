@@ -8,7 +8,7 @@ import type { ServiceH14Admission } from '../serviceH14/admission.ts';
 import { CurrentBatchContractError } from '../serviceH14/fusedEndpoint.ts';
 import type { AdaptiveDecision } from '../serviceH14/types.ts';
 import type { ServiceH14WorkBudget } from '../serviceH14/workBudget.ts';
-import { bGuardAdaptiveDecision, bGuardAdaptivePrefixDecision, isCertifiedEarlyAdaptive } from './adaptiveDecision.ts';
+import { bGuardAdaptiveDecision, bGuardAdaptivePrefixDecision, isCertifiedEarlyAdaptive, type BGuardShiftMemo } from './adaptiveDecision.ts';
 import { bGuardClaimRequired } from './binding.ts';
 import { compute1DMarginalBounds, evaluateZeroDistributionCertification } from './earlyCertification.ts';
 import {
@@ -117,6 +117,7 @@ export async function runBGuardRequest(request: BGuardRequest, admission: Servic
         const sid = encode(input.grade, input.level, input.exp);
         const portable = request.portableTollReady === true && !!admission.portableToll;
         const exchangeCache = new Map<number, number>();
+        const shiftMemo: BGuardShiftMemo = {};
         const rescueCache = new Map<string, RescueLowerWitness | null>();
         const adaptiveCtx: BGuardAdaptiveContext = {
           input, admission, budget: evidenceBudgetView(budget), usePortable: portable, exchangeCache, rescueCache,
@@ -136,7 +137,7 @@ export async function runBGuardRequest(request: BGuardRequest, admission: Servic
         if (!d0Early) {
           const d0Bound: BGuardEarlyCertification = { kind: 'adaptive_d0_bound', certifiedThrough: 0 };
           const boundAdaptive = bGuardAdaptiveDecision(input, admission, records, current, adaptiveCtx.budget, {
-            early: d0Bound, usePortable: portable, exchangeCache, rescueCache,
+            early: d0Bound, probe: true, usePortable: portable, exchangeCache, rescueCache, shiftMemo,
           });
           const boundCertified = isCertifiedEarlyAdaptive(boundAdaptive, current);
           const boundBatchFull = boundCertified && (
@@ -154,7 +155,7 @@ export async function runBGuardRequest(request: BGuardRequest, admission: Servic
                 kind: 'marginal_1d_envelope', certifiedThrough: 0, futurePBounds: marginalBounds,
               };
               const envAdaptive = bGuardAdaptiveDecision(input, admission, records, current, adaptiveCtx.budget, {
-                early: envelope, usePortable: portable, exchangeCache, rescueCache,
+                early: envelope, probe: true, usePortable: portable, exchangeCache, rescueCache,
               });
               if (envAdaptive !== undefined) {
                 if (isCertifiedEarlyAdaptive(envAdaptive, current)) {
@@ -195,7 +196,7 @@ export async function runBGuardRequest(request: BGuardRequest, admission: Servic
                 (records.length === 15 || result.earlyCertification !== undefined)) {
               output.status = 'complete';
               const finalAdaptive = bGuardAdaptiveDecision(input, admission, records, current, evidenceBudgetView(budget), {
-                early: result.earlyCertification, usePortable: portable, exchangeCache, rescueCache,
+                early: result.earlyCertification, usePortable: portable, exchangeCache, rescueCache, shiftMemo,
               });
               if (finalAdaptive) {
                 output.adaptive = finalAdaptive;
