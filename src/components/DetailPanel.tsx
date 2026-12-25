@@ -405,12 +405,14 @@ function CandidateReason({
   );
 }
 
-function DetailMetricGrid({ view, loading, showWaiting }: {
+function DetailMetricGrid({ view, loading, showWaiting, onRecalculate }: {
   view: DetailView; loading: boolean; showWaiting: boolean;
+  onRecalculate?: (() => void) | undefined;
 }) {
   const { t } = useI18n();
   const probabilityLabel = t("detail.sr15Probability");
   const notice = !loading && view.stockNotice;
+  const restart = notice && notice.status === "basis" ? onRecalculate : undefined;
   const timing = !loading && view.type === "metrics" ? view.previewEvidence?.kitTiming : undefined;
   const missing = !loading && view.type === "metrics" && view.previewEvidence?.legacyD0
     ? view.previewEvidence.supplyStatus : undefined;
@@ -470,9 +472,10 @@ function DetailMetricGrid({ view, loading, showWaiting }: {
             {t(notice.certain && (notice.status === "expired" || notice.status === "unavailable")
               ? "detail.stock.certain" : `detail.stock.${notice.status}`)}
           </p>
-          {notice.retry && <button type="button" data-stock-retry=""
+          {(restart || notice.retry) && <button type="button"
+            data-stock-retry={restart ? undefined : ""} data-stock-recalculate={restart ? "" : undefined}
             className="min-h-10 rounded-control border border-border bg-surface-strong px-3 py-2 font-semibold text-text-strong hover:underline focus-visible:outline-2"
-            onClick={notice.retry}>{t("detail.stock.retry")}</button>}
+            onClick={restart ?? notice.retry}>{t(restart ? "detail.stock.recalculate" : "detail.stock.retry")}</button>}
         </div>
       )}
       {showWaiting && adaptiveShell && missing && (
@@ -487,8 +490,9 @@ function DetailMetricGrid({ view, loading, showWaiting }: {
   );
 }
 
-export function PreviewDetailPanel({ view, showSolverBackend, showWaiting=true }: {
+export function PreviewDetailPanel({ view, showSolverBackend, showWaiting=true, onRecalculate }: {
   view: DetailView; showSolverBackend: boolean; showWaiting?:boolean;
+  onRecalculate?: (() => void) | undefined;
 }) {
   const { t } = useI18n();
   const titleId = useId();
@@ -500,7 +504,7 @@ export function PreviewDetailPanel({ view, showSolverBackend, showWaiting=true }
       </div>
       <div id="detailBox" className={classes.detailBody}>
         <div className={classes.resultContent}>
-          <DetailMetricGrid view={view} loading={false} showWaiting={showWaiting} />
+          <DetailMetricGrid view={view} loading={false} showWaiting={showWaiting} onRecalculate={onRecalculate} />
         </div>
       </div>
     </section>

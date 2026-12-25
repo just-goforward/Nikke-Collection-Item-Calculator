@@ -1,7 +1,7 @@
 // The installed Stage U binding remains unchanged. It identifies the receiver, not an
 // operator-configurable allowlist; changing either enrollment requires a new module.
 export const deployedBuild = '670227ca951c6390ec4bfc94705f645378720de51edab254bafa3e5ec3a5f951';
-export const candidateBuild = '4bf5ea0c45cf8733130790d0248f4f77ccf49b0075160fbf98ae8ba06954a7c4';
+export const candidateBuild = 'cd1bef10f04ffbdf063827fbeebda9c2e4661dd51964e2a3ed971b15688d9174';
 
 export function acceptsPublicBuild(binding: string, build: unknown): build is typeof deployedBuild | typeof candidateBuild {
   return binding === deployedBuild && (build === deployedBuild || build === candidateBuild);

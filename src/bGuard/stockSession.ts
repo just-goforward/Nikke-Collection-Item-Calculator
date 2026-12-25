@@ -31,7 +31,7 @@ const ended = () => new PreviewSourceError("admission", "expired");
 export function createStockSession() {
   let client: ServiceCertifiedAdapter | undefined;
   let admission: Admission | undefined;
-  let previous: { receipt: StockReceipt; batch: Batch; parentHash?: string } | undefined;
+  let previous: { receipt: StockReceipt; batch: Batch; restartOnRepeat: boolean; parentHash?: string } | undefined;
   let paused = false;
   let retiredPrices = false;
   let stop: (() => void) | undefined;
@@ -51,7 +51,11 @@ export function createStockSession() {
     previous = undefined;
     if (parent && (!last || parent.receipt !== last.receipt))
       throw new PreviewCalculationError("binding", "physical-parent");
-    const basis = parent && last ? nextBasis(last.batch, input, parent.transition) : pieces(input);
+    const inherited = parent && last ? nextBasis(last.batch, input, parent.transition) : undefined;
+    // Only a manual repeat can start over after an inventory conflict. An
+    // outcome or conversion must still follow the batch the player actually used.
+    const restart = parent?.transition === "repeat" && last?.restartOnRepeat;
+    const basis = inherited && !restart ? inherited : pieces(input);
     let nextParent = plan.parentHash ?? (parent?.transition === "outcome" ? last?.parentHash : undefined);
     const duration = serviceH14DeadlineMs(input.start);
     const left = () => duration - Math.max(performance.now() - plan.start, Date.now() - plan.wall);
@@ -75,7 +79,7 @@ export function createStockSession() {
       clearTimeout(expiry);
       detachLease?.();
       detachLease = undefined;
-      if (checking && (!lease || !locked)) paused = true;
+      // Editing inputs invalidates this request. Only failures and server holds pause later requests.
       if (checking) client?.invalidateSolve();
       checking = false;
       admission = undefined;
@@ -118,6 +122,9 @@ export function createStockSession() {
         if (show) publish();
         return;
       }
+      // A manual retry has cleared the previous failure. Cancelling this new
+      // request must not resurrect it. A new failure below will pause again.
+      paused = false;
       checking = true;
       const id = ++epoch;
       clearTimeout(expiry);
@@ -210,9 +217,10 @@ export function createStockSession() {
         if (
           basis.some((v, k) => v !== pieces(input)[k]) &&
           (output.current.kit !== local.kit || output.current.uses !== local.uses)
-        )
-          throw new Error("stock_basis_changed");
-        paused = false;
+        ) {
+          status = "basis";
+          return;
+        }
         online = comparison;
         proof.userRequestedDecision = true;
         const dropTimed = rootCandidate ? undefined : runtimeForecast.observeLease(scheduleExpiry);
@@ -237,7 +245,7 @@ export function createStockSession() {
           if (!valid(id)) return;
           checking = false;
           admission = undefined;
-          if (!online) deferRetry();
+          if (!online && status !== "basis") deferRetry();
           if (show) publish();
         });
     };
@@ -256,8 +264,10 @@ export function createStockSession() {
       }
       expiry = setTimeout(scheduleExpiry, Math.ceil(rest));
     }
+    const canRetry = () =>
+      !checking && !locked && !online && !retiredPrices && status !== "delayed" && status !== "basis";
     const retry = () => {
-      if (!owns() || locked || online || checking || retiredPrices || document.hidden) return;
+      if (!owns() || !canRetry() || document.hidden) return;
       forecastHold.resume();
       attempt({ start: performance.now(), wall: Date.now() });
     };
@@ -302,13 +312,7 @@ export function createStockSession() {
       const action = locked ? selected : online ? online.result.certified.action : retiredPrices ? null : choice;
       const receipt: StockReceipt = {
         action,
-        views: inventoryViews(
-          input,
-          current,
-          action,
-          status,
-          !checking && !locked && !online && !retiredPrices && status !== "delayed" ? retry : undefined,
-        ),
+        views: inventoryViews(input, current, action, status, canRetry() ? retry : undefined),
         lock() {
           if (!owns() || !receipt.action || previous?.receipt !== receipt) return false;
           if (locked) return true;
@@ -332,6 +336,7 @@ export function createStockSession() {
       previous = {
         receipt,
         batch: { input, basis, action },
+        restartOnRepeat: status === "basis",
         ...(selectedParent ? { parentHash: selectedParent } : {}),
       };
       return { ...(online?.result ?? {}), input, inventory: receipt };

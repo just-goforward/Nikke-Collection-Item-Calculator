@@ -354,9 +354,11 @@ function useRetryableDetailPanel() {
 export function DetailPanelRegion({
   calculator,
   showSolverBackend,
+  onRecalculate,
 }: {
   calculator: CalculatorApp;
   showSolverBackend: boolean;
+  onRecalculate?: (() => void) | undefined;
 }) {
   const { actions, detailView } = calculator;
   const { component: DetailPanelComponent, retry: retryDetailPanel } = useRetryableDetailPanel();
@@ -368,7 +370,8 @@ export function DetailPanelRegion({
     if ((!visible.previewEvidence && !visible.stockNotice) || (!retained && !calculator.stockPanel.history && (loading || calculator.inputLocked ||
         calculator.loading.active || calculator.stockPanel.isStale))) return null;
     return <>
-      <PreviewDetailPanel view={visible} showSolverBackend={showSolverBackend} showWaiting />
+      <PreviewDetailPanel view={visible} showSolverBackend={showSolverBackend} showWaiting
+        onRecalculate={retained || calculator.stockPanel.history ? undefined : onRecalculate} />
       {visible.previewEvidence && <PreviewRunEvidence evidence={visible.previewEvidence} />}
       {!rootCandidate && visible.previewTimedSupply !== undefined && <PreviewSupply supply={!rootCandidate && visible.previewTimedSupply} />}
     </>;
@@ -739,7 +742,11 @@ export function AppLayout({
             onRetryCalculation={handlers.onCalculate}
             onPendingOutcomeChange={onPendingOutcomeChange}
           />
-          <DetailPanelRegion calculator={calculator} showSolverBackend={statsMode === "staging"} />
+          <DetailPanelRegion
+            calculator={calculator}
+            showSolverBackend={statsMode === "staging"}
+            onRecalculate={pendingOutcome || calculator.solvePanel.calculateDisabled ? undefined : handlers.onCalculate}
+          />
         </>
       }
       stateFeedback={calculator.stateFeedback}

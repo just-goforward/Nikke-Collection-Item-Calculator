@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import { test, vi } from "vitest";
 import { I18nProvider } from "../i18n/locale";
-import type { DetailView, KitTiming } from "../ui-types";
+import type { DetailView, KitTiming, StockNotice } from "../ui-types";
 import WaitingMetric from "./WaitingMetric";
 import { PreviewDetailPanel } from "./DetailPanel";
 import RecommendationContent from "./RecommendationContent";
@@ -25,6 +25,23 @@ function view(kitTiming: KitTiming): Extract<DetailView, { type: "metrics" }> {
 const show = (detail: DetailView, loading = false) => renderToStaticMarkup(
   <I18nProvider><WaitingMetric view={detail} loading={loading} /></I18nProvider>,
 );
+
+test("a different inventory basis offers a fresh calculation only on the active result", () => {
+  const render = (stockNotice: StockNotice, active = true) => renderToStaticMarkup(
+    <I18nProvider><PreviewDetailPanel
+      view={{ type: "metrics", successProbability: "100%", greatSuccessProbability: null,
+        candidates: [], monteCarloRuns: 0, solverLabel: "Certified Rust/WASM", stockNotice }}
+      showSolverBackend={false} onRecalculate={active ? vi.fn() : undefined} /></I18nProvider>,
+  );
+  const basis = { status: "basis", certain: true } as const;
+  const active = render(basis);
+  assert.match(active, /강화를 시작할 때의 재고.*data-stock-recalculate.*남은 키트로 다시 계산/);
+  assert.doesNotMatch(active, /data-stock-retry|예보 다시 확인/);
+  assert.doesNotMatch(render(basis, false), /data-stock-recalculate|data-stock-retry/);
+  const offline = render({ status: "unavailable", certain: true, retry: vi.fn() });
+  assert.match(offline, /data-stock-retry.*예보 다시 확인/);
+  assert.doesNotMatch(offline, /data-stock-recalculate|남은 키트로 다시 계산/);
+});
 
 test("only a confirmed supply time gets a clock, including the KST year boundary", () => {
   const verified = view({ kind: "recheck", arrival: at });
