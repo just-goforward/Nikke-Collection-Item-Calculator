@@ -1,6 +1,7 @@
 import { adaptiveShell } from "../lib/rootCandidate";
 import type { KeyboardEvent, ReactNode } from "react";
 import { useRef } from "react";
+import { flushSync } from "react-dom";
 
 import { useAnimatedStateProgress } from "../hooks/useAnimatedStateProgress";
 import { useI18n } from "../i18n/locale";
@@ -371,8 +372,19 @@ function MobileCalculateActionBar({
         }`}
         type="button"
         disabled={calculateDisabled || loading.active}
-        onPointerDown={commitFocusedInput}
-        onClick={onCalculate}
+        // Hiding the keyboard on pointerdown can move a level button under the pending tap.
+        // Keep the field focused through the compatibility mouse event as well.
+        onMouseDown={(event) => {
+          if (event.button === 0 && document.activeElement instanceof HTMLInputElement) {
+            event.preventDefault();
+          }
+        }}
+        onClick={(event) => {
+          const button = event.currentTarget;
+          // Blur normalizes experience and out-of-range stock before collectInput reads them.
+          flushSync(commitFocusedInput);
+          if (button.isConnected && !button.disabled) onCalculate();
+        }}
       >
         <AlignedText alignmentRole="action" className="gap-2">
           {calculateLabel}

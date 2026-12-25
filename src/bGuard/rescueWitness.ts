@@ -8,6 +8,8 @@ import {
   plusHi, plusLo, reachableMask, timesLo,
 } from './earlyCertification.ts';
 
+import { bandSpend, yellowLimit } from './reachableStock.ts';
+
 const MAX_RESCUE_SUPPLY_CELLS = 32_768;
 const MAX_RESCUE_STOCK_CELLS = 32_768;
 const MARGINAL_WORKSPACE_BYTES = 512 * 1024;
@@ -292,11 +294,16 @@ export function computeRescueLowerWitness(
         break;
       }
 
-      for (let i0 = 0; i0 <= u0Max; i0++) {
+      // This sweep starts with a fixed balance. The fresh-supply sweep
+      // above deliberately keeps every cell, since rescue can start anywhere.
+      const { blue, purple, groups } = bandSpend(sid, s);
+      const blueLimit = u0Max - blue, purpleLimit = u1Max - purple;
+      for (let i0 = 0; i0 <= blueLimit; i0++) {
         const base0 = i0 * stockS1;
-        for (let i1 = 0; i1 <= u1Max; i1++) {
+        for (let i1 = 0; i1 <= purpleLimit; i1++) {
           const base1 = base0 + i1 * stockS2;
-          for (let i2 = 0; i2 <= u2Max; i2++) {
+          const last = yellowLimit(groups, blueLimit - i0, purpleLimit - i1, u2Max);
+          for (let i2 = 0; i2 <= last; i2++) {
             const idx = base1 + i2;
             let best = floorR;
             if (i0 > 0) {

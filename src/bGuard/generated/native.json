@@ -6,7 +6,7 @@
   "abi": {
     "base": 2
   },
-  "sourceHash": "0e34d63a123ccb2da97d3d5bee36f6ddc8392ce6cbd66c4113718f24d0c5e11a",
+  "sourceHash": "42682ac470cb08881999d1304a35ed9a0e972d7177573819320861eb8a968d6f",
   "sources": [
     {
       "path": "rust/b-guard/Cargo.lock",
@@ -46,7 +46,19 @@
     },
     {
       "path": "rust/b-guard/src/h14/joint_source.rs",
-      "sha256": "2674fc064900e5ce6982e8ef4379f66866ea15bf1ec9c9f99afa47f28007fd2b"
+      "sha256": "e8cdb1f40c303ef0a09b7ec30369c10169828190d9c06c9323d69551e17720aa"
+    },
+    {
+      "path": "rust/b-guard/src/h14/joint_source/daily.rs",
+      "sha256": "c759a00cf362db775204bbbf88ace37ef0d56385aea8e53792a6fee308905491"
+    },
+    {
+      "path": "rust/b-guard/src/h14/joint_source/daily/tests.rs",
+      "sha256": "630e8729487cbb1b582da0c061dcad2cc05dcc48306c063fb344faab7f10e6f7"
+    },
+    {
+      "path": "rust/b-guard/src/h14/joint_source/tests.rs",
+      "sha256": "81c5edb5dcbb6960887f4c576d225385a866919287a9f3eff3552a2907039d32"
     },
     {
       "path": "rust/b-guard/src/h14/mod.rs",
@@ -54,7 +66,11 @@
     },
     {
       "path": "rust/b-guard/src/h14/prob_solver.rs",
-      "sha256": "45d33ab7682a4c9d389031750c1c9b5f7bf111d08e52f284d699c16209475faf"
+      "sha256": "2de8c34c699b11c3e50042df3b4d1b227eaa6c03175b67045c94c1253a4e6928"
+    },
+    {
+      "path": "rust/b-guard/src/h14/prob_solver/rows.rs",
+      "sha256": "472401d9414a8ff884da241d13a5e283a30265094b4c0fbac96c11c1d1364caa"
     },
     {
       "path": "rust/b-guard/src/h14/prob_solver/tests.rs",
@@ -62,7 +78,7 @@
     },
     {
       "path": "rust/b-guard/src/h14/spectral.rs",
-      "sha256": "d0cadad3b1726b64530e33e775dac971dbeb2f756379e25ff68908892fdcc708"
+      "sha256": "a1ed1353aa59d465a87c1364b0dc8b71d9e7f5df0b40367fa88aab4787322a95"
     },
     {
       "path": "rust/b-guard/src/h14/spectral_roots.rs",
@@ -70,11 +86,15 @@
     },
     {
       "path": "rust/b-guard/src/h14/supply.rs",
-      "sha256": "2ccad51e48d9d1064a6a0b1b9ca0f592b68767b2a055ba94bd64e85be2171802"
+      "sha256": "c618daa0a55e64d60852d228b738ed6e79f6d2ec671d4530b5db42e7574313cd"
     },
     {
       "path": "rust/b-guard/src/h14/supply/convolve_grouping.rs",
       "sha256": "23b2f789be9662391fbb77e0b69f1251e37377d0c56e290f817563166b8be148"
+    },
+    {
+      "path": "rust/b-guard/src/h14/supply/dispatch_integer.rs",
+      "sha256": "ac945f0be4bd3acbd4325685c547b3c84ce49e2f35bd0331f735f6f61c6b6789"
     },
     {
       "path": "rust/b-guard/src/h14/supply/rates.rs",
@@ -86,7 +106,7 @@
     },
     {
       "path": "rust/b-guard/src/lib.rs",
-      "sha256": "c7140bf2b5e79ecb8ec815faca47e7b9e2159940cc5e98a988b3b09a824d8d4b"
+      "sha256": "c236bb773c472004c3b168e382e6c3b0f73edd5ac9c0cee884b1d3bdadf653cb"
     },
     {
       "path": "rust/b-guard/src/main.rs",
@@ -94,11 +114,11 @@
     },
     {
       "path": "rust/b-guard/src/policy.rs",
-      "sha256": "cc53f1c1bc0279d6b4cacca3fcf19c149da60c2d5f51060819bbab0e2e7415ce"
+      "sha256": "0062500eb53955bcd8e11f88f7d7fe506bc4b8f20674de5717f9409d29511806"
     },
     {
       "path": "rust/b-guard/src/policy/checkpoint.rs",
-      "sha256": "179eb1698317b34fbd244eeafb28c04a7f326dc308966135abd4fbfcbd34ccbc"
+      "sha256": "7c1b60e378b13ff0f0e9b73ad1eb401f2f8ed2714b08e408ab56f2ec4171d191"
     },
     {
       "path": "rust/b-guard/src/policy/rank_table.rs",
@@ -106,7 +126,7 @@
     },
     {
       "path": "rust/b-guard/src/prices.rs",
-      "sha256": "90575dedb1cd21dcb50b297601abf5d07ca49323c2133aa27fb8b9ebd5b6f3fa"
+      "sha256": "a09ed44427a633ca29e83716691d41472f188ca65015a64e79fe8da5204fe971"
     },
     {
       "path": "rust/b-guard/src/primary.rs",
@@ -138,9 +158,9 @@
     }
   ],
   "wasm": {
-    "sha256": "5b12cd771b9d401cbecfb47eb9db34be700a6d7e354266a8b295bd849a23dc00",
-    "byteLength": 1151281,
-    "relativePath": "./b-guard-5b12cd771b9d401cbecfb47eb9db34be700a6d7e354266a8b295bd849a23dc00.wasm"
+    "sha256": "a037457369cab2d3a3503219f2b4c4c0a09245a3adbd05aa8f39d67603de5ff5",
+    "byteLength": 1299393,
+    "relativePath": "./b-guard-a037457369cab2d3a3503219f2b4c4c0a09245a3adbd05aa8f39d67603de5ff5.wasm"
   },
   "toolchain": {
     "rust": "1.100.1",

@@ -6,6 +6,7 @@ use serde_json::Value as Json;
 use std::{collections::HashMap, rc::Rc};
 
 mod convolve_grouping;
+mod dispatch_integer;
 mod rates;
 mod v3_gate;
 
@@ -354,7 +355,11 @@ impl Supply {
         } else if id == "box-ii-v1" {
             self.boxes(0, 1)?
         } else if id == "dispatch-board-v1" {
-            self.dispatch(cohort)?
+            if self.meter.is_some() && dispatch_integer::supported(&self.model.classes, cohort) {
+                self.dispatch_integer(cohort)?
+            } else {
+                self.dispatch(cohort)?
+            }
         } else if let Some(raw) = id.strip_prefix("deterministic:") {
             let mut parts = raw.split(',');
             let mut pieces = [0; 3];

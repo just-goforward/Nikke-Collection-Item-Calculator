@@ -29,18 +29,8 @@ impl Hasher for PageHash {
     }
 }
 
-#[derive(Default)]
-struct Page {
-    occupied: u64,
-    exact: u64,
-    cells: Vec<f64>,
-}
-impl Page {
-    fn rank(&self, bit: u64) -> usize { (self.occupied & (bit - 1)).count_ones() as usize }
-    fn get(&self, bit: u64) -> Option<Cell> {
-        (self.occupied & bit != 0).then(|| (self.cells[self.rank(bit)], self.exact & bit != 0))
-    }
-}
+mod rows;
+use rows::Page;
 
 struct Errors { relative: f64, lower: f64, upper: f64, absolute: f64 }
 impl Errors {
@@ -88,7 +78,7 @@ pub(super) struct ProbSolver {
     max: Units,
     layout: Vec<Units>,
     errors: Errors,
-    pages: Table<Page>,
+    pages: Vec<Vec<Page>>,
     cell_bytes: usize,
     memo: Table<Exact>,
     powers: Vec<BigUint>,
@@ -125,7 +115,7 @@ impl ProbSolver {
             ..Stats::default()
         };
         Ok(Self {
-            sid, max, layout, errors, stats, pages: Table::default(), cell_bytes: 0,
+            sid, max, layout, errors, stats, pages: Vec::new(), cell_bytes: 0,
             memo: Table::default(), powers: Vec::new(), visits: 0, deadline: f64::MAX,
             current_request: (sid, [0; 3], 0),
         })
@@ -133,28 +123,6 @@ impl ProbSolver {
     fn key(&self, s: usize, [b, p, y]: Units) -> usize {
         let [offset, bs, ps] = self.layout[s];
         offset + b * bs + p * ps + y
-    }
-    fn store(&mut self, key: usize, cell: Cell) -> Result<Cell> {
-        let bit = 1u64 << (key & 63);
-        let index = key >> 6;
-        let page = if let Some(page) = self.pages.get_mut(&index) {
-            page
-        } else {
-            if self.pages.len() == self.pages.capacity() {
-                reserve(&mut self.memo, || self.pages.try_reserve(1))?;
-            }
-            self.pages.entry(index).or_default()
-        };
-        let old = page.cells.capacity();
-        if page.cells.len() == old {
-            reserve(&mut self.memo, || page.cells.try_reserve_exact(4))?;
-            self.cell_bytes += (page.cells.capacity() - old) * size_of::<f64>();
-        }
-        page.cells.insert(page.rank(bit), cell.0);
-        page.occupied |= bit;
-        if cell.1 { page.exact |= bit; }
-        self.stats.endpoint_states += 1;
-        Ok(cell)
     }
     fn base(s: usize, raw: Units) -> std::result::Result<Units, bool> {
         if s == TERMINAL || game::certain(s, raw) { return Err(true); }
@@ -171,26 +139,6 @@ impl ProbSolver {
         if great.1 && normal.1 && great.0 == normal.0 { return Ok(great); }
         let weighted = p as f64 * great.0 + (1000 - p) as f64 * normal.0;
         Ok(((weighted / 1000.).min(1.), false))
-    }
-    fn visit(&mut self, s: usize, raw: Units) -> Result<Cell> {
-        self.visits += 1;
-        if self.visits % 128 == 0 { check(self.deadline)?; }
-        let u = match Self::base(s, raw) {
-            Ok(u) => u,
-            Err(one) => return Ok((u8::from(one) as f64, true)),
-        };
-        let key = self.key(s, u);
-        if let Some(cell) = self.pages.get(&(key >> 6)).and_then(|p| p.get(1 << (key & 63))) {
-            self.stats.endpoint_cache_hits += 1;
-            return Ok(cell);
-        }
-        let mut best = 0.0f64;
-        for k in 0..3 {
-            if u[k] != 0 { best = best.max(self.action(s, u, k)?.0); }
-        }
-        // The maximum is monotone: overlap cannot introduce any additional
-        // rounding error. Only structural certificates may mark zero or one.
-        self.store(key, (best, false))
     }
     fn root(&mut self, raw: Units) -> Result<(Cell, Units)> {
         check(self.deadline)?;
@@ -316,8 +264,7 @@ impl ProbSolver {
             } else { None };
             exact_p.push(proof);
         }
-        self.stats.endpoint_pages = self.pages.len();
-        self.stats.endpoint_page_bytes = self.pages.len() * size_of::<Page>() + self.cell_bytes;
+        self.stats.endpoint_page_bytes = self.cell_bytes;
         self.stats.exact_memo_entries = self.memo.len();
         let start = output.len();
         serde_json::to_writer(&mut output, &Tail { exact_p, stats: &self.stats }).map_err(|_| "fused_encoding")?;

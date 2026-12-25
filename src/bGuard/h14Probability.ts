@@ -156,7 +156,7 @@ function earlyCandidateCertified(
     const adaptive = bGuardAdaptiveDecision(
       adaptiveCtx.input, adaptiveCtx.admission, records, current, adaptiveCtx.budget,
       {
-        early: candidate, usePortable: adaptiveCtx.usePortable,
+        early: candidate, probe: true, usePortable: adaptiveCtx.usePortable,
         exchangeCache: adaptiveCtx.exchangeCache, rescueCache: adaptiveCtx.rescueCache,
       },
     );

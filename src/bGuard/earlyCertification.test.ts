@@ -40,7 +40,7 @@ const bundle = await build({
 });
 const {
   createCertifiedForecastIdentity,
-  bGuardAdaptiveDecision, compute1DMarginalBounds, bGuardCurrentDate,
+  bGuardAdaptiveDecision, compute1DMarginalBounds, bGuardCurrentDate, prepareBGuardAuditMath, guaranteedCurrentBatch,
   assertBGuardOutput, runBGuardRequest, WorkBudget, createBGuardRequestSession, withEndpointBatch,
   down, up, prepareJointSourcePlan, loadBGuardModule, ServiceH14WorkBudget,
 }: typeof import('../../shared/certifiedForecastIdentity.ts')
@@ -278,8 +278,14 @@ test('compute1DMarginalBounds releases attempted budget reservations when reserv
 
 const adaptiveParityCases: { label: string; grade: 'R' | 'SR'; level: number; stock: Triple; soloDays: number }[] = [
   { label: 'SR14 [40,20,0] quiet', grade: 'SR', level: 14, stock: [40, 20, 0], soloDays: 0 },
+  { label: 'R0 one blue opening', grade: 'R', level: 0, stock: [10, 0, 5], soloDays: 0 },
+  { label: 'SR0 one blue opening', grade: 'SR', level: 0, stock: [10, 3, 9], soloDays: 0 },
+  { label: 'R10 yellow only with other supplies', grade: 'R', level: 10, stock: [6, 5, 31], soloDays: 0 },
+  { label: 'R10 yellow only, supply before next action', grade: 'R', level: 10, stock: [6, 5, 31], soloDays: 0 },
+  { label: 'SR14 full batch until a great', grade: 'SR', level: 14, stock: [30, 0, 0], soloDays: 0 },
   { label: 'SR13 [100,60,20] quiet (p0_ceiling)', grade: 'SR', level: 13, stock: [100, 60, 20], soloDays: 0 },
   { label: 'SR13 [10,0,0] solo2d', grade: 'SR', level: 13, stock: [10, 0, 0], soloDays: 2 },
+  { label: 'exact current success', grade: 'SR', level: 10, stock: [0, 0, 150], soloDays: 2 },
   { label: 'SR10 [20,10,0] solo2d', grade: 'SR', level: 10, stock: [20, 10, 0], soloDays: 2 },
   { label: 'R0 [0,0,10] solo2d preserve p0=0', grade: 'R', level: 0, stock: [0, 0, 10], soloDays: 2 },
 ];
@@ -290,7 +296,17 @@ for (const tc of adaptiveParityCases) {
       pointer: { statement: '{}', signature: '' },
       artifact: { candidate: '{}', authorization: { statement: '{}', signature: '' } },
     };
-    const snap = buildSnapshot(tc.soloDays);
+    const oneBlue = tc.label.endsWith('one blue opening');
+    const fixedCycle = oneBlue || tc.label === 'R10 yellow only, supply before next action';
+    const snapshot = fixedCycle ? buildCertifiedSupplySnapshot({
+      asOf, revision: 'yellow-weekly', sourceHash: 'e'.repeat(64), version: 'certified-daily-v4',
+      soloPeriods: [], collaborationPeriods: [], sourceStatus: 'healthy',
+    }) : buildSnapshot(tc.soloDays);
+    // Construct exactly the calendar being certified. Other supply patterns
+    // are evaluated separately with the repository's default physical rules.
+    const snap: CertifiedSupplySnapshot = fixedCycle
+      ? { ...snapshot, events: snapshot.events.filter(e => e.kind !== 'solo'), warnings: [], soloRounds: [] }
+      : snapshot;
     const input: BGuardInput = {
       grade: tc.grade, level: tc.level, exp: 0, stock: tc.stock, asOf, snapshot: snap,
       forecastPublication: admittedPublication,
@@ -314,6 +330,69 @@ for (const tc of adaptiveParityCases) {
     assert.equal(out.status, 'complete', `${tc.label}: ${out.reason}`);
     assert.ok(out.adaptive !== undefined, `${tc.label}: adaptive must be present`);
     assertBGuardOutput(out, request, admission, 'final', new WorkBudget({}, performance.now()));
+    if (tc.label === 'exact current success') {
+      const output = out;
+      const { current, adaptive, earlyCertification: early } = output;
+      assert.ok(current && adaptive?.nextAt && early);
+      assert.equal(early.kind, 'p0_ceiling');
+      const p0 = fromWire(current.value.successP);
+      assert.equal(p0.n, p0.d);
+      assert.ok(guaranteedCurrentBatch(early, current, p0, 2, current.uses));
+      assert.ok(!guaranteedCurrentBatch(early, current, { n: 999999999999999999n, d: 1000000000000000000n }, 2, current.uses));
+      assert.ok(!guaranteedCurrentBatch(early, current, p0, 2, current.uses - 1));
+      assert.ok(!guaranteedCurrentBatch(undefined, current, p0, 2, current.uses));
+      assert.equal(adaptive.mathematical, 'use_now');
+      assert.equal(adaptive.practicalBatchUses, current.uses);
+      const toll = (Date.parse(request.input.asOf) - Date.parse(adaptive.nextAt)) / (400 * 86400000);
+      assert.ok(adaptive.delta.lower <= toll && adaptive.delta.upper >= toll);
+      assert.ok(adaptive.delta.upper - adaptive.delta.lower < 1e-15);
+      assert.equal(prepareBGuardAuditMath(output, request, admission, 'final', new WorkBudget({}, performance.now())), null);
+      const altered = { ...output, adaptive: { ...adaptive, practicalBatchUses: current.uses + 1 } };
+      assert.throws(() => assertBGuardOutput(altered, request, admission, 'final', new WorkBudget({}, performance.now())));
+    }
+    if (tc.label === 'R10 yellow only with other supplies') assert.equal(out.adaptive.actionable, 'unresolved');
+    if (oneBlue) {
+      assert.equal(out.records.length, 1);
+      assert.equal(out.earlyCertification?.kind, 'adaptive_d0_bound');
+      assert.equal(out.diagnostics['h14Loaded'], false);
+      assert.equal(out.current?.status, 'preserve');
+      assert.equal(out.current?.kit, null);
+      assert.equal(out.current?.uses, 0);
+      assert.equal(out.adaptive.mathematical, 'unresolved');
+      assert.equal(out.adaptive.actionable, 'no_material_wait');
+      assert.equal(out.adaptive.firstKit, null);
+      assert.equal(out.adaptive.practicalFirstKit, null);
+      assert.equal(out.adaptive.practicalBatchUses, 0);
+      assert.ok(out.adaptive.delta.lower <= 0 && out.adaptive.delta.upper < 1 / 400);
+      assert.equal(prepareBGuardAuditMath(out, request, admission, 'final', new WorkBudget({}, performance.now())), null);
+      const altered = structuredClone(out);
+      altered.adaptive!.delta.upper = 0;
+      assert.throws(() => assertBGuardOutput(altered, request, admission, 'final',
+        new WorkBudget({}, performance.now())), /adaptive_decision/);
+    } else if (fixedCycle) {
+      assert.equal(out.records.length, 1);
+      assert.equal(out.earlyCertification?.kind, 'adaptive_d0_bound');
+      assert.equal(out.diagnostics['h14Loaded'], false);
+      assert.equal(out.current?.kit, 'yellow');
+      assert.equal(out.current?.uses, 1);
+      assert.equal(out.adaptive.actionable, 'wait');
+      assert.equal(out.adaptive.mathematical, 'wait');
+      assert.equal(out.adaptive.nextDay, 1);
+      assert.equal(out.adaptive.firstKit, null);
+      assert.equal(out.adaptive.practicalBatchUses, 0);
+      assert.ok(out.adaptive.delta.lower > 1 / 400);
+      const altered = structuredClone(out);
+      altered.adaptive!.nextDay = 2;
+      assert.throws(() => assertBGuardOutput(altered, request, admission, 'final',
+        new WorkBudget({}, performance.now())), /adaptive_decision/);
+    }
+    if (tc.grade === 'SR' && tc.level === 14) {
+      assert.ok(out.current && out.current.uses > 1);
+      assert.equal(out.adaptive.mathematical, 'use_now');
+      assert.equal(out.adaptive.actionable, 'no_material_wait');
+      assert.equal(out.adaptive.firstKit, out.current.kit);
+      assert.equal(out.adaptive.practicalBatchUses, out.current.uses);
+    }
 
     // Force full 15-day H14 stream (disabling early stop) to verify interval enclosure & decision parity.
     const budget = new ServiceH14WorkBudget(input, {}, performance.now());

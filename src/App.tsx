@@ -2,6 +2,7 @@ import { adaptiveShell } from "./lib/rootCandidate";
 import { useState } from "react";
 import { type AppHandlers, AppLayout, preloadDetailPanel } from "./AppLayout";
 import type { MobileTab } from "./components/MobileChrome";
+import { prepareRecommendation } from "./components/ResultPanel";
 import type { CalculatorAppModel } from "./hooks/calculatorAppModel";
 import { useAppShellNavigation } from "./hooks/useAppShellNavigation";
 import { useCalculatorApp } from "./hooks/useCalculatorApp";
@@ -28,6 +29,7 @@ function makeAppHandlers({
   const handlers: AppHandlers = {
     onCalculate: async () => {
       preloadDetailPanel();
+      if (adaptiveShell) prepareRecommendation();
       setPendingOutcome(null);
       const started = await actions.calculate();
       if (!started || openResultOnCalculate) return;
