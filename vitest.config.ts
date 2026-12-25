@@ -8,6 +8,8 @@ export default defineConfig({
     __PRODUCTION_B_STATS_ENABLED__: "false",
   },
   test: {
+    // Limit CPU contention between solver audits under the default five-second deadline.
+    maxWorkers: 2,
     include: ["{src,shared,scripts}/**/*.{test,spec}.{ts,tsx}"],
   },
 });
