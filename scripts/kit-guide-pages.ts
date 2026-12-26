@@ -1,19 +1,20 @@
 import { readFileSync } from "node:fs";
-import { enMessages } from "../src/i18n/messages.en.ts";
-import { jaMessages } from "../src/i18n/messages.ja.ts";
-import { koMessages } from "../src/i18n/messages.ko.ts";
 import { KIT_GUIDE, KIT_GUIDE_LINK, LANGUAGE_NAMES } from "../shared/kitGuide.ts";
 import {
   SITE_CONTACT_EMAIL,
   SITE_LOCALE_ORDER,
   SITE_LOCALES,
-  SITE_ORIGIN,
   type SiteLocale,
   siteGuidePath,
   siteGuideUrl,
   siteLegalPagePath,
   siteLocaleUrl,
 } from "../shared/siteLocales.ts";
+import { enMessages } from "../src/i18n/messages.en.ts";
+import { jaMessages } from "../src/i18n/messages.ja.ts";
+import { koMessages } from "../src/i18n/messages.ko.ts";
+import { guideReference, referenceLinks } from "./kit-guide-reference.ts";
+import { escapeHtml, shareTags } from "./site-sharing.ts";
 
 const messages = { ko: koMessages, en: enMessages, ja: jaMessages };
 const guideStyle = readFileSync(new URL("./kit-guide.css", import.meta.url), "utf8");
@@ -21,6 +22,7 @@ const guideControls = readFileSync(new URL("./kit-guide-controls.js", import.met
 
 type Guide = {
   heading: string;
+  description: string;
   answer: string;
   steps: [string, string, string];
   order: string;
@@ -38,7 +40,9 @@ type Guide = {
 // Build-time only. The dated example is deliberately separate from the live calculator.
 const guides = {
   ko: {
-    heading: "니케 소장품 관리 키트, 어떤 순서로 써야 할까요?",
+    heading: "니케 소장품 관리 키트 사용 순서와 단계별 대성공 확률",
+    description:
+      "니케 R·SR 소장품의 단계별 대성공 확률과 키트별 경험치를 확인하세요. 같은 단계에서도 먼저 쓸 키트가 달라지는 이유와 보상 수령 전후의 SR 15 도달 확률을 예시로 설명합니다.",
     answer:
       "먼저 쓸 키트는 소장품의 현재 단계와 남은 경험치, 키트 재고에 따라 달라집니다. 계산기가 제시한 첫 묶음만 사용하고 대성공하거나 단계가 오르면 멈추세요.",
     steps: [
@@ -56,18 +60,20 @@ const guides = {
       "이 예시에서는 보상을 더 받으면 SR 15에 도달할 확률이 높아집니다. 표시된 시각에 실제로 받은 키트를 더해 다시 계산하세요. 보상과 일정에 따라 결과는 달라집니다.",
     confirm: [
       "대성공 O와 X는 언제 누르나요?",
-      "게임에서 대성공이 나왔으면 O, 나오지 않았으면 X를 선택하세요. 선택만 하면 기존 결과가 유지됩니다. 실제 강화 결과를 확인하고 확정하면 다음 계산이 시작됩니다.",
+      "대성공하면 바로 멈추고 O를 확정하세요. 몇 번째 시도였는지 묻는 창이 뜨면 실제 횟수를 선택합니다. X는 추천 횟수를 모두 썼는데도 대성공이 없을 때만 확정하세요. 도중에 멈췄다면 실제 경험치와 재고로 다시 계산하세요. O나 X를 선택만 하면 기존 결과가 유지됩니다.",
     ],
     hold: "‘판단 보류’와 ‘비교 보류’는 어떻게 다른가요?",
     saturated: [
-      "두 확률이 모두 100%라면 기다려야 하나요?",
-      "표시된 SR 15 도달 확률은 같습니다. 확률만으로는 기다릴 이득을 확인할 수 없습니다. 두 경우에 같은 수의 키트를 쓴다는 뜻도 아닙니다. 추천 횟수를 확인하고 대성공하면 멈추세요.",
+      "현재 재고로 SR 15 도달 확률이 100%면 기다려야 하나요?",
+      "표시된 도달 확률만 보면 기다릴 이득은 없습니다. 구간 대성공 확률은 이번 추천 횟수 안에 대성공할 확률이고, SR 15 도달 확률은 현재 재고로 최종 목표에 도달할 확률입니다. 도달 확률이 같아도 사용하는 키트 수는 달라질 수 있습니다.",
     ],
   },
   en: {
-    heading: "Which NIKKE Maintenance Kit should I use first?",
+    heading: "NIKKE Collection Item Guide | Kit Order and Super Success Rates",
+    description:
+      "Check Super Success rates for each R and SR phase in NIKKE. See how your Maintenance Kit inventory and upcoming rewards affect the chance of reaching SR Phase 15.",
     answer:
-      "The best first kit depends on your Collection Item’s phase, remaining EXP and available kits. Start with the recommended batch and stop at a Super Success or a phase increase.",
+      "Your Collection Item (Doll) phase, EXP and kit inventory determine which kit to use first. Start with the recommended batch and stop at a Super Success or a phase increase.",
     steps: [
       "Claim available rewards. Enter your Collection Item rarity, phase and current EXP.",
       "Enter the number of Beginner, Intermediate and Elite Maintenance Kits you have, then calculate.",
@@ -80,19 +86,21 @@ const guides = {
     once: "1",
     questions: "Frequently asked questions",
     result:
-      "In this example, waiting for rewards improves the chance of reaching SR Phase 15. At the time shown, recalculate with the kits you actually received. Results depend on your rewards and the event schedule.",
+      "In this example, the extra kits increase the chance of reaching SR Phase 15. At the time shown, recalculate with the kits you actually received. Results depend on your rewards and the event schedule.",
     confirm: [
       "How do I record a Super Success?",
-      "Choose “Super Success” or “No Super Success” according to the in-game result. Selecting an outcome keeps the previous result visible. Confirm it to start the next calculation.",
+      "Stop at the first Super Success. Confirm “Super Success” and choose the actual attempt if asked. Only confirm “No Super Success” if you finished the entire recommended batch without one. If you stopped early, recalculate with your current EXP and inventory. Selecting an outcome alone keeps the previous result visible.",
     ],
     hold: "How do “Uncertain” and “On hold” differ?",
     saturated: [
-      "Should I wait if both chances show 100%?",
-      "The displayed chances of reaching SR Phase 15 are equal. They show no probability gain from waiting. The two paths can still consume different numbers of kits. Follow the suggested quantity and stop at a Super Success.",
+      "Should I wait if my current kits show 100% for SR Phase 15?",
+      "The displayed completion chance shows no gain from waiting. The batch rate covers a Super Success in the recommended uses. The SR Phase 15 chance covers reaching the goal with your current inventory. Equal completion chances can still involve different kit costs.",
     ],
   },
   ja: {
-    heading: "ニケのお手入れキットはどの順番で使う？",
+    heading: "ニケのコレクション強化｜お手入れキットの使い方と段階別の大成功確率",
+    description:
+      "NIKKEのR・SRコレクションの段階別大成功確率と、各キットで得られる経験値を掲載。所持数で使う順番が変わる理由や、報酬受け取り前後のSR15段階への到達率を例で解説します。",
     answer:
       "NIKKEのコレクション強化で最初に使うキットは、現在の段階、次の段階までの経験値、キットの所持数によって変わります。まず推奨回数を確認し、大成功するか段階が上がったらそこで止めましょう。",
     steps: [
@@ -107,26 +115,18 @@ const guides = {
     once: "1回",
     questions: "よくある質問",
     result:
-      "この例では補給を待つとSR15段階への到達率が上がります。表示時刻に実際に受け取ったキットを加えて再計算してください。報酬や日程によって結果は変わります。",
+      "この例では報酬のキットを加えるとSR15段階への到達率が上がります。表示時刻に実際に受け取ったキットを加えて再計算してください。報酬や日程によって結果は変わります。",
     confirm: [
       "大成功のOとXはいつ選ぶ？",
-      "ゲーム内で大成功した場合はO、大成功しなかった場合はXを選びます。選択しただけでは前の結果が残ります。実際の結果を確認して確定すると、次の計算が始まります。",
+      "大成功したらすぐに止めてOを確定し、何回目かを聞かれたら実際の回数を選びます。Xを確定するのは、推奨回数をすべて使っても大成功しなかった場合だけです。途中で止めた場合は実際の経験値と所持数で再計算してください。OかXを選んだだけでは結果は変わりません。",
     ],
     hold: "「判定保留」と「比較保留」の違いは？",
     saturated: [
-      "両方とも100%なら待つべき？",
-      "表示上のSR15段階への到達率は同じで、確率の面で待つ利点は確認できません。使うキットの数は異なる場合があります。推奨回数を確認し、大成功したら止めてください。",
+      "手持ちでSR15段階への到達率が100%なら待つべき？",
+      "表示上の到達率だけを見ると、待つ利点はありません。区間の大成功確率は今回の推奨回数内で大成功する確率、SR15段階への到達率は手持ちで目標に届く確率です。到達率が同じでも消費するキットの数は変わることがあります。",
     ],
   },
 } satisfies Record<SiteLocale, Guide>;
-
-export function escapeHtml(value: string) {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
-}
 
 function languages(locale: SiteLocale, guide: boolean) {
   const links = SITE_LOCALE_ORDER.map((other) => {
@@ -245,7 +245,11 @@ export function renderKitGuide(locale: SiteLocale, stylesheet = "/preview/src/st
     (other) => `<link rel="alternate" hreflang="${other}" href="${siteGuideUrl(other)}" />`,
   );
   const t = messages[locale];
-  const labels = [t["state.current"], t["stock.title"], t["detail.timing.title"]];
+  const steps = [
+    [t["state.current"], g.steps[0]],
+    [t["stock.title"], g.steps[1]],
+    [t["detail.timing.title"], g.steps[2]],
+  ] as const;
   const example = guideExample(locale);
   const questions = [g.confirm, [g.hold, copy.holds] as const, g.saturated];
   const structured = {
@@ -254,7 +258,7 @@ export function renderKitGuide(locale: SiteLocale, stylesheet = "/preview/src/st
     name: g.heading,
     url: canonical,
     inLanguage: locale,
-    description: g.answer,
+    description: g.description,
     about: {
       "@type": "SoftwareApplication",
       name: SITE_LOCALES[locale].title,
@@ -267,17 +271,12 @@ export function renderKitGuide(locale: SiteLocale, stylesheet = "/preview/src/st
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>${title}</title>
-<meta name="description" content="${escapeHtml(g.answer)}" />
+<meta name="description" content="${escapeHtml(g.description)}" />
 <meta name="robots" content="noindex,nofollow" />
 <link rel="canonical" href="${canonical}" />
 ${alternateLinks.join("\n")}
 <link rel="alternate" hreflang="x-default" href="${siteGuideUrl("ko")}" />
-<meta property="og:type" content="article" />
-<meta property="og:locale" content="${SITE_LOCALES[locale].ogLocale}" />
-<meta property="og:title" content="${title}" />
-<meta property="og:description" content="${escapeHtml(g.answer)}" />
-<meta property="og:url" content="${canonical}" />
-<meta property="og:image" content="${SITE_ORIGIN}${SITE_LOCALES[locale].ogImagePath}" />
+${shareTags(locale, "article", canonical, g.heading, g.description).join("\n")}
 <script type="application/ld+json">${JSON.stringify(structured).replaceAll("<", "\\u003c")}</script>
 <link rel="icon" type="image/png" sizes="32x32" href="/preview/favicon-32.png" />
 <link rel="stylesheet" crossorigin href="${escapeHtml(stylesheet)}" />
@@ -295,8 +294,9 @@ ${guideHeader(locale)}
     <div class="guide-heading"><h1>${escapeHtml(g.order)}</h1></div>
     <div class="guide-body">
       <p>${escapeHtml(g.answer)}</p>
-      <ol>${g.steps.map((step, i) => `<li><strong>${escapeHtml(labels[i]!)}</strong><p>${escapeHtml(step)}</p></li>`).join("")}</ol>
+      <ol>${steps.map(([label, step]) => `<li><strong>${escapeHtml(label)}</strong><p>${escapeHtml(step)}</p></li>`).join("")}</ol>
     </div>
+    ${referenceLinks(locale)}
   </section>
   ${example.input}
 </div>
@@ -308,6 +308,11 @@ ${guideHeader(locale)}
   </section>
 </div>
 </div>
+${guideReference(locale, g.exampleDate, {
+  blue: t["kit.blue"],
+  purple: t["kit.purple"],
+  yellow: t["kit.yellow"],
+})}
 </article>
 ${guideFooter(locale)}
 </main>

@@ -1,6 +1,8 @@
 # NIKKE Collection Item Calculator
 
-> Compare Maintenance Kit order and the chance of reaching SR Phase 15 in NIKKE. Timing depends on inventory and rewards. Examples in the guides use a dated forecast.
+> Unofficial NIKKE calculator for Collection Items (Dolls). Enter the current phase, EXP and Maintenance Kit inventory to find a first action and the chance of reaching SR Phase 15.
+
+The public calculator is free and requires no sign-in. If a forecast is unavailable, current inventory can still be evaluated. The guides distinguish per-use Super Success rates from completion chances. Reward comparisons are dated examples and can change with the schedule.
 
 ## Calculators
 
@@ -10,9 +12,9 @@
 
 ## Guides
 
-- [관리 키트 사용 순서와 대성공 입력](https://nikkecollection.com/guide/)
-- [Maintenance Kit order and Super Success](https://nikkecollection.com/en/guide/)
-- [お手入れキットの使用順と大成功の入力例](https://nikkecollection.com/ja/guide/)
+- [관리 키트 사용 순서와 단계별 대성공 확률](https://nikkecollection.com/guide/)
+- [Maintenance Kit order and Super Success rates by phase](https://nikkecollection.com/en/guide/)
+- [お手入れキットの使い方と段階別の大成功確率](https://nikkecollection.com/ja/guide/)
 
 ## Source
 

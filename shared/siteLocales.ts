@@ -17,6 +17,7 @@ export type SiteLocaleMetadata = {
   fontFamily: string;
   fontStylesheet: string;
   htmlLang: SiteLocale;
+  imageAlt: string;
   ogImagePath: string;
   ogLocale: string;
   path: `${typeof siteBase}${"" | "en/" | "ja/"}`;
@@ -30,6 +31,7 @@ export const SITE_LOCALES = {
     fontFamily: "Pretendard Variable",
     fontStylesheet: `${siteBase}fonts/pretendard-1.3.9/ko/pretendardvariable-dynamic-subset.css`,
     htmlLang: "ko",
+    imageAlt: "니케 소장품 등급과 단계, 경험치, 관리 키트 수를 입력하는 계산기 화면",
     ogImagePath: `${siteBase}og/collection-calculator-ko.png`,
     ogLocale: "ko_KR",
     path: `${siteBase}`,
@@ -42,6 +44,7 @@ export const SITE_LOCALES = {
     fontFamily: "Pretendard Std Variable",
     fontStylesheet: `${siteBase}fonts/pretendard-1.3.9/en/pretendardvariable-std-dynamic-subset.css`,
     htmlLang: "en",
+    imageAlt: "NIKKE calculator with fields for rarity, phase, EXP and Maintenance Kit inventory",
     ogImagePath: `${siteBase}og/collection-calculator-en.png`,
     ogLocale: "en_US",
     path: `${siteBase}en/`,
@@ -54,6 +57,7 @@ export const SITE_LOCALES = {
     fontFamily: "Pretendard JP Variable",
     fontStylesheet: `${siteBase}fonts/pretendard-1.3.9/ja/pretendardvariable-jp-dynamic-subset.css`,
     htmlLang: "ja",
+    imageAlt: "コレクションのレア度・段階・経験値とお手入れキットの所持数を入力するニケの計算画面",
     ogImagePath: `${siteBase}og/collection-calculator-ja.png`,
     ogLocale: "ja_JP",
     path: `${siteBase}ja/`,

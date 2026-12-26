@@ -57,8 +57,8 @@
   box-shadow: var(--seg-shadow);
   color: var(--text-strong);
 }
-.mode-switch .picker { display: none; }
 .picker { position: relative; }
+.mode-switch .picker { display: none; }
 .picker summary {
   cursor: pointer;
   justify-content: center;
@@ -153,7 +153,7 @@
 .guide-order li::before { content: counter(steps); position: absolute; left: 0; top: 0; }
 .guide-order li + li { margin-top: 14px; }
 .guide-order strong, .guide-questions h3 { font-size: 15px; font-weight: 700; }
-.guide-order li p, .guide-questions p { margin-top: 3px; }
+.guide-order li :where(p), .guide-questions p { margin-top: 3px; }
 .sample-state, .example-phase {
   display: flex;
   align-items: center;
@@ -172,6 +172,7 @@
   text-align: center;
 }
 .sample-stock > div { display: grid; grid-template-rows: 1fr auto; gap: 6px; }
+.guide-exp dt { align-self: center; }
 .sample-stock dt { align-self: center; font-size: 12px; font-weight: 600; line-height: 1.25; color: var(--muted); text-wrap: balance; }
 .sample-stock dt:lang(ja) { word-break: keep-all; }
 .sample-stock dd {
@@ -283,4 +284,124 @@
   .site-title { font-size: 18.5px; }
   .sample-stock dt { font-size: 11px; }
   .guide-tabs a { font-size: 12px; }
+}
+
+/* Reference tables are part of the static guide, including when scripts are disabled. */
+.guide-jumps, .rate-links, .guide-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.guide-jumps {
+  padding: 4px 18px;
+  border-top: 1px solid var(--line);
+  justify-content: space-between;
+}
+.guide-jumps a, .guide-actions a, .rate-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  color: var(--green-dark);
+  font-weight: 700;
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.rate-links { gap: 6px; }
+.rate-links a {
+  min-width: 40px;
+  min-height: 34px;
+  justify-content: center;
+  border-radius: 6px;
+  background: var(--green-soft);
+  text-decoration: none;
+}
+.guide-actions { justify-content: space-between; margin-top: 12px; }
+.guide-actions a { padding: 0 12px; }
+.guide-basis a { display: inline-block; color: var(--green-dark); text-decoration: underline; text-underline-offset: 3px; }
+.guide-actions a:last-child {
+  background: var(--control-active-bg);
+  color: var(--control-active-ink);
+  border-radius: 6px;
+  text-decoration: none;
+}
+.guide-jumps a:hover, .guide-actions a:hover, .rate-links a:hover { text-decoration: underline; }
+.guide-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.guide-reference, .guide-table { scroll-margin-top: 12px; }
+.guide-pair, #rates { margin-top: 16px; }
+.guide-reference p { color: var(--text-soft); }
+.guide-reference h3 { font-size: 15px; font-weight: 700; margin: 14px 0 3px; }
+.guide-table + p, .guide-reference p + p { margin-top: 12px; }
+.guide-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: center;
+  font-size: 14px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.guide-table caption {
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 700;
+  text-align: left;
+  padding: 0 0 10px;
+}
+.guide-table:target { outline: 2px solid var(--green-dark); outline-offset: 3px; }
+#inventory .guide-table { margin-top: 14px; }
+.guide-table td, .guide-table th { padding: 8px 4px; border-bottom: 1px solid var(--line); }
+.guide-table th { color: var(--text-strong); font-weight: 600; text-align: center; }
+.guide-table thead { background: var(--surface-strong); }
+.guide-table .kit-dot { width: 9px; height: 9px; vertical-align: 0; margin-right: 5px; }
+.guide-table tbody tr:hover { background: var(--surface-strong); }
+#rates tbody tr:nth-child(5n + 1) { background-color: var(--green-soft); }
+.guide-odds, .guide-exp {
+  display: grid;
+  gap: 6px 12px;
+  padding: 12px 14px;
+  margin: 14px 0;
+  background: var(--surface-strong);
+  color: var(--text-soft);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.guide-odds, .guide-exp > div { grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; }
+.guide-odds dd, .guide-exp dd {
+  color: var(--text-strong);
+  text-align: right;
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.guide-exp { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 24px; }
+.guide-exp > div { display: grid; gap: 8px; }
+.guide-reference .guide-basis { margin-top: 12px; color: var(--muted); font-size: 12px; }
+@media (max-width: 980px) {
+  .guide-exp { grid-template-columns: 1fr; }
+  .guide-jumps { justify-content: start; gap: 0 22px; }
+}
+@media (max-width: 800px) {
+  .guide-pair { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 660px) {
+  .guide-jumps { justify-content: space-between; padding: 2px 12px; gap: 0 8px; }
+  .guide-pair, #rates { margin-top: 10px; gap: 10px; }
+  #rates .guide-pair { gap: 22px; margin-top: 18px; }
+  .guide-table caption { font-size: 13px; }
+  .guide-table th, .guide-table td { padding: 8px 2px; }
+  .guide-table, .guide-jumps a, .guide-actions a { font-size: 13px; }
+  .guide-exp, .guide-odds { padding: 10px; gap: 6px 8px; margin-block: 12px; }
+  .guide-actions a { min-height: 44px; }
+}
+@media (max-width: 379px) {
+  .guide-jumps { gap: 0 4px; padding-inline: 10px; }
+  .guide-jumps a, .guide-table th[scope="col"] { font-size: 12px; }
+  .guide-table .kit-dot { width: 8px; height: 8px; margin-right: 3px; }
 }
