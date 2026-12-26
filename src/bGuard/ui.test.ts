@@ -521,6 +521,37 @@ describe("B-Guard Phase 3b UI presentation and adapter", () => {
   });
 
 
+  test("only an input reset rotates the session when cancelling a pending forecast", async () => {
+    const snapshot = makeSnapshot();
+    const output = makeOutput();
+    const sessions: string[] = [];
+    const adapter = createBGuardUiAdapter(undefined, {
+      asOf: () => snapshot.asOf,
+      prepareForecast: async () => ({ snapshot, forecastSource: "local" }),
+      createClient: () => ({
+        async request(_input, options) {
+          sessions.push(options.sessionId);
+          return { output, receipt: makeReceipt(output) };
+        },
+        async dispose() {},
+      }),
+    });
+    try {
+      await adapter.solveBestAvailable(BASE_INPUT);
+      const pending = adapter.solveBestAvailable(BASE_INPUT);
+      adapter.cancelAttempt();
+      await assert.rejects(pending, ServiceCertifiedCancelled);
+      await adapter.solveBestAvailable(BASE_INPUT);
+      adapter.invalidateSolve();
+      await adapter.solveBestAvailable(BASE_INPUT);
+      assert.equal(sessions.length, 3);
+      assert.equal(sessions[0], sessions[1]);
+      assert.notEqual(sessions[1], sessions[2]);
+    } finally {
+      await adapter.dispose();
+    }
+  });
+
   test("createBGuardUiAdapter forwards parentInputHash, emits checkpoint, and preserves checkpoint on interruption", async () => {
     const snapshot = makeSnapshot();
     let seenParentHash: string | undefined;

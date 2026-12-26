@@ -84,7 +84,7 @@ export function createBGuardUiAdapter(
     beforeComparison?: (input: BGuardInput, joint: Awaited<ReturnType<typeof readPreviewJoint>>,
       signal: AbortSignal) => Promise<void>;
   } = {},
-): ServiceCertifiedAdapter {
+): ServiceCertifiedAdapter & { cancelAttempt(): void } {
   let client: Pick<BGuardClient, "request" | "dispose"> | undefined;
   let controller: AbortController | undefined;
   let generation = 0;
@@ -94,15 +94,19 @@ export function createBGuardUiAdapter(
   let forecastReady: ReturnType<typeof createServiceForecastLifecycle> | undefined;
   const preview = adaptiveShell;
 
-  const invalidateSolve = () => {
+  const cancelAttempt = () => {
     ++generation;
     controller?.abort("service_input_changed");
-    sessionId = crypto.randomUUID();
     forecast?.forget();
+  };
+  const invalidateSolve = () => {
+    cancelAttempt();
+    sessionId = crypto.randomUUID();
   };
   const checkForecastBoundary = () => forecast?.check() ?? true;
 
   return {
+    cancelAttempt,
     invalidateSolve,
     checkForecastBoundary,
     async dispose() {

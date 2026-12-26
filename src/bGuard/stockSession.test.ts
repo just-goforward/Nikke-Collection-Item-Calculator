@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, test, vi } from "vitest";
 import type { SolverInput } from "../../shared/game.ts";
 import { WorkBudget } from "../certified/budget";
 import type { Triple } from "../certified/types.ts";
@@ -24,6 +24,7 @@ const stub = vi.hoisted(() => ({
   lease: vi.fn(),
   listeners: new Set<() => void>(),
   cancel: vi.fn(),
+  cancelAttempt: vi.fn(),
 }));
 vi.mock("./stockRuntime.ts", () => ({ solveStock: stub.physical }));
 vi.mock("../../shared/certifiedSupply.ts", async (importActual) => ({
@@ -73,7 +74,9 @@ vi.mock("../lib/statsRuntime", async (importActual) => ({
 type Admission = (...args: unknown[]) => Promise<void>;
 vi.mock("./uiAdapter", () => ({
   createBGuardUiAdapter: (_: unknown, options: { beforeComparison: Admission }) => ({
-    solveBestAvailable: (input: SolverInput) => stub.compare(options.beforeComparison, input),
+    solveBestAvailable: (input: SolverInput, _callback: unknown, _start: number, parent?: string) =>
+      stub.compare(options.beforeComparison, input, parent),
+    cancelAttempt: stub.cancelAttempt,
     invalidateSolve: stub.cancel,
     dispose: async () => {},
   }),
@@ -118,6 +121,7 @@ const admitted = async (before: Admission, withRef = stub.production, withOff = 
         output: {
           profile: { id: B_GUARD_PROFILE_ID },
           status: "complete",
+          inputSha256: "a".repeat(64),
           elapsedMs: 103,
           current: physical,
           accuracy: { practical: true },
@@ -220,6 +224,21 @@ test("an unlocked comparison disappears on early revocation without losing the p
   expect(page.current().certified).toBeUndefined();
   expect(page.current().inventory?.action?.kit).toBe("yellow");
   expect(page.notice()?.status).toBe("expired");
+  expect(stub.physical).toHaveBeenCalledOnce();
+});
+test("a saved retry cannot replace an inventory choice while O/X is open", async () => {
+  stub.compare.mockRejectedValueOnce(new Error("503"));
+  const page = await begin();
+  const chosen = page.current();
+  const retry = page.notice()?.retry;
+  assert(chosen.inventory && retry);
+  expect(chosen.inventory.lock()).toBe(true);
+  retry();
+  expect(page.current()).toBe(chosen);
+  chosen.inventory.release();
+  retry();
+  await vi.waitFor(() => expect(page.current().certified).toBeDefined());
+  expect(stub.compare).toHaveBeenCalledTimes(2);
   expect(stub.physical).toHaveBeenCalledOnce();
 });
 test("a pending manual retry cannot overwrite a committed stock choice", async () => {
@@ -440,8 +459,7 @@ describe("verified production comparison", () => {
     });
     return { promise, resolve };
   }
-  test.each(["fetch", "solver"])("a stalled %s falls back once and a late response cannot replace it", async (phase) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  function stallComparison(phase: string) {
     const late = hold();
     stub.compare.mockImplementationOnce(async (before: Admission) => {
       if (phase === "fetch") await late.promise;
@@ -449,6 +467,47 @@ describe("verified production comparison", () => {
       if (phase === "solver") await late.promise;
       return result;
     });
+    return late;
+  }
+  test.each(["fetch", "solver"])("retrying an outcome after a stalled %s uses its parent exactly once", async (phase) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const prior = (await begin()).current().inventory;
+    assert(prior?.action);
+    expect(prior.lock()).toBe(true);
+    const next = { ...input, start: prior.action.run.fail, stock: { ...input.stock, blue: input.stock.blue - 10 } };
+    const late = stallComparison(phase);
+    const running = session.solve(
+      next,
+      { receipt: prior, transition: "outcome" },
+      { start: performance.now(), wall: Date.now() },
+      new AbortController().signal,
+    );
+    await vi.waitFor(() => expect(stub.compare).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(phase === "fetch" ? 2600 : 15_100);
+    const outcome = await running;
+    let latest: SolverResult = outcome.result;
+    outcome.observe((result) => {
+      latest = result;
+      return true;
+    });
+    const notice = latest.inventory?.views.detail.stockNotice;
+    expect(notice?.status).toBe("unavailable");
+    assert(notice?.retry);
+    expect(stub.cancelAttempt).toHaveBeenCalledTimes(phase === "fetch" ? 1 : 0);
+    expect(stub.cancel).toHaveBeenCalledTimes(phase === "fetch" ? 0 : 1);
+    notice.retry();
+    await vi.waitFor(() => expect(latest.certified).toBeDefined());
+    const recovered = latest;
+    late.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(latest).toBe(recovered);
+    const hash = "a".repeat(64);
+    expect(stub.compare.mock.calls.map((call) => call[2])).toEqual([undefined, hash, phase === "fetch" ? hash : undefined]);
+    expect(stub.physical).toHaveBeenCalledTimes(2);
+  });
+  test.each(["fetch", "solver"])("a stalled %s falls back once and a late response cannot replace it", async (phase) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const late = stallComparison(phase);
     let shown = false;
     const running = begin().then((page) => {
       shown = true;

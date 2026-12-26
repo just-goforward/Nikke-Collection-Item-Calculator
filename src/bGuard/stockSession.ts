@@ -4,7 +4,6 @@ import type { SolverInput } from "../../shared/game.ts";
 import { inputKey } from "../hooks/calculatorShared.ts";
 import {
   PreviewCalculationError,
-  type ServiceCertifiedAdapter,
   ServiceCertifiedCancelled,
   type ServiceCertifiedSolveOutcome,
 } from "../hooks/serviceCertifiedTypes.ts";
@@ -32,7 +31,7 @@ const FORECAST_GRACE_MS = 2_500;
 /** One calculator instance. Only the regular, fully audited client can promote
  * a timing comparison. A stock receipt is deliberately not a forecast input. */
 export function createStockSession() {
-  let client: ServiceCertifiedAdapter | undefined;
+  let client: ReturnType<typeof createBGuardUiAdapter> | undefined;
   let admission: Admission | undefined;
   let preferPrepared = false;
   let previous: { receipt: StockReceipt; batch: Batch; restartOnRepeat: boolean; parentHash?: string } | undefined;
@@ -87,8 +86,12 @@ export function createStockSession() {
       clearTimeout(expiry);
       detachLease?.();
       detachLease = undefined;
-      // Editing inputs invalidates this request. Only failures and server holds pause later requests.
-      if (checking) client?.invalidateSolve();
+      // Before admission, an outcome retry still needs the original session
+      // and its unused parent. Edits and already submitted requests reset both.
+      if (checking) {
+        if (owns() && nextParent) client?.cancelAttempt();
+        else client?.invalidateSolve();
+      }
       checking = false;
       admission = undefined;
       finishAttempt?.();
@@ -307,7 +310,8 @@ export function createStockSession() {
     const canRetry = () =>
       !checking && !locked && !online && !retiredPrices && status !== "delayed" && status !== "basis";
     const retry = () => {
-      if (!owns() || !canRetry() || document.hidden) return;
+      // A previously rendered retry can outlive the inventory-only O/X picker.
+      if (!owns() || selected || !canRetry() || document.hidden) return;
       forecastHold.resume();
       attempt({ start: performance.now(), wall: Date.now() });
     };
@@ -369,6 +373,7 @@ export function createStockSession() {
           // Opening O/X is not a spend. Keep the visible verdict and its expiry
           // observer. A real expiry may withdraw timing, never change this batch.
           resumeAfterHidden = false;
+          selected = receipt.action;
           if (!online) {
             if (checking) {
               cancelComparison();
@@ -378,15 +383,15 @@ export function createStockSession() {
             return true;
           }
           locked = true;
-          selected = receipt.action;
           selectedParent = online.result.certified.output.inputSha256;
           if (selectedParent) previous.parentHash = selectedParent;
           return true;
         },
         release() {
-          if (!locked || !owns() || previous?.receipt !== receipt) return;
-          locked = false;
+          if (!owns() || previous?.receipt !== receipt) return;
           selected = null;
+          if (!locked) return;
+          locked = false;
           selectedParent = undefined;
           delete previous.parentHash;
           // Nothing changes on screen unless the forecast expired in the
