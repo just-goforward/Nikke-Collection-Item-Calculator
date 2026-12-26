@@ -6,6 +6,7 @@ import { observeDecision } from "../analytics/decisionLifecycle";
 import { futureEvents } from "../certified/events";
 import { awaitCertifiedRunPreparation, cancelCertifiedRunWhenHidden } from "../certifiedUi/runVisibility";
 import { readPreviewJoint } from "../lib/previewJoint";
+import { peekStockForecast } from "./stockForecast";
 import { PreviewSourceError } from "../lib/previewSourceError";
 import { adaptiveShell, rootCandidate } from "../lib/rootCandidate";
 import { productionBStats } from "../lib/statsRuntime";
@@ -74,6 +75,7 @@ export function createBGuardUiAdapter(
   onForecastInvalidated?: () => void,
   bindings: {
     prepareForecast?: typeof prepareServiceForecast;
+    preferPrepared?: () => boolean;
     readJoint?: typeof readPreviewJoint;
     createClient?: () => Pick<BGuardClient, "request" | "dispose">;
     projectResult?: typeof projectBGuardResult;
@@ -82,7 +84,7 @@ export function createBGuardUiAdapter(
     beforeComparison?: (input: BGuardInput, joint: Awaited<ReturnType<typeof readPreviewJoint>>,
       signal: AbortSignal) => Promise<void>;
   } = {},
-): ServiceCertifiedAdapter {
+): ServiceCertifiedAdapter & { cancelAttempt(): void } {
   let client: Pick<BGuardClient, "request" | "dispose"> | undefined;
   let controller: AbortController | undefined;
   let generation = 0;
@@ -92,15 +94,19 @@ export function createBGuardUiAdapter(
   let forecastReady: ReturnType<typeof createServiceForecastLifecycle> | undefined;
   const preview = adaptiveShell;
 
-  const invalidateSolve = () => {
+  const cancelAttempt = () => {
     ++generation;
     controller?.abort("service_input_changed");
-    sessionId = crypto.randomUUID();
     forecast?.forget();
+  };
+  const invalidateSolve = () => {
+    cancelAttempt();
+    sessionId = crypto.randomUUID();
   };
   const checkForecastBoundary = () => forecast?.check() ?? true;
 
   return {
+    cancelAttempt,
     invalidateSolve,
     checkForecastBoundary,
     async dispose() {
@@ -150,7 +156,10 @@ export function createBGuardUiAdapter(
           if (!owns()) throw new ServiceCertifiedCancelled(disposed);
           forecast?.forget();
         }
-        const { snapshot, publication, forecastSource, legacyD0, rootConditional } = await awaitCertifiedRunPreparation(
+        // A retry or a changed source must acquire a new head. A normal click
+        // may reuse page preparation, never the solver's independent reads.
+        const prepared = !retryOf && bindings.preferPrepared?.() ? peekStockForecast(asOf) : undefined;
+        const { snapshot, publication, forecastSource, legacyD0, rootConditional } = prepared ?? await awaitCertifiedRunPreparation(
           (bindings.prepareForecast ?? prepareServiceForecast)(asOf, active.signal),
           active.signal,
           remainingMs(),
@@ -181,6 +190,7 @@ export function createBGuardUiAdapter(
             (bindings.readJoint ?? readPreviewJoint)(
               snapshot, publication, active.signal, legacyD0?.timedOff ?? null,
               (reason) => { supplyStatus = reason; },
+              prepared ? "consume" : undefined,
             ),
             active.signal,
             remainingMs(),
@@ -292,13 +302,13 @@ export function createBGuardUiAdapter(
         if ((!legacyD0 || joint) && (!rootCandidate || (rootConditional && joint?.supplyReference)) &&
             adaptiveShell && final.result.certified.final && run.output.status === "complete") {
           const certified = final.result.certified;
+          // Only staging displays the full table. Production projects arrivals
+          // for the comparison without retaining them in the displayed result.
           if (!rootCandidate) certified.previewTimedSupply = previewTimedSupply(requestInput);
           if (typeof __B_GUARD_COMPARISON__ !== "undefined" && __B_GUARD_COMPARISON__) {
             const valid = () => remainingMs() > 0 && (!joint || (performance.now() < joint.until && Date.now() < joint.wallUntil));
             if (valid()) {
               try {
-                // Project verified arrivals only for this calculation. Production
-                // exposes the comparison, never the preview supply diagnostics.
                 const timing = rootCandidate
                   ? { ...certified, previewTimedSupply: previewTimedSupply(requestInput) }
                   : certified;

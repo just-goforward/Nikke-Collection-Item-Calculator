@@ -53,7 +53,7 @@ assert(graph.modules.includes('shared/conditionalSupplyDocument.ts'),'conditiona
 if(productionRoot){assert(graph.modules.includes('src/lib/productionRootOrigin.ts'));assert(!graph.modules.includes('src/lib/rootCandidate.ts'));}
 const assets=await readdir(join(build,'assets')), orphans=assets.filter(s=>/^(?:worker|previewCalendar|previewTimedSupplyReader)-[\w-]+\.js$/.test(s));
 const wasm=`wasm/service-fused-h14-${identity.exactWasmHash}.wasm`;
-const pages=stats?['index','privacy']:release?['index']:['index','privacy','terms','licenses'];
+const pages=['index','guide/index',...(stats?['privacy']:release?[]:['privacy','terms','licenses'])];
 const files=[...assets.filter(s=>!orphans.includes(s)).map(s=>'assets/'+s),...['','en/','ja/'].flatMap(d=>pages.map(p=>d+p+'.html')),
   'robots.txt','llms.txt','sitemap.xml','decision-production-catalog.json','favicon-32.png','icon-192.png','third-party-licenses.md',...['ko','en','ja'].map(l=>`og/collection-calculator-${l}.png`),wasm,...portablePins.map(portablePath)];
 async function fonts(dir){for(const f of await readdir(join(build,dir),{withFileTypes:true})){const p=join(dir,f.name);if(f.isDirectory())await fonts(p);else if(f.isFile()&&/\.(css|woff2|txt)$/i.test(p))files.push(p);}}

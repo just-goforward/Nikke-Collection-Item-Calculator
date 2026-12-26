@@ -373,7 +373,8 @@ export function DetailPanelRegion({
       <PreviewDetailPanel view={visible} showSolverBackend={showSolverBackend} showWaiting
         onRecalculate={retained || calculator.stockPanel.history ? undefined : onRecalculate} />
       {visible.previewEvidence && <PreviewRunEvidence evidence={visible.previewEvidence} />}
-      {!rootCandidate && visible.previewTimedSupply !== undefined && <PreviewSupply supply={!rootCandidate && visible.previewTimedSupply} />}
+      {visible.previewTimedSupply !== undefined && (!rootCandidate || visible.previewTimedSupply) &&
+        <PreviewSupply supply={visible.previewTimedSupply} />}
     </>;
   }
   const waiting = <WaitingMetric view={detailView} loading={loading} fallback />;
@@ -481,14 +482,18 @@ function MobileBottomBar({
   useLayoutEffect(() => {
     const bottomBar = bottomBarRef.current;
     if (!bottomBar) return undefined;
-    const updateHeight = () => {
+    const updateHeight = (entries?: ResizeObserverEntry[]) => {
       const hasActionBar = Boolean(bottomBar.querySelector(".mobile-action-bar"));
       if (hasActionBar !== (mobileTab !== "stats")) return;
-      onHeightChange(Math.ceil(bottomBar.getBoundingClientRect().height));
+      const height = entries?.[0]?.borderBoxSize?.[0]?.blockSize;
+      onHeightChange(Math.ceil(height ?? bottomBar.getBoundingClientRect().height));
     };
-    updateHeight();
+    if (typeof ResizeObserver !== "function") {
+      updateHeight();
+      return undefined;
+    }
     const observer = new ResizeObserver(updateHeight);
-    observer.observe(bottomBar);
+    observer.observe(bottomBar, { box: "border-box" });
     return () => observer.disconnect();
   }, [mobileTab, onHeightChange]);
 

@@ -20,10 +20,12 @@ export async function loadBGuardModule(readWasmBytes?: () => Promise<Uint8Array>
       const wasmUrl = new URL('./generated/b-guard-a037457369cab2d3a3503219f2b4c4c0a09245a3adbd05aa8f39d67603de5ff5.wasm', import.meta.url);
       if (!wasmUrl.pathname.includes(pin.sha256) || !wasmUrl.pathname.endsWith('.wasm'))
         throw new Error('b_guard_wasm_asset_pin_mismatch');
+      // The asset URL includes its pinned digest. Reuse fresh bytes across workers
+      // while still verifying size, digest and module contract on every load.
       bytes = await fetchVerifiedWasmAsset(
         wasmUrl,
         asset, 'b_guard_wasm',
-        { cache: 'no-cache', credentials: 'omit', redirect: 'error' },
+        { cache: 'default', credentials: 'omit', redirect: 'error' },
       );
     }
     budget?.checkNumerical();

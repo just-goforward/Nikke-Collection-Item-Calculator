@@ -23,11 +23,17 @@ export type PreviewJoint = {
   supplyReference?: BConditionalSupplyReference;
 };
 
-/** Re-fetch the primary in each JS realm. A caller cannot supply a lease, snapshot, or alternate key. */
+type Preparation = "prepare" | "consume";
+// Leave enough time for a fresh admission; never extend a lease on reuse.
+export const PREPARATION_MARGIN_MS = 5_000;
+
+/** Default reads (including both solver admissions) always re-fetch the primary.
+ * Only the page's initial acquisition may consume a prepared signed response. */
 export async function readPreviewJoint(base:CertifiedSupplySnapshot,publication:PublicationBytes,signal:AbortSignal,timedOff:PublicationBytes|null,
   onUnavailable?: (reason: StagingSupplyStatus) => void,
+  preparation?: Preparation,
 ): Promise<PreviewJoint | null> {
-  try { return await verifyJoint(base,publication,signal,timedOff,onUnavailable); }
+  try { return await verifyJoint(base,publication,signal,timedOff,onUnavailable,preparation); }
   catch (error) {
     if (signal.aborted && signal.reason?.name === 'TimeoutError') throw new PreviewSourceError('joint','timeout');
     signal.throwIfAborted();
@@ -56,14 +62,29 @@ async function fetchJoint(signal: AbortSignal) {
   return { start, wallStart, wire };
 }
 const sharedJoint = /* @__PURE__ */ createInFlightRead(fetchJoint);
+// One tab, one use. Retain only verified wire bytes and their ORIGINAL clocks.
+// Re-verify against the calculation's asOf, never use the browsing projection.
+let prepared: {
+  key: string; result: Awaited<ReturnType<typeof fetchJoint>>; until: number; wallUntil: number;
+} | undefined;
+
 async function verifyJoint(base:CertifiedSupplySnapshot,publication:PublicationBytes,signal:AbortSignal,timedOff:PublicationBytes|null,
   onUnavailable?: (reason: StagingSupplyStatus) => void,
+  preparation?: Preparation,
 ) {
   assertRootCandidateOrigin();
   demand(rootCandidate ? timedOff === null : previewLegacyD0Enabled && !!timedOff);
-  const result = stockFirst && typeof document !== "undefined" && (rootCandidate || timedOff)
-    ? await sharedJoint(JSON.stringify([timedOff?.pointer.signature ?? null, publication.pointer.signature]), signal)
-    : await fetchJoint(signal);
+  signal.throwIfAborted();
+  const page = stockFirst && typeof document !== "undefined";
+  const sourceKey = JSON.stringify([timedOff?.pointer.signature ?? null, publication.pointer.signature]);
+  const candidate = page && preparation === "consume" ? prepared : undefined;
+  if (page && preparation) prepared = undefined;
+  const reusable = candidate && candidate.key === sourceKey && candidate.result.wire?.statement === statement &&
+    !forecastHold.blocked() &&
+    performance.now() >= candidate.result.start && Date.now() >= candidate.result.wallStart &&
+    candidate.until - performance.now() > PREPARATION_MARGIN_MS && candidate.wallUntil - Date.now() > PREPARATION_MARGIN_MS
+    ? candidate : undefined;
+  const result = reusable?.result ?? (page ? await sharedJoint(sourceKey, signal) : await fetchJoint(signal));
   signal.throwIfAborted();
   const { start, wallStart, wire } = result;
   if (wire === null) {
@@ -79,8 +100,9 @@ async function verifyJoint(base:CertifiedSupplySnapshot,publication:PublicationB
     ...trust,domain:rootCandidate ? 'nikke.production.conditional-joint-supply.v2' : 'nikke.preview.conditional-joint-supply.v2',
   });
   if(asOf>Date.now()||doc.issuedAt>Date.now())throw new PreviewSourceError('joint','clock');
-  const hash=await publicationBytesHash(wire.statement),wallUntil=Math.min(doc.expiresAt,wallStart+wire.remainingMs,phaseUntil);
-  const until=Math.min(start+(wallUntil-wallStart),performance.now()+wallUntil-Date.now());
+  const hash=await publicationBytesHash(wire.statement);
+  const wallUntil=Math.min(doc.expiresAt,wallStart+wire.remainingMs,phaseUntil,reusable?.wallUntil ?? Infinity);
+  const until=Math.min(start+(wallUntil-wallStart),performance.now()+wallUntil-Date.now(),reusable?.until ?? Infinity);
   signal.throwIfAborted();
   demand(doc.sequence>=sequence&&(doc.sequence!==sequence||wire.statement===statement));
   if(Date.now()<wallStart)throw new PreviewSourceError('joint','clock');
@@ -97,6 +119,7 @@ async function verifyJoint(base:CertifiedSupplySnapshot,publication:PublicationB
   if(doc.sequence>off.sequence||doc.basis.sequence>p.sequence)throw new Error('preview_source_advanced');
   }
   sequence=doc.sequence;statement=wire.statement;
+  if (page && preparation === "prepare") prepared = { key: sourceKey, result, until, wallUntil };
   const partial=(w:CertifiedSupplySnapshot['coverage']['future'])=>({...w,complete:false,missing:['outside-conditional-model']});
   const snapshot:CertifiedSupplySnapshot={...base,revision:`${rootCandidate ? 'production' : 'preview'}-conditional-${sequence}`,sourceHash:hash,sourceStatus:'uncertain',events,soloRounds:[],coverage:{...base.coverage,from:iso(reset),until:iso(reset+15*GAME_DAY_MS),past:partial(base.coverage.past),future:partial(base.coverage.future)},warnings:[...omissions],provenance:[doc.domain,doc.basis.contentHash]};
   delete snapshot.sourceAuthority;

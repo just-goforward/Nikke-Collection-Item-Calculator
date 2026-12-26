@@ -521,6 +521,37 @@ describe("B-Guard Phase 3b UI presentation and adapter", () => {
   });
 
 
+  test("only an input reset rotates the session when cancelling a pending forecast", async () => {
+    const snapshot = makeSnapshot();
+    const output = makeOutput();
+    const sessions: string[] = [];
+    const adapter = createBGuardUiAdapter(undefined, {
+      asOf: () => snapshot.asOf,
+      prepareForecast: async () => ({ snapshot, forecastSource: "local" }),
+      createClient: () => ({
+        async request(_input, options) {
+          sessions.push(options.sessionId);
+          return { output, receipt: makeReceipt(output) };
+        },
+        async dispose() {},
+      }),
+    });
+    try {
+      await adapter.solveBestAvailable(BASE_INPUT);
+      const pending = adapter.solveBestAvailable(BASE_INPUT);
+      adapter.cancelAttempt();
+      await assert.rejects(pending, ServiceCertifiedCancelled);
+      await adapter.solveBestAvailable(BASE_INPUT);
+      adapter.invalidateSolve();
+      await adapter.solveBestAvailable(BASE_INPUT);
+      assert.equal(sessions.length, 3);
+      assert.equal(sessions[0], sessions[1]);
+      assert.notEqual(sessions[1], sessions[2]);
+    } finally {
+      await adapter.dispose();
+    }
+  });
+
   test("createBGuardUiAdapter forwards parentInputHash, emits checkpoint, and preserves checkpoint on interruption", async () => {
     const snapshot = makeSnapshot();
     let seenParentHash: string | undefined;
@@ -1222,7 +1253,7 @@ describe("kit timing comparison", () => {
     input.snapshot.laws = [{ ...CERTIFIED_SUPPLY_LAWS[0]!, outcomes: [] }, ...CERTIFIED_SUPPLY_LAWS.slice(1)];
     assert.equal(read(), undefined);
   });
-  test("root conditional displays the comparison only under a valid authenticated result envelope", async () => {
+  test.each([false, true])("root retains the verified comparison without the supply table (stock first: %s)", async (stockFirst) => {
     vi.resetModules();
     vi.stubGlobal("__B_GUARD_COMPARISON__", true);
     vi.stubGlobal("__B_GUARD_RECEIPTS__", receiptTables());
@@ -1236,6 +1267,7 @@ describe("kit timing comparison", () => {
       let expired=false,missing=false,includeReference=true;
       const { B_CONDITIONAL_PROJECTION_POLICY } = await import("../../shared/publicSupplyReference.ts");
       const adapter=createBGuardUiAdapter(undefined,{
+        ...(stockFirst ? { beforeComparison: async () => {} } : {}),
         asOf:()=>asOf,prepareForecast:async()=>({snapshot,publication,rootConditional:true}),
         readJoint:async(_snap,_pub,_signal,off)=>{
           assert.equal(off,null);
@@ -1265,6 +1297,7 @@ describe("kit timing comparison", () => {
       assert.equal(bGuardViews(BASE_INPUT,a.result.certified,out).detail.previewEvidence?.kitTiming?.comparison?.kind,'batch');
       Object.assign(out.adaptive!,{mathematical:"wait",actionable:"wait",delta:{lower:0.001,upper:0.12}});
       const b = await  adapter.solveBestAvailable(BASE_INPUT);
+      assert.equal(b.result.certified.previewTimedSupply, undefined);
       assert.equal(b.result.certified.timingComparison?.kind,"supply");
       assert.equal(bGuardViews(BASE_INPUT,b.result.certified,out).detail.previewEvidence?.kitTiming?.comparison?.kind,'supply');
       includeReference = false;

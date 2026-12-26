@@ -8,6 +8,7 @@ export type StockReceipt = {
   action: ServiceCertifiedResult["action"];
   views: { result: ResultView; detail: DetailView };
   lock: () => boolean;
+  release: () => void;
 };
 
 export type StockParent = { receipt: StockReceipt; transition: "repeat" | "outcome" | "conversion" };

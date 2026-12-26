@@ -1,10 +1,19 @@
-# NIKKE 소장품 레벨업 계산기
+# NIKKE Collection Item Calculator
 
-니케 소장품 레벨업에 필요한 키트 사용 순서와 SR 15 도달 확률을 계산하는 브라우저 기반 도구입니다.
+> Compare Maintenance Kit order and the chance of reaching SR Phase 15 in NIKKE. Timing depends on inventory and rewards. Examples in the guides use a dated forecast.
 
-## Links
+## Calculators
 
-- [한국어](https://nikkecollection.com/)
-- [English](https://nikkecollection.com/en/)
-- [日本語](https://nikkecollection.com/ja/)
+- [니케 소장품 계산기](https://nikkecollection.com/)
+- [Collection Item Calculator](https://nikkecollection.com/en/)
+- [コレクション強化計算機](https://nikkecollection.com/ja/)
+
+## Guides
+
+- [관리 키트 사용 순서와 대성공 입력](https://nikkecollection.com/guide/)
+- [Maintenance Kit order and Super Success](https://nikkecollection.com/en/guide/)
+- [お手入れキットの使用順と大成功の入力例](https://nikkecollection.com/ja/guide/)
+
+## Source
+
 - [Repository](https://github.com/just-goforward/Nikke-Collection-Item-Calculator)

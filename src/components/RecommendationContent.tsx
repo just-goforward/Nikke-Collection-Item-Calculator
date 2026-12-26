@@ -233,12 +233,17 @@ function RecommendationBlock({
     if (!panel) return;
 
     let measurementKey = "";
-    const updateLayout = () => {
-      const panelWidth = panel.getBoundingClientRect().width;
+    const updateLayout = (panelWidth: number) => {
+      // The desktop panel is display:none on mobile. Its observer will notify
+      // us when it becomes visible, without forcing layout during React commit.
+      if (panelWidth <= 0) {
+        measurementKey = "";
+        return;
+      }
       const nextMeasurementKey = outcomeLayoutMeasurementKey(panelWidth);
       if (nextMeasurementKey === measurementKey) return;
       measurementKey = nextMeasurementKey;
-      panel.setAttribute("data-layout", "inline");
+      if (panel.dataset["layout"] !== "inline") panel.dataset["layout"] = "inline";
 
       const copy = panel.querySelector<HTMLElement>(".outcome-copy");
       const actions = panel.querySelector<HTMLElement>(".outcome-action-group");
@@ -260,17 +265,21 @@ function RecommendationBlock({
         copyBounds.left < contentLeft - 1 || actionBounds.right > contentRight + 1;
       const copyOverflows = copy.scrollWidth > copy.clientWidth + 1;
       const actionsOverflow = actions.scrollWidth > actions.clientWidth + 1;
-      panel.setAttribute(
-        "data-layout",
-        childOverflows || copyOverflows || actionsOverflow ? "stacked" : "inline",
-      );
+      if (childOverflows || copyOverflows || actionsOverflow) panel.dataset["layout"] = "stacked";
     };
 
-    updateLayout();
-    if (typeof ResizeObserver !== "function") return;
-    const observer = new ResizeObserver(updateLayout);
-    observer.observe(panel);
-    const localeObserver = observeLocaleLayoutChanges(updateLayout);
+    if (typeof ResizeObserver !== "function") {
+      updateLayout(panel.getBoundingClientRect().width);
+      return;
+    }
+    let width = 0;
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      width = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
+      updateLayout(width);
+    });
+    observer.observe(panel, { box: "border-box" });
+    const localeObserver = observeLocaleLayoutChanges(() => updateLayout(width));
     return () => {
       observer.disconnect();
       localeObserver.disconnect();

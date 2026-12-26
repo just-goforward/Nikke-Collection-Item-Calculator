@@ -18,6 +18,12 @@ import { useTerminalSuccessAttempt } from "./terminalSuccessAttempt";
 import { observeDecision, type DecisionLifecycle } from "../analytics/decisionLifecycle";
 import { interceptOutcomeSettlement, isOutcomeReportSettlementActive, markOutcomeReportPending, withOutcomeReportSettlement } from "../analytics/acceptedOutcome";
 
+// The forecast may expire while the attempt picker is open. The pinned action
+// instance survives that change, but never a new calculation or an input edit.
+function attemptReceipt(result: SolverResult | null) {
+  return result?.inventory?.action ?? result?.certified ?? result?.inventory;
+}
+
 type UseOutcomeFlowOptions = {
   lifecycle?: DecisionLifecycle;
   observerOwner?: unknown;
@@ -47,7 +53,7 @@ export function useOutcomeFlow(options: UseOutcomeFlowOptions) {
   });
   const terminalSuccessContextRef = useRef<TerminalSuccessContext | null>(null);
   const attemptOwners = useRef(new WeakMap<TerminalSuccessContext, unknown>());
-  const attemptReceipts = useRef(new WeakMap<TerminalSuccessContext, NonNullable<SolverResult["certified"] | SolverResult["inventory"]>>());
+  const attemptReceipts = useRef(new WeakMap<TerminalSuccessContext, NonNullable<ReturnType<typeof attemptReceipt>>>());
   const attemptLifecycles = useRef(new WeakMap<TerminalSuccessContext, DecisionLifecycle>());
   const reportContexts = useRef(new WeakSet<TerminalSuccessContext>());
   const queueStatsEvent = useCallback((event: StatsSubmissionEvent) => {
@@ -87,7 +93,7 @@ export function useOutcomeFlow(options: UseOutcomeFlowOptions) {
   });
   const applyOutcome = useCallback((outcome: "success" | "fail") => {
     const owner = options.observerOwner;
-    const receipt = options.latestResultRef.current?.certified ?? options.latestResultRef.current?.inventory;
+    const receipt = attemptReceipt(options.latestResultRef.current);
     const applied = applyInnerOutcome(outcome);
     const context = terminalSuccessContextRef.current;
     if (applied && context && receipt) attemptReceipts.current.set(context, receipt);
@@ -107,7 +113,7 @@ export function useOutcomeFlow(options: UseOutcomeFlowOptions) {
       setModal((current) => ({ ...current, open: false }));
       if (!context) return;
       const receipt = attemptReceipts.current.get(context);
-      if (receipt && receipt !== (options.latestResultRef.current?.certified ?? options.latestResultRef.current?.inventory)) return;
+      if (receipt && receipt !== attemptReceipt(options.latestResultRef.current)) return;
       if (aggregateBStats && adaptive) {
         if (successAttempt === null && !confirmUnknown) {
           setLegacyOutcomeRecovery(null);

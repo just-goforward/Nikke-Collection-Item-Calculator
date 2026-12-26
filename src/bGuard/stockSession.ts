@@ -4,7 +4,6 @@ import type { SolverInput } from "../../shared/game.ts";
 import { inputKey } from "../hooks/calculatorShared.ts";
 import {
   PreviewCalculationError,
-  type ServiceCertifiedAdapter,
   ServiceCertifiedCancelled,
   type ServiceCertifiedSolveOutcome,
 } from "../hooks/serviceCertifiedTypes.ts";
@@ -25,12 +24,16 @@ type Status = StockNotice["status"];
 type Lease = { remaining: () => number };
 type Plan = { start: number; wall: number; parentHash?: string };
 const ended = () => new PreviewSourceError("admission", "expired");
+// Once inventory is ready, a stalled initial read must not keep it off screen
+// for the whole solver budget. Admitted computations keep their normal deadline.
+const FORECAST_GRACE_MS = 2_500;
 
 /** One calculator instance. Only the regular, fully audited client can promote
  * a timing comparison. A stock receipt is deliberately not a forecast input. */
 export function createStockSession() {
-  let client: ServiceCertifiedAdapter | undefined;
+  let client: ReturnType<typeof createBGuardUiAdapter> | undefined;
   let admission: Admission | undefined;
+  let preferPrepared = false;
   let previous: { receipt: StockReceipt; batch: Batch; restartOnRepeat: boolean; parentHash?: string } | undefined;
   let paused = false;
   let retiredPrices = false;
@@ -68,10 +71,11 @@ export function createStockSession() {
     let show: Parameters<StockSolveOutcome["observe"]>[0] | undefined;
     let expiry: ReturnType<typeof setTimeout> | undefined;
     let detachLease: (() => void) | undefined;
+    let settled: Promise<void> | undefined;
+    let finishAttempt: (() => void) | undefined;
     let selected: StockReceipt["action"] = null;
     let selectedParent: string | undefined;
-    // Arming an outcome locks the batch even if confirmation is cancelled.
-    // Keep the conflict for a later manual calculation across that UI change.
+    // A basis conflict survives both opening and dismissing an outcome.
     let restartOnRepeat = false;
     let status: Status = retiredPrices ? "changed" : "unavailable";
     let online: ServiceCertifiedSolveOutcome | undefined;
@@ -82,10 +86,16 @@ export function createStockSession() {
       clearTimeout(expiry);
       detachLease?.();
       detachLease = undefined;
-      // Editing inputs invalidates this request. Only failures and server holds pause later requests.
-      if (checking) client?.invalidateSolve();
+      // Before admission, an outcome retry still needs the original session
+      // and its unused parent. Edits and already submitted requests reset both.
+      if (checking) {
+        if (owns() && nextParent) client?.cancelAttempt();
+        else client?.invalidateSolve();
+      }
       checking = false;
       admission = undefined;
+      finishAttempt?.();
+      finishAttempt = undefined;
     };
     function cleanup() {
       if (stopped) return;
@@ -130,11 +140,36 @@ export function createStockSession() {
       paused = false;
       checking = true;
       const id = ++epoch;
+      let watchdog: ReturnType<typeof setTimeout> | undefined;
+      const remaining = () => duration - Math.max(performance.now() - request.start, Date.now() - request.wall);
+      settled = new Promise<void>((resolve) => {
+        finishAttempt = () => {
+          clearTimeout(watchdog);
+          resolve();
+        };
+      });
+      const timeout = () => {
+        if (!valid(id) || !checking) return;
+        const rest = Math.min(remaining(), lease?.remaining() ?? 0);
+        if (rest > 0) {
+          watchdog = setTimeout(timeout, Math.ceil(rest));
+          return;
+        }
+        paused = true;
+        cancelComparison();
+        status = lease && lease.remaining() <= 0 ? "expired" : "unavailable";
+        deferRetry();
+        if (show) publish();
+      };
       clearTimeout(expiry);
       lease = undefined;
       status = "checking";
       online = undefined;
       if (show) publish();
+      void physical.then(() => {
+        if (valid(id) && checking)
+          watchdog = setTimeout(timeout, Math.max(0, Math.ceil(Math.min(remaining(), FORECAST_GRACE_MS))));
+      }, () => { /* The owner handles inventory failures below. */ });
       const run = async () => {
         const [{ createBGuardUiAdapter }, { runtimeForecast, previewLegacyForecast }] = await Promise.all([
           import("./uiAdapter"),
@@ -142,6 +177,7 @@ export function createStockSession() {
         ]);
         if (!valid(id)) return;
         client ??= createBGuardUiAdapter(undefined, {
+          preferPrepared: () => preferPrepared,
           beforeComparison: (...args) => {
             if (!admission) throw new ServiceCertifiedCancelled();
             return admission(...args);
@@ -191,6 +227,7 @@ export function createStockSession() {
         // The adapter snapshots its argument synchronously. Keep the original
         // user request identity for the verified acquisition observer.
         if (inputKey(source) !== inputKey(input)) throw new ServiceCertifiedCancelled();
+        preferPrepared = request === plan;
         const comparison = await client.solveBestAvailable(
           source,
           undefined,
@@ -214,7 +251,7 @@ export function createStockSession() {
           output.current.value.successP.denominator !== local.value.successP.denominator
         )
           throw new Error("stock_comparison_unavailable");
-        if (!valid(id) || !lease || !(lease.remaining() > 0)) throw ended();
+        if (!valid(id) || !lease || !(lease.remaining() > 0) || remaining() <= 0) throw ended();
         // A recovered online request may not have an authenticated price parent.
         // Never silently switch the ongoing batch to a different inventory basis.
         if (
@@ -249,6 +286,8 @@ export function createStockSession() {
           if (!valid(id)) return;
           checking = false;
           admission = undefined;
+          finishAttempt?.();
+          finishAttempt = undefined;
           if (!online && status !== "basis") deferRetry();
           if (show) publish();
         });
@@ -256,7 +295,7 @@ export function createStockSession() {
 
     function scheduleExpiry() {
       clearTimeout(expiry);
-      if (!owns() || locked || !online) return;
+      if (!owns() || !online) return;
       const rest = lease?.remaining() ?? 0;
       if (!(rest > 0)) {
         detachLease?.();
@@ -271,15 +310,16 @@ export function createStockSession() {
     const canRetry = () =>
       !checking && !locked && !online && !retiredPrices && status !== "delayed" && status !== "basis";
     const retry = () => {
-      if (!owns() || !canRetry() || document.hidden) return;
+      // A previously rendered retry can outlive the inventory-only O/X picker.
+      if (!owns() || selected || !canRetry() || document.hidden) return;
       forecastHold.resume();
       attempt({ start: performance.now(), wall: Date.now() });
     };
     let resumeAfterHidden = document.hidden && !paused && !forecastHold.blocked();
     function restore() {
-      if (document.hidden || !owns() || locked) return;
+      if (document.hidden || !owns()) return;
       if (online) scheduleExpiry();
-      if (!resumeAfterHidden) return;
+      if (!resumeAfterHidden || locked) return;
       resumeAfterHidden = false;
       if (!online && !forecastHold.blocked()) retry();
     }
@@ -297,6 +337,7 @@ export function createStockSession() {
     // Cover the loading transition before the React observer takes ownership.
     document.addEventListener("visibilitychange", visibility);
     window.addEventListener("pageshow", restore);
+    if (!paused && !document.hidden && input.start.level !== 15 && !retiredPrices) forecastHold.resume();
     if (!paused && !forecastHold.blocked()) attempt(plan);
     else deferRetry();
 
@@ -310,13 +351,17 @@ export function createStockSession() {
         throw new Error("certified_total_deadline", { cause: error });
       throw new PreviewCalculationError("worker", "compute");
     }
+    // A verdict of "use now" is just as final as "wait". Never publish an
+    // interim kit while this solve's comparison can still change the action.
+    while (owns() && checking && settled) await settled;
     if (!owns()) throw new ServiceCertifiedCancelled(disposed);
+    if (online && !(lease && lease.remaining() > 0)) scheduleExpiry();
     const choice = inventoryAction(input, current);
     function render(): StockSolveOutcome["result"] {
       const action = locked ? selected : online ? online.result.certified.action : retiredPrices ? null : choice;
       const receipt: StockReceipt = {
         action,
-        views: inventoryViews(input, current, action, status, canRetry() ? retry : undefined),
+        views: inventoryViews(input, current, action, status, canRetry() ? retry : undefined, locked),
         lock() {
           if (!owns() || !receipt.action || previous?.receipt !== receipt) return false;
           if (locked) return true;
@@ -325,16 +370,33 @@ export function createStockSession() {
             scheduleExpiry();
             return false;
           }
-          // The user may already have spent this batch. Retire the timing verdict,
-          // keeping only the selected physical action and its authenticated lineage.
-          locked = true;
+          // Opening O/X is not a spend. Keep the visible verdict and its expiry
+          // observer. A real expiry may withdraw timing, never change this batch.
+          resumeAfterHidden = false;
           selected = receipt.action;
-          selectedParent = online?.result.certified.output.inputSha256;
-          online = undefined;
-          cancelComparison();
-          status = "locked";
-          if (show) publish();
+          if (!online) {
+            if (checking) {
+              cancelComparison();
+              status = "unavailable";
+              if (show) publish();
+            }
+            return true;
+          }
+          locked = true;
+          selectedParent = online.result.certified.output.inputSha256;
+          if (selectedParent) previous.parentHash = selectedParent;
           return true;
+        },
+        release() {
+          if (!owns() || previous?.receipt !== receipt) return;
+          selected = null;
+          if (!locked) return;
+          locked = false;
+          selectedParent = undefined;
+          delete previous.parentHash;
+          // Nothing changes on screen unless the forecast expired in the
+          // confirmation dialog. In that case restore the stock action and retry.
+          if (!online && show) publish();
         },
       };
       previous = {

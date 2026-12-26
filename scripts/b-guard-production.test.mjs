@@ -4,7 +4,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { calculatorStylesheet } from "./localized-pages.ts";
+import forecastRoot from "../rollback/b-guard-production/forecast-root.json" with { type: "json" };
 import previousRoot from "../rollback/b-guard-production/previous-root.json" with { type: "json" };
+import recalculationRoot from "../rollback/b-guard-production/recalculation-root.json" with { type: "json" };
 import retention from "../rollback/b-guard-production/retained.json" with { type: "json" };
 import solverRoot from "../rollback/b-guard-production/solver-root.json" with { type: "json" };
 import stockRoot from "../rollback/b-guard-production/stock-root.json" with { type: "json" };
@@ -49,14 +52,15 @@ test("B-Guard production packager emits verified three-worker root artifact with
   assert.equal(receipt.deploymentApproved, false);
   const legacy = retention.generations[0].assets;
   const retained = new Set(
-    [...legacy, ...previousRoot.assets, ...solverRoot.assets, ...stockRoot.assets].map(({ url }) => url.slice(1)),
+    [...legacy, ...previousRoot.assets, ...solverRoot.assets, ...stockRoot.assets, ...recalculationRoot.assets, ...forecastRoot.assets]
+      .map(({ url }) => url.slice(1)),
   );
   const formerWasm = solverRoot.assets.find(({ url }) => url.endsWith(".wasm")).url.slice(1);
   await t.test("open B-1 tabs keep their exact 22 assets from one live generation", async () => {
-    assert.equal(receipt.coexistence.retainedGenerationCount, 4);
-    assert.equal(receipt.coexistence.retainedFileCount, 49 + stockRoot.assets.length);
+    assert.equal(receipt.coexistence.retainedGenerationCount, 6);
+    assert.equal(receipt.coexistence.retainedFileCount, 49 + stockRoot.assets.length + recalculationRoot.assets.length + forecastRoot.assets.length);
     assert.equal(legacy.length, 22);
-    assert.equal(retained.size, 49 + stockRoot.assets.length);
+    assert.equal(retained.size, receipt.coexistence.retainedFileCount);
     for (const rel of retained) assert.ok(Object.hasOwn(receipt.files, rel), rel);
     for (const [rel, digest] of [
       [liveWasm, liveWasmSha],
@@ -108,6 +112,35 @@ test("B-Guard production packager emits verified three-worker root artifact with
     assert.ok(stockRoot.shared.some(({ url }) => url === "/" + receipt.bGuardNative.wasmAssetFile));
   });
 
+  await t.test("an open recalculation tab keeps its entry, lazy modules and workers", async () => {
+    const runtime = [...recalculationRoot.assets, ...recalculationRoot.shared];
+    assert.equal(new Set(runtime.map(({ url }) => url)).size, 33);
+    for (const { url, bytes, sha256: digest } of runtime) {
+      const content = await readFile(join(outDir, url.slice(1)));
+      assert.equal(content.byteLength, bytes, url);
+      assert.equal(sha256(content), digest, url);
+    }
+    for (const rel of [
+      "assets/index-bg-BQnq1pwk.js", "assets/browserWorker-bg-o5UxFCxp.js",
+      "assets/browserAuditWorker-bg-CPXheSIy.js", "assets/browserStockWorker-bg-DWRU9wa9.js",
+      "assets/stockSession-bg-B0V7RnBn.js",
+    ]) assert.ok(retained.has(rel), rel);
+    assert.ok(recalculationRoot.shared.some(({ url }) => url === "/" + receipt.bGuardNative.wasmAssetFile));
+  });
+
+  await t.test("open forecast tabs keep their original stylesheet, scripts, workers and engine", async () => {
+    const runtime = [...forecastRoot.assets, ...forecastRoot.shared];
+    assert.equal(new Set(runtime.map(({ url }) => url)).size, 34);
+    assert.equal(runtime.length, 34);
+    assert.ok(retained.has("assets/index-bg-D0BYP1E9.css"));
+    for (const { url, bytes, sha256: digest } of runtime) {
+      const content = await readFile(join(outDir, url.slice(1)));
+      assert.equal(content.byteLength, bytes, url);
+      assert.equal(sha256(content), digest, url);
+    }
+    assert.ok(forecastRoot.shared.some(({ url }) => url === "/" + receipt.bGuardNative.wasmAssetFile));
+  });
+
   const boundary = JSON.parse(await readFile(join(outDir, ".vite/certified-boundary.json"), "utf8"));
   const workerSources = boundary.perWorker.map((w) => w.source).sort();
   assert.deepEqual(workerSources, [
@@ -143,6 +176,29 @@ test("B-Guard production packager emits verified three-worker root artifact with
       assert.ok(rules.includes(`/${wasm}\n  Cache-Control: public, max-age=31536000, immutable`), wasm);
     }
     assert.equal(headers.includes("noindex"), false, "Production root must remain indexable");
+  });
+
+  await t.test("the public candidate has only public guide URLs and reciprocal localized links", async () => {
+    const sitemap = await readFile(join(outDir, "sitemap.xml"), "utf8");
+    const links = await readFile(join(outDir, "llms.txt"), "utf8");
+    const dirs = ["", "en/", "ja/"];
+    assert.equal(sitemap.match(/<loc>/g)?.length, 15);
+    for (const dir of dirs) {
+      const home = await readFile(join(outDir, dir, "index.html"), "utf8");
+      const guide = await readFile(join(outDir, dir, "guide/index.html"), "utf8");
+      const canonical = `https://nikkecollection.com/${dir}guide/`;
+      assert.equal(calculatorStylesheet(guide), calculatorStylesheet(home));
+      assert.ok(guide.includes('href="/fonts/pretendard-1.3.9/'));
+      assert.ok(guide.includes('"collectionThemeMode"'));
+      assert.doesNotMatch(guide, /<script[^>]*\bsrc=|modulepreload|\.wasm\b|\/api\//);
+      assert.ok(home.includes(`href="/${dir}guide/"`));
+      assert.ok(guide.includes(`rel="canonical" href="${canonical}"`));
+      assert.ok(guide.includes(`<a href="/${dir}"`));
+      assert.ok(sitemap.includes(`<loc>${canonical}</loc>`));
+      assert.ok(links.includes(`(${canonical})`));
+      for (const other of dirs) assert.ok(guide.includes(`<a href="/${other}guide/"`));
+      assert.doesNotMatch(home + guide + sitemap + links, /noindex|staging\.nikkecollection\.com|\/preview\//);
+    }
   });
 
   // Re-verification succeeds on clean artifact.
@@ -244,6 +300,11 @@ test("B-Guard production packager emits verified three-worker root artifact with
     await rejectForgedFile(receipt.workers.stockEntry, (bytes) =>
       Buffer.from(`${bytes}\nfetch("/api/forecast")`), /b_guard_production_stock_worker_not_local/);
   });
+  await t.test("production rejects the staging forecast panel even with a rewritten receipt", async () => {
+    await rejectForgedFile("index.html", (bytes) =>
+      Buffer.from(bytes.toString() + '<div data-testid="preview-expected-supply"></div>'),
+      /b_guard_production_forbidden_marker/);
+  });
   await t.test("a rewritten receipt cannot authorize tampered retained B-1 bytes", async () => {
     await rejectForgedFile(liveEntry, () => Buffer.from("tampered"), /b_guard_production_retained_file_mismatch/);
   });
@@ -251,6 +312,12 @@ test("B-Guard production packager emits verified three-worker root artifact with
     await rejectForgedFile("assets/uiAdapter-bg-BLSl9Vjy.js", () => Buffer.from("tampered"), /b_guard_production_retained_file_mismatch/);
   });
   await t.test("a rewritten receipt cannot replace a retained stock worker or a shared chunk", async () => {
+    await rejectForgedFile("assets/index-bg-D0BYP1E9.css", () => Buffer.from("tampered"),
+      /b_guard_production_retained_file_mismatch/);
+    await rejectForgedFile("assets/browserWorker-bg-C0x99PPa.js", () => Buffer.from("tampered"),
+      /b_guard_production_retained_file_mismatch/);
+    await rejectForgedFile("assets/browserStockWorker-bg-DWRU9wa9.js", () => Buffer.from("tampered"),
+      /b_guard_production_retained_file_mismatch/);
     await rejectForgedFile("assets/browserStockWorker-bg-Bqf27brA.js", () => Buffer.from("tampered"),
       /b_guard_production_retained_file_mismatch/);
     await rejectForgedFile("assets/supplyForecastRuntime-bg-BpgpOzmm.js", () => Buffer.from("tampered"),
@@ -325,6 +392,7 @@ test("B-Guard production packager emits verified three-worker root artifact with
   assert.equal(normalizedInitial.some((id) => id.endsWith("/src/analytics/useBOutcomePort.ts")), false);
   assert.equal(normalizedInitial.some((id) => id.endsWith("/src/bGuard/disabledOutcomePort.ts")), true);
   assert.equal(normalizedInitial.some((id) => id.endsWith("/src/bGuard/productionPreviewSupply.ts")), true);
+  assert.equal(normalizedInitial.some((id) => id.endsWith("/src/components/PreviewSupply.tsx")), false);
   const incidentEntry = manifest["src/bGuard/incidentTransport.ts"];
   assert.ok(incidentEntry?.file, "Expected aliased src/bGuard/incidentTransport.ts chunk in manifest");
   const incidentChunkCode = await readFile(join(outDir, incidentEntry.file), "utf8");

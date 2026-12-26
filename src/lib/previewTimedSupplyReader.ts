@@ -15,7 +15,7 @@ export const readPreviewTimedSupply: PreviewReader<PreviewTimedSupply> = async s
     throw error;
   });
   if (!publication?.artifact) throw new Error('preview_supply_unavailable');
-  const joint = legacyD0 ? await readPreviewJoint(snapshot, publication, signal, legacyD0.timedOff) : null;
+  const joint = legacyD0 ? await readPreviewJoint(snapshot, publication, signal, legacyD0.timedOff, undefined, "prepare") : null;
   if (legacyD0 && !joint) throw new Error('preview_supply_unavailable');
   const source = joint?.snapshot ?? snapshot;
   const calendar = previewTimedSupply({ asOf, snapshot: source,

@@ -16,6 +16,83 @@
 }
 
 /* Locale fonts upgrade after the fallback-font app shell has rendered. */
+.sr-only,
+.sr-only *,
+.kit-guide-link,
+.kit-intro {
+  font-family: system-ui, sans-serif;
+}
+
+#app:has(> .kit-intro) {
+  padding-block: 24px;
+}
+
+@media (prefers-color-scheme: dark) {
+  body:not(.theme-light, .theme-dark):has(.kit-intro) {
+    --bg: #1a1c1f;
+    --surface: #23262a;
+    --ink: #e8eaed;
+    --line: #393d43;
+  }
+}
+
+.kit-intro {
+  width: min(100% - 32px, 44rem);
+  margin-inline: auto;
+  padding: clamp(16px, 4vw, 32px);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  line-height: 1.7;
+}
+
+.kit-intro h1 {
+  font-size: 1.35rem;
+  font-weight: 750;
+}
+
+.kit-intro-links,
+.kit-intro nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 16px;
+}
+
+.kit-intro-links {
+  margin-top: 4px;
+}
+
+.kit-intro a,
+.kit-guide-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.kit-intro a[aria-current] {
+  text-decoration: none;
+  font-weight: 700;
+}
+
+.kit-intro:lang(ja) {
+  word-break: normal;
+}
+
+.kit-guide-link {
+  /* Use the heading's existing vertical padding for the tap target. */
+  margin-block: -11px;
+  flex: none;
+  color: var(--green-dark);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
 
 .boot-error {
   display: grid;
