@@ -298,14 +298,14 @@ export function createBGuardUiAdapter(
         if ((!legacyD0 || joint) && (!rootCandidate || (rootConditional && joint?.supplyReference)) &&
             adaptiveShell && final.result.certified.final && run.output.status === "complete") {
           const certified = final.result.certified;
-          // A verified forecast belongs to the calculation regardless of the
-          // timing verdict. A probability comparison can still be inapplicable.
-          if (!rootCandidate || bindings.beforeComparison) certified.previewTimedSupply = previewTimedSupply(requestInput);
+          // Only staging displays the full table. Production projects arrivals
+          // for the comparison without retaining them in the displayed result.
+          if (!rootCandidate) certified.previewTimedSupply = previewTimedSupply(requestInput);
           if (typeof __B_GUARD_COMPARISON__ !== "undefined" && __B_GUARD_COMPARISON__) {
             const valid = () => remainingMs() > 0 && (!joint || (performance.now() < joint.until && Date.now() < joint.wallUntil));
             if (valid()) {
               try {
-                const timing = rootCandidate && certified.previewTimedSupply === undefined
+                const timing = rootCandidate
                   ? { ...certified, previewTimedSupply: previewTimedSupply(requestInput) }
                   : certified;
                 const comparison = compareKitTiming(requestInput, run.output, timing, __B_GUARD_RECEIPTS__,

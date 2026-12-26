@@ -12,6 +12,7 @@ import { parse } from "parse5";
 import type { Manifest } from "vite";
 import previewTrust from "../preview-gateway/trust.json" with { type: "json" };
 import previousRoot from "../rollback/b-guard-production/previous-root.json" with { type: "json" };
+import recalculationRoot from "../rollback/b-guard-production/recalculation-root.json" with { type: "json" };
 import retention from "../rollback/b-guard-production/retained.json" with { type: "json" };
 import solverRoot from "../rollback/b-guard-production/solver-root.json" with { type: "json" };
 import stockRoot from "../rollback/b-guard-production/stock-root.json" with { type: "json" };
@@ -94,12 +95,17 @@ const FORBIDDEN_MARKERS = [
   "/api/decision-outcomes",
   "preview-current-candidate",
   "preview-verification",
+  "preview-expected-supply",
+  "conditional-supply",
   "현재 재고 기준 최적 행동",
   "조건부 모델 검증",
+  "계산에 사용한 14일 키트 조각 예보",
   "Best action with current stock",
   "Conditional model verification",
+  "14-day kit piece forecast used for this calculation",
   "現在の在庫での最適行動",
   "条件付きモデルの検証",
+  "計算に使用した14日間のキット素材予報",
 ] as const;
 
 const PRIVACY_LOCALE_BY_FILE = new Map<string, SiteLocale>(
@@ -167,6 +173,11 @@ async function assertBGuardProductionStatsAssets(
     normalizedInitial.some((id) => id.endsWith("/src/bGuard/productionPreviewSupply.ts")),
     true,
     "b_guard_production_preview_supply_alias_missing",
+  );
+  assert.equal(
+    normalizedInitial.some((id) => id.endsWith("/src/components/PreviewSupply.tsx")),
+    false,
+    "b_guard_production_unaliased_preview_supply",
   );
   const omitted = new Set(
     provenOrphans.map((name) => {
@@ -284,7 +295,7 @@ async function assertBGuardProductionPrivacy(dist: string): Promise<void> {
 }
 
 export type BGuardProductionFilePin = { bytes: number; sha256: string };
-const retainedRoots = [previousRoot, solverRoot, stockRoot];
+const retainedRoots = [previousRoot, solverRoot, stockRoot, recalculationRoot];
 
 function retainedAssetPins(): Map<string, BGuardProductionFilePin> {
   if (retention.version !== 1 || !Array.isArray(retention.generations) || !retention.generations.length) {
@@ -327,7 +338,7 @@ function retainedAssetPins(): Map<string, BGuardProductionFilePin> {
     }
   }
   // Earlier pages need their exact lazy chunks. The first two share an old
-  // solver. The stock-first page shares its WASM with the active build.
+  // solver. Both stock-first pages share their WASM with the active build.
   for (const root of retainedRoots) {
     if (
       root.profile !== B_GUARD_PRODUCTION_PROFILE ||
@@ -367,7 +378,7 @@ const retainedPins = retainedAssetPins();
 // Shared files are served by the active build. If a dependency update changes
 // a URL, archive the original bytes before removing it from the shared set.
 function assertSharedStockAssets(files: Record<string, BGuardProductionFilePin>): void {
-  for (const { url, bytes, sha256 } of stockRoot.shared) {
+  for (const { url, bytes, sha256 } of [...stockRoot.shared, ...recalculationRoot.shared]) {
     const rel = url.slice(1);
     const active = files[rel];
     if (!url.startsWith("/assets/") || retainedPins.has(rel) ||

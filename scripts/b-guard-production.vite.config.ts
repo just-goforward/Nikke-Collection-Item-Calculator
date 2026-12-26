@@ -30,7 +30,6 @@ function bGuardProductionOriginAliasPlugin(): Plugin {
     },
     async resolveId(source, importer, options) {
       if (!importer || source.startsWith("\0")) return null;
-      if (importer.replaceAll("\\", "/") === productionPreviewSupplyTarget) return null;
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
       if (!resolved) return null;
       const target = resolved.id.replaceAll("\\", "/");
