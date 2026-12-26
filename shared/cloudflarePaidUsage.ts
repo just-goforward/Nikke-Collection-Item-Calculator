@@ -1,6 +1,9 @@
 import { readBoundedJson } from "./boundedHttp.ts";
 import { listCloudflareD1Databases } from "./cloudflareD1Catalog.ts";
-import { CLOUDFLARE_PAID_USAGE_QUERY } from "./cloudflarePaidUsageQuery.ts";
+import {
+  CLOUDFLARE_D1_ROWS_QUERY,
+  CLOUDFLARE_PAID_USAGE_QUERY,
+} from "./cloudflarePaidUsageQuery.ts";
 import {
   assertWorkerRuntimeWindowPair,
   resolveWorkerRuntimeWindow,
@@ -118,6 +121,58 @@ type CloudflarePaidUsageInput = {
 export async function fetchCloudflarePaidUsageSnapshot(
   input: CloudflarePaidUsageInput,
 ): Promise<CloudflarePaidUsageSnapshot> {
+  return (await readPaidUsageSample(input)).snapshot;
+}
+
+// The existing error code remains stable. Only these five counter names and
+// their numeric values are suitable for structured diagnostics.
+export class PaidCounterRegression extends Error {
+  readonly field: keyof UsageTotals;
+  readonly before: number;
+  readonly observed: number;
+
+  readonly rowsOnly: boolean;
+
+  constructor(field: keyof UsageTotals, before: UsageTotals, after: UsageTotals) {
+    super(`cloudflare_paid_counter_regression:${field}`);
+    this.field = field;
+    this.before = before[field];
+    this.observed = after[field];
+    this.rowsOnly =
+      after.workerRequests >= before.workerRequests &&
+      after.workerCpuMs >= before.workerCpuMs &&
+      after.d1StorageBytes >= before.d1StorageBytes;
+  }
+}
+
+export class IncompleteUsageSample extends Error {
+  readonly missingGroups: number;
+  readonly rowsOnly = false;
+
+  constructor(missingGroups: number) {
+    super("cloudflare_paid_retry_groups_missing");
+    this.missingGroups = missingGroups;
+  }
+}
+
+// Only the guard opts in. Raw groups stay in memory for the cross-check.
+// Neither raw groups nor credentials enter a snapshot, an error or a log.
+export type PaidD1Read = {
+  rows: readonly unknown[];
+  ms: number;
+  declaredBytes: number | null;
+};
+export type PaidUsageTrace = {
+  catalog?: ReadonlyMap<string, string>;
+  first?: PaidD1Read;
+  second?: PaidD1Read;
+  transportRetried?: boolean;
+  partial?: boolean;
+};
+
+// Keep the first plan, catalog and time range for a possible recheck. Never
+// combine the largest values from different responses into synthetic evidence.
+export async function readPaidUsageSample(input: CloudflarePaidUsageInput, trace?: PaidUsageTrace) {
   assertCloudflarePaidUsageInput(input);
 
   const fetchImpl = input.fetchImpl ?? fetch;
@@ -133,20 +188,28 @@ export async function fetchCloudflarePaidUsageSnapshot(
     plan.periodStart,
     WORKER_RUNTIME_WINDOW_MS,
   );
-  const [databaseNames, analytics] = await Promise.all([
-    listCloudflareD1Databases(fetchImpl, input.accountId, input.analyticsToken),
+  const range = {
+    accountTag: input.accountId,
+    startDate,
+    endDate,
+    startTimestamp: plan.periodStart,
+    endTimestamp: capturedAt,
+    runtimeStartTimestamp: runtimeStartedAt,
+    runtimeEndTimestamp: runtimeEndedAt,
+  };
+  const query = (attempts: number, reuse?: AnalyticsGroups) =>
     queryAccountAnalytics(
       fetchImpl,
-      input.accountId,
       input.analyticsToken,
-      startDate,
-      endDate,
-      plan.periodStart,
-      capturedAt,
-      runtimeStartedAt,
-      runtimeEndedAt,
+      range,
       graphqlRetryDelayMs,
-    ),
+      attempts,
+      reuse,
+      trace,
+    );
+  const [databaseNames, initial] = await Promise.all([
+    listCloudflareD1Databases(fetchImpl, input.accountId, input.analyticsToken),
+    query(GRAPHQL_MAX_ATTEMPTS),
   ]);
 
   for (const databaseId of Object.values(D1_DATABASE_IDS)) {
@@ -154,39 +217,61 @@ export async function fetchCloudflarePaidUsageSnapshot(
       throw new Error(`cloudflare_d1_database_missing:${databaseId}`);
     }
   }
-  for (const databaseId of analytics.databaseIds) {
-    if (!databaseNames.has(databaseId)) {
-      databaseNames.set(databaseId, `unknown-${databaseId.slice(0, 12)}`);
+  const snapshotFrom = (groups: AnalyticsGroups): CloudflarePaidUsageSnapshot => {
+    const analytics = aggregateAnalyticsGroups(groups);
+    const names = new Map(databaseNames);
+    for (const databaseId of analytics.databaseIds) {
+      if (!names.has(databaseId)) {
+        names.set(databaseId, `unknown-${databaseId.slice(0, 12)}`);
+      }
     }
-  }
 
-  const databases = [...databaseNames.entries()]
-    .map(([databaseId, databaseName]) => ({
-      databaseId,
-      databaseName,
-      rowsReadObserved: analytics.databaseUsage.get(databaseId)?.rowsRead ?? 0,
-      rowsWrittenObserved: analytics.databaseUsage.get(databaseId)?.rowsWritten ?? 0,
-      storageBytesObserved: analytics.databaseStorage.get(databaseId) ?? 0,
-    }))
-    .sort((left, right) => left.databaseId.localeCompare(right.databaseId));
+    const databases = [...names.entries()]
+      .map(([databaseId, databaseName]) => ({
+        databaseId,
+        databaseName,
+        rowsReadObserved: analytics.databaseUsage.get(databaseId)?.rowsRead ?? 0,
+        rowsWrittenObserved: analytics.databaseUsage.get(databaseId)?.rowsWritten ?? 0,
+        storageBytesObserved: analytics.databaseStorage.get(databaseId) ?? 0,
+      }))
+      .sort((left, right) => left.databaseId.localeCompare(right.databaseId));
 
-  return {
-    version: 2,
-    source: "cloudflare-paid-account-analytics-v2",
-    accountId: input.accountId,
-    capturedAt,
-    plan,
-    daily: analytics.daily.sort((left, right) => left.date.localeCompare(right.date)),
-    databases,
-    workers: [...analytics.workerUsage.values()].sort((left, right) =>
-      left.scriptName.localeCompare(right.scriptName),
-    ),
-    workerRuntime: {
-      startedAt: runtimeStartedAt,
-      endedAt: runtimeEndedAt,
-      workers: [...analytics.runtimeWorkerUsage.values()].sort((left, right) =>
+    return {
+      version: 2,
+      source: "cloudflare-paid-account-analytics-v2",
+      accountId: input.accountId,
+      capturedAt,
+      plan,
+      daily: analytics.daily.sort((left, right) => left.date.localeCompare(right.date)),
+      databases,
+      workers: [...analytics.workerUsage.values()].sort((left, right) =>
         left.scriptName.localeCompare(right.scriptName),
       ),
+      workerRuntime: {
+        startedAt: runtimeStartedAt,
+        endedAt: runtimeEndedAt,
+        workers: [...analytics.runtimeWorkerUsage.values()].sort((left, right) =>
+          left.scriptName.localeCompare(right.scriptName),
+        ),
+      },
+    };
+  };
+
+  const snapshot = snapshotFrom(initial);
+  if (trace) trace.catalog = databaseNames;
+  return {
+    snapshot,
+    async recheck(regression: PaidCounterRegression | IncompleteUsageSample) {
+      await waitBeforeRetry(graphqlRetryDelayMs);
+      // Re-read the entire paired D1 series on a row regression. Other
+      // counters keep their original measurement, including any real spike.
+      const repeated = await query(1, regression.rowsOnly ? initial : undefined);
+      const missingGroups = countMissingGroups(initial, repeated);
+      if (missingGroups > 0) throw new IncompleteUsageSample(missingGroups);
+      const next = snapshotFrom(repeated);
+      // A recovery in one counter must not conceal a new loss in another.
+      checkPaidCounters(usageTotals(snapshot), next);
+      return next;
     },
   };
 }
@@ -251,13 +336,34 @@ export function nearestRankP95(values: number[]) {
   return sorted[Math.ceil(sorted.length * 0.95) - 1] ?? 0;
 }
 
+// Both the original monthly projection and the independently measured
+// interval must be safe. Only projections may include a risk reserve.
+export function evaluateD1IntervalBudget(
+  current: CloudflarePaidUsageSnapshot,
+  baseline: CloudflarePaidUsageSnapshot | null,
+  minimum: Pick<UsageTotals, "d1RowsRead" | "d1RowsWritten">,
+): D1BudgetEvaluation {
+  if (baseline) {
+    assertComparableSnapshots(baseline, current);
+    const minutes = elapsedMinutes(baseline.capturedAt, current.capturedAt);
+    if (minutes < CLOUDFLARE_PAID_THRESHOLDS.burnInMinutes || minutes > 6 * 60)
+      throw new Error("cloudflare_paid_recent_window_too_long");
+  }
+  return evaluate(current, baseline, minimum);
+}
+
 function evaluate(
   current: CloudflarePaidUsageSnapshot,
   baseline: CloudflarePaidUsageSnapshot | null,
+  minimum?: Pick<UsageTotals, "d1RowsRead" | "d1RowsWritten">,
 ): D1BudgetEvaluation {
   assertSnapshot(current);
   const observed = usageTotals(current);
   const projected = projectedTotals(current, baseline, observed);
+  if (minimum) {
+    projected.d1RowsRead = Math.max(projected.d1RowsRead, safeInteger(minimum.d1RowsRead));
+    projected.d1RowsWritten = Math.max(projected.d1RowsWritten, safeInteger(minimum.d1RowsWritten));
+  }
   const metricEvidence = buildMetricEvidence(observed, projected);
   const governing = [...metricEvidence].sort(
     (left, right) =>
@@ -404,12 +510,9 @@ function recentDailyRates(
   const minutes = elapsedMinutes(baseline.capturedAt, current.capturedAt);
   const multiplier = (24 * 60) / minutes;
   const before = usageTotals(baseline);
-  const after = usageTotals(current);
-  const delta = (field: keyof UsageTotals) => {
-    const value = after[field] - before[field];
-    if (value < 0) throw new Error(`cloudflare_paid_counter_regression:${field}`);
-    return safeInteger(value * multiplier);
-  };
+  const after = checkPaidCounters(before, current);
+  const delta = (field: keyof UsageTotals) =>
+    safeInteger((after[field] - before[field]) * multiplier);
   return {
     workerRequests: delta("workerRequests"),
     workerCpuMs: delta("workerCpuMs"),
@@ -419,7 +522,47 @@ function recentDailyRates(
   };
 }
 
-function usageTotals(snapshot: CloudflarePaidUsageSnapshot): UsageTotals {
+// Aggregate totals can still rise when both responses omit the same source.
+// Reject a disappearance of previously positive usage during stale recovery.
+export function checkRecoverySample(
+  previous: D1QuotaEvidence,
+  current: CloudflarePaidUsageSnapshot,
+) {
+  checkPaidCounters(previous.usage, current);
+  const databases = new Map(current.databases.map((row) => [row.databaseId, row]));
+  const workers = new Map(current.workers.map((row) => [row.scriptName, row]));
+  let missing = 0;
+  for (const old of previous.databases) {
+    const row = databases.get(old.databaseId);
+    if (
+      (old.rowsReadObserved > 0 && !row?.rowsReadObserved) ||
+      (old.rowsWrittenObserved > 0 && !row?.rowsWrittenObserved) ||
+      (old.storageBytesObserved > 0 && !row?.storageBytesObserved)
+    )
+      missing++;
+  }
+  for (const old of previous.workers) {
+    const row = workers.get(old.scriptName);
+    if (
+      (old.requestsObserved > 0 && !row?.requestsObserved) ||
+      (old.cpuMsObserved > 0 && !row?.cpuMsObserved)
+    )
+      missing++;
+  }
+  if (missing) throw new IncompleteUsageSample(missing);
+}
+
+function checkPaidCounters(before: UsageTotals, snapshot: CloudflarePaidUsageSnapshot) {
+  const after = usageTotals(snapshot);
+  for (const field of Object.keys(after) as (keyof UsageTotals)[]) {
+    if (after[field] < before[field]) {
+      throw new PaidCounterRegression(field, before, after);
+    }
+  }
+  return after;
+}
+
+export function usageTotals(snapshot: CloudflarePaidUsageSnapshot): UsageTotals {
   return {
     workerRequests: sum(snapshot.workers, "requestsObserved"),
     workerCpuMs: sum(snapshot.workers, "cpuMsObserved"),
@@ -659,32 +802,54 @@ function normalizeRatePlanId(value: unknown) {
     : "";
 }
 
+type AnalyticsGroups = {
+  d1: unknown[];
+  storage: unknown[];
+  workers: unknown[];
+  runtime: unknown[];
+};
+
+function countMissingGroups(before: AnalyticsGroups, after: AnalyticsGroups) {
+  const key = (row: unknown) => {
+    const d = nestedRecord(row, "dimensions", "dimensions");
+    return JSON.stringify([d["date"], d["databaseId"], d["scriptName"], d["status"]]);
+  };
+  let missing = 0;
+  for (const group of Object.keys(before) as (keyof AnalyticsGroups)[]) {
+    if (before[group] === after[group]) continue;
+    const keys = new Set(after[group].map(key));
+    for (const row of before[group]) if (!keys.has(key(row))) missing++;
+  }
+  return missing;
+}
+
 async function queryAccountAnalytics(
   fetchImpl: typeof fetch,
-  accountId: string,
   token: string,
-  startDate: string,
-  endDate: string,
-  startTimestamp: string,
-  endTimestamp: string,
-  runtimeStartTimestamp: string,
-  runtimeEndTimestamp: string,
+  range: {
+    accountTag: string;
+    startDate: string;
+    endDate: string;
+    startTimestamp: string;
+    endTimestamp: string;
+    runtimeStartTimestamp: string;
+    runtimeEndTimestamp: string;
+  },
   retryDelayMs: number,
-) {
-  const requestBody = JSON.stringify({
-    query: CLOUDFLARE_PAID_USAGE_QUERY,
-    variables: {
-      accountTag: accountId,
-      startDate,
-      endDate,
-      startTimestamp,
-      endTimestamp,
-      runtimeStartTimestamp,
-      runtimeEndTimestamp,
-    },
-  });
+  maxAttempts: number,
+  reuse?: AnalyticsGroups,
+  trace?: PaidUsageTrace,
+): Promise<AnalyticsGroups> {
+  const began = trace ? Date.now() : 0;
+  const { accountTag, startDate, endDate } = range;
+  const requestBody = JSON.stringify(
+    reuse
+      ? { query: CLOUDFLARE_D1_ROWS_QUERY, variables: { accountTag, startDate, endDate } }
+      : { query: CLOUDFLARE_PAID_USAGE_QUERY, variables: range },
+  );
   let response: Response | null = null;
-  for (let attempt = 1; attempt <= GRAPHQL_MAX_ATTEMPTS; attempt += 1) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (trace && attempt > 1) trace.transportRetried = true;
     try {
       const candidate = await fetchImpl("https://api.cloudflare.com/client/v4/graphql", {
         method: "POST",
@@ -697,7 +862,7 @@ async function queryAccountAnalytics(
         signal: AbortSignal.timeout(GRAPHQL_API_TIMEOUT_MS),
       });
       if (!candidate.ok) {
-        if (attempt < GRAPHQL_MAX_ATTEMPTS && isRetryableHttpStatus(candidate.status)) {
+        if (attempt < maxAttempts && isRetryableHttpStatus(candidate.status)) {
           await candidate.body?.cancel().catch(() => undefined);
           await waitBeforeRetry(retryDelayMs);
           continue;
@@ -708,7 +873,7 @@ async function queryAccountAnalytics(
       break;
     } catch (error) {
       if (isTimeoutError(error)) {
-        if (attempt < GRAPHQL_MAX_ATTEMPTS) {
+        if (attempt < maxAttempts) {
           await waitBeforeRetry(retryDelayMs);
           continue;
         }
@@ -730,31 +895,40 @@ async function queryAccountAnalytics(
   const account = accounts[0];
   if (!isRecord(account)) throw new Error("cloudflare_paid_graphql_account_missing");
 
-  const d1Groups = requiredArray(account["d1AnalyticsAdaptiveGroups"], "d1_groups");
-  const storageGroups = requiredArray(account["d1StorageAdaptiveGroups"], "d1_storage_groups");
-  const workerGroups = requiredArray(account["workersInvocationsAdaptive"], "worker_groups");
-  const runtimeWorkerGroups = requiredArray(account["workerRuntime"], "worker_runtime_groups");
-
-  assertGraphqlGroupLimit(d1Groups, "d1_groups");
-  assertGraphqlGroupLimit(storageGroups, "d1_storage_groups");
-  assertGraphqlGroupLimit(workerGroups, "worker_groups");
-  assertGraphqlGroupLimit(runtimeWorkerGroups, "worker_runtime_groups");
-
-  return aggregateAnalyticsGroups(d1Groups, storageGroups, workerGroups, runtimeWorkerGroups);
+  const d1 = requiredArray(account["d1AnalyticsAdaptiveGroups"], "d1_groups");
+  assertGraphqlGroupLimit(d1, "d1_groups");
+  // Capture before the paired-check can throw. Only a row-only retry
+  // reuses the other datasets. A full retry cannot qualify as a row pair.
+  if (trace && (reuse || !trace.first)) {
+    if (response.status !== 200 || (body["errors"] != null && !Array.isArray(body["errors"]))) {
+      trace.partial = true;
+    }
+    const bytes = Number(response.headers.get("content-length"));
+    const read = {
+      rows: d1,
+      ms: Math.max(0, Date.now() - began),
+      declaredBytes: Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null,
+    };
+    if (reuse) trace.second = read;
+    else trace.first = read;
+  }
+  if (reuse) return { ...reuse, d1 };
+  const storage = requiredArray(account["d1StorageAdaptiveGroups"], "d1_storage_groups");
+  const workers = requiredArray(account["workersInvocationsAdaptive"], "worker_groups");
+  const runtime = requiredArray(account["workerRuntime"], "worker_runtime_groups");
+  assertGraphqlGroupLimit(storage, "d1_storage_groups");
+  assertGraphqlGroupLimit(workers, "worker_groups");
+  assertGraphqlGroupLimit(runtime, "worker_runtime_groups");
+  return { d1, storage, workers, runtime };
 }
 
-function aggregateAnalyticsGroups(
-  d1Groups: unknown[],
-  storageGroups: unknown[],
-  workerGroups: unknown[],
-  runtimeWorkerGroups: unknown[],
-) {
+function aggregateAnalyticsGroups(groups: AnalyticsGroups) {
   const daily = new Map<string, AccountDailyUsage>();
   const databaseIds = new Set<string>();
-  const databaseUsage = aggregateD1Usage(d1Groups, daily, databaseIds);
-  const databaseStorage = aggregateD1Storage(storageGroups, databaseIds);
-  const workerUsage = aggregateWorkerUsage(workerGroups, daily);
-  const runtimeWorkerUsage = aggregateWorkerUsage(runtimeWorkerGroups);
+  const databaseUsage = aggregateD1Usage(groups.d1, daily, databaseIds);
+  const databaseStorage = aggregateD1Storage(groups.storage, databaseIds);
+  const workerUsage = aggregateWorkerUsage(groups.workers, daily);
+  const runtimeWorkerUsage = aggregateWorkerUsage(groups.runtime);
 
   return {
     databaseIds,
@@ -805,7 +979,7 @@ function aggregateD1Storage(groups: unknown[], databaseIds: Set<string>) {
   return databaseStorage;
 }
 
-function aggregateWorkerUsage(groups: unknown[], daily?: Map<string, AccountDailyUsage>) {
+export function aggregateWorkerUsage(groups: unknown[], daily?: Map<string, AccountDailyUsage>) {
   const workerUsage = new Map<string, WorkerUsage>();
   for (const group of groups) {
     const dimensions = nestedRecord(group, "dimensions", "worker_dimensions");

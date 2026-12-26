@@ -10,6 +10,11 @@ const calendar = { ...signed({ sequence: 1, status: 'unavailable', events: [] })
 const emptyJoint = { sequence: 1, status: 'partial', events: [], expiresAt: now() + 1 };
 const joint = { ...signed(emptyJoint), remainingMs: 1 };
 const guard = { ok: true, effectiveAction: 'normal', telemetryAgeMinutes: 29.999 };
+const waiting = {
+  ...guard, ok: false, sampledMeasurementDeferred: true, state: { action: 'normal' },
+  latestRun: { status: 'failure', error_code: 'usage_guard_interval_sampled' },
+  telemetryOnlyDegraded: false, telemetryWarning: false, degradationReason: 'none',
+};
 
 function endpoints(replace = {}) {
   return async (url, init) => {
@@ -73,6 +78,19 @@ for (const [name, path, cases] of [
     [() => json({ error: 'other' }, 503), 'http_503'],
   ]],
   ['guard', 'guard', [
+    [() => json(waiting), 'sampled_pending', true],
+    [() => json({ ...waiting, telemetryAgeMinutes: 30 }), 'telemetry_stale'],
+    [() => json({ ...waiting, telemetryAgeMinutes: 45, effectiveAction: 'disable_forecast_production' }), 'telemetry_stale'],
+    [() => json({ ...waiting, telemetryAgeMinutes: -1 }), 'telemetry_age_invalid'],
+    [() => json(waiting, 503), 'http_503'],
+    ...[
+      { sampledMeasurementDeferred: undefined }, { sampledMeasurementDeferred: false },
+      { sampledMeasurementDeferred: 'true' }, { latestRun: null }, { state: null },
+      { latestRun: { ...waiting.latestRun, status: 'running' } },
+      { latestRun: { ...waiting.latestRun, error_code: 'usage_guard_interval_http' } },
+      { effectiveAction: 'hard_stop' }, { state: { action: 'warning' } }, { telemetryWarning: true },
+      { telemetryOnlyDegraded: true }, { degradationReason: 'time_contract_invalid' }, { ok: null },
+    ].map(change => [() => json({ ...waiting, ...change }), 'guard_unhealthy']),
     [() => json({ ...guard, telemetryAgeMinutes: 30 }), 'telemetry_stale'],
     [() => json({ ...guard, telemetryAgeMinutes: null }), 'telemetry_age_invalid'],
     [() => json({ ...guard, telemetryAgeMinutes: '15' }), 'telemetry_age_invalid'],

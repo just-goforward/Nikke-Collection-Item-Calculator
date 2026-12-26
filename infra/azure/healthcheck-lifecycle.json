@@ -1,0 +1,386 @@
+{
+  "guard_context": {
+    "type": "Compose",
+    "runAfter": {
+      "parse_guard": [
+        "Succeeded"
+      ]
+    },
+    "inputs": {
+      "started": "@if(equals(body('parse_guard')?['latestRun']?['started_at'],null),'unknown',formatDateTime(body('parse_guard')?['latestRun']?['started_at'],'yyyy-MM-ddTHH:mm:ss.fffZ'))",
+      "observed": "@if(equals(body('parse_guard')?['state']?['observedAt'],null),'unknown',formatDateTime(body('parse_guard')?['state']?['observedAt'],'yyyy-MM-ddTHH:mm:ss.fffZ'))",
+      "reason": "@if(contains(parameters('reasonCodes'),coalesce(body('parse_guard')?['latestRun']?['error_code'],'unclassified')),coalesce(body('parse_guard')?['latestRun']?['error_code'],'unclassified'),'unclassified')",
+      "action": "@if(contains(createArray('normal','warning','disable_staging','disable_forecast_production','disable_statistics_writes','hard_stop'),coalesce(body('parse_guard')?['effectiveAction'],'unknown')),body('parse_guard')?['effectiveAction'],'unknown')"
+    }
+  },
+  "safe_guard": {
+    "type": "Compose",
+    "runAfter": {
+      "guard_context": [
+        "Succeeded",
+        "Failed",
+        "Skipped",
+        "TimedOut"
+      ]
+    },
+    "inputs": "@if(equals(actions('guard_context').status,'Succeeded'),outputs('guard_context'),json('{\"started\":\"unknown\",\"observed\":\"unknown\",\"reason\":\"unclassified\",\"action\":\"unknown\"}'))"
+  },
+  "read_receipt": {
+    "type": "Http",
+    "runAfter": {},
+    "inputs": {
+      "method": "GET",
+      "uri": "@parameters('stateUri')",
+      "headers": {
+        "x-ms-version": "2023-11-03",
+        "x-ms-date": "@formatDateTime(utcNow(),'R')"
+      },
+      "authentication": {
+        "type": "ManagedServiceIdentity",
+        "audience": "https://storage.azure.com/"
+      },
+      "retryPolicy": {
+        "type": "none"
+      }
+    },
+    "operationOptions": "DisableAsyncPattern",
+    "limit": {
+      "timeout": "PT10S"
+    }
+  },
+  "check_receipt": {
+    "type": "ParseJson",
+    "runAfter": {
+      "read_receipt": [
+        "Succeeded"
+      ]
+    },
+    "inputs": {
+      "content": "@body('read_receipt')",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "v": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          },
+          "sent": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "type": "string",
+              "maxLength": 230
+            }
+          },
+          "pending": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "type": "string",
+              "maxLength": 230
+            }
+          },
+          "until": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "v",
+          "sent",
+          "pending",
+          "until"
+        ]
+      }
+    }
+  },
+  "previous": {
+    "type": "Compose",
+    "runAfter": {
+      "check_receipt": [
+        "Succeeded",
+        "Failed",
+        "Skipped",
+        "TimedOut"
+      ]
+    },
+    "inputs": {
+      "mode": "@if(and(equals(actions('check_receipt').status,'Succeeded'),equals(coalesce(outputs('read_receipt')?['statusCode'],0),200),not(empty(coalesce(outputs('read_receipt')?['headers']?['ETag'],outputs('read_receipt')?['headers']?['Etag'],outputs('read_receipt')?['headers']?['etag'],'')))),'stored',if(equals(coalesce(outputs('read_receipt')?['statusCode'],0),404),'new','unavailable'))",
+      "data": "@if(and(equals(actions('check_receipt').status,'Succeeded'),equals(coalesce(outputs('read_receipt')?['statusCode'],0),200),not(empty(coalesce(outputs('read_receipt')?['headers']?['ETag'],outputs('read_receipt')?['headers']?['Etag'],outputs('read_receipt')?['headers']?['etag'],'')))),body('check_receipt'),json('{\"v\":1,\"sent\":[],\"pending\":[],\"until\":0}'))"
+    }
+  },
+  "current_faults": {
+    "type": "Query",
+    "runAfter": {
+      "result_calendar": [
+        "Succeeded",
+        "Failed",
+        "Skipped",
+        "TimedOut"
+      ],
+      "result_forecast": [
+        "Succeeded",
+        "Failed",
+        "Skipped",
+        "TimedOut"
+      ],
+      "result_guard": [
+        "Succeeded",
+        "Failed",
+        "Skipped",
+        "TimedOut"
+      ],
+      "result_interactions": [
+        "Succeeded",
+        "Failed",
+        "Skipped",
+        "TimedOut"
+      ],
+      "result_joint": [
+        "Succeeded",
+        "Failed",
+        "Skipped",
+        "TimedOut"
+      ],
+      "result_site": [
+        "Succeeded",
+        "Failed",
+        "Skipped",
+        "TimedOut"
+      ],
+      "safe_guard": [
+        "Succeeded",
+        "Failed",
+        "Skipped",
+        "TimedOut"
+      ]
+    },
+    "inputs": {
+      "from": [
+        "@if(contains(createArray('ok','partial','partial_empty','verified_empty'),if(equals(actions('result_calendar').status,'Succeeded'),outputs('result_calendar'),'invalid_response')),'',concat('calendar/',string(coalesce(outputs('get_calendar')?['statusCode'],0)),'/',if(equals(actions('result_calendar').status,'Succeeded'),outputs('result_calendar'),'invalid_response')))",
+        "@if(contains(createArray('ok','partial','partial_empty','verified_empty'),if(equals(actions('result_forecast').status,'Succeeded'),outputs('result_forecast'),'invalid_response')),'',concat('forecast/',string(coalesce(outputs('get_forecast')?['statusCode'],0)),'/',if(equals(actions('result_forecast').status,'Succeeded'),outputs('result_forecast'),'invalid_response')))",
+        "@if(contains(createArray('ok','partial','partial_empty','verified_empty','sampled_pending'),if(equals(actions('result_guard').status,'Succeeded'),outputs('result_guard'),'invalid_response')),'',concat('guard/',string(coalesce(outputs('get_guard')?['statusCode'],0)),'/',if(equals(actions('result_guard').status,'Succeeded'),outputs('result_guard'),'invalid_response'),if(equals(if(equals(actions('result_guard').status,'Succeeded'),outputs('result_guard'),'invalid_response'),'guard_unhealthy'),concat('/',outputs('safe_guard')?['started'],'/',outputs('safe_guard')?['reason'],'/',outputs('safe_guard')?['action']),if(equals(if(equals(actions('result_guard').status,'Succeeded'),outputs('result_guard'),'invalid_response'),'telemetry_stale'),concat('/',outputs('safe_guard')?['observed'],'/',outputs('safe_guard')?['action'],'/',outputs('safe_guard')?['reason']),if(equals(if(equals(actions('result_guard').status,'Succeeded'),outputs('result_guard'),'invalid_response'),'guard_action'),concat('/',outputs('safe_guard')?['action']),'')))))",
+        "@if(contains(createArray('ok','partial','partial_empty','verified_empty'),if(equals(actions('result_interactions').status,'Succeeded'),outputs('result_interactions'),'invalid_response')),'',concat('interactions/',string(coalesce(outputs('get_interactions')?['statusCode'],0)),'/',if(equals(actions('result_interactions').status,'Succeeded'),outputs('result_interactions'),'invalid_response')))",
+        "@if(contains(createArray('ok','partial','partial_empty','verified_empty'),if(equals(actions('result_joint').status,'Succeeded'),outputs('result_joint'),'invalid_response')),'',concat('joint/',string(coalesce(outputs('get_joint')?['statusCode'],0)),'/',if(equals(actions('result_joint').status,'Succeeded'),outputs('result_joint'),'invalid_response')))",
+        "@if(contains(createArray('ok','partial','partial_empty','verified_empty'),if(equals(actions('result_site').status,'Succeeded'),outputs('result_site'),'invalid_response')),'',concat('site/',string(coalesce(outputs('get_site')?['statusCode'],0)),'/',if(equals(actions('result_site').status,'Succeeded'),outputs('result_site'),'invalid_response')))"
+      ],
+      "where": "@not(empty(item()))"
+    }
+  },
+  "new_faults": {
+    "type": "Query",
+    "runAfter": {
+      "current_faults": [
+        "Succeeded"
+      ],
+      "previous": [
+        "Succeeded"
+      ]
+    },
+    "inputs": {
+      "from": "@body('current_faults')",
+      "where": "@not(contains(outputs('previous')?['data']?['sent'],item()))"
+    }
+  },
+  "decision": {
+    "type": "Compose",
+    "runAfter": {
+      "new_faults": [
+        "Succeeded"
+      ]
+    },
+    "inputs": "@if(and(greater(outputs('previous')?['data']?['until'],div(ticks(utcNow()),10000000)),equals(outputs('previous')?['data']?['pending'],body('current_faults'))),'busy',if(not(empty(body('new_faults'))),'incident',if(and(empty(body('current_faults')),not(empty(outputs('previous')?['data']?['sent']))),'recovery',if(or(equals(outputs('previous')?['mode'],'new'),not(equals(body('current_faults'),outputs('previous')?['data']?['sent'])),greater(outputs('previous')?['data']?['until'],0)),'sync','unchanged'))))"
+  },
+  "claim": {
+    "type": "Compose",
+    "runAfter": {
+      "decision": [
+        "Succeeded"
+      ]
+    },
+    "inputs": {
+      "v": 1,
+      "sent": "@if(equals(outputs('decision'),'sync'),body('current_faults'),outputs('previous')?['data']?['sent'])",
+      "pending": "@if(equals(outputs('decision'),'sync'),json('[]'),body('current_faults'))",
+      "until": "@if(equals(outputs('decision'),'sync'),0,div(ticks(addSeconds(utcNow(),90)),10000000))"
+    }
+  },
+  "reserve": {
+    "type": "If",
+    "runAfter": {
+      "claim": [
+        "Succeeded"
+      ]
+    },
+    "expression": "@and(not(equals(outputs('previous')?['mode'],'unavailable')),or(contains(createArray('incident','recovery'),outputs('decision')),equals(outputs('decision'),'sync')))",
+    "actions": {
+      "first_receipt": {
+        "type": "If",
+        "runAfter": {},
+        "expression": "@equals(outputs('previous')?['mode'],'new')",
+        "actions": {
+          "create_receipt": {
+            "type": "Http",
+            "runAfter": {},
+            "inputs": {
+              "method": "PUT",
+              "uri": "@parameters('stateUri')",
+              "headers": {
+                "x-ms-version": "2023-11-03",
+                "x-ms-date": "@formatDateTime(utcNow(),'R')",
+                "Content-Type": "application/json",
+                "x-ms-blob-type": "BlockBlob",
+                "x-ms-blob-content-type": "application/json",
+                "If-None-Match": "*"
+              },
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://storage.azure.com/"
+              },
+              "retryPolicy": {
+                "type": "none"
+              },
+              "body": "@outputs('claim')"
+            },
+            "operationOptions": "DisableAsyncPattern",
+            "limit": {
+              "timeout": "PT10S"
+            }
+          }
+        },
+        "else": {
+          "actions": {
+            "update_receipt": {
+              "type": "Http",
+              "runAfter": {},
+              "inputs": {
+                "method": "PUT",
+                "uri": "@parameters('stateUri')",
+                "headers": {
+                  "x-ms-version": "2023-11-03",
+                  "x-ms-date": "@formatDateTime(utcNow(),'R')",
+                  "Content-Type": "application/json",
+                  "x-ms-blob-type": "BlockBlob",
+                  "x-ms-blob-content-type": "application/json",
+                  "If-Match": "@coalesce(outputs('read_receipt')?['headers']?['ETag'],outputs('read_receipt')?['headers']?['Etag'],outputs('read_receipt')?['headers']?['etag'],'')"
+                },
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "https://storage.azure.com/"
+                },
+                "retryPolicy": {
+                  "type": "none"
+                },
+                "body": "@outputs('claim')"
+              },
+              "operationOptions": "DisableAsyncPattern",
+              "limit": {
+                "timeout": "PT10S"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "reservation": {
+    "type": "Compose",
+    "runAfter": {
+      "reserve": [
+        "Succeeded",
+        "Failed",
+        "Skipped",
+        "TimedOut"
+      ]
+    },
+    "inputs": {
+      "etag": "@if(equals(outputs('previous')?['mode'],'new'),coalesce(outputs('create_receipt')?['headers']?['ETag'],outputs('create_receipt')?['headers']?['Etag'],outputs('create_receipt')?['headers']?['etag'],''),coalesce(outputs('update_receipt')?['headers']?['ETag'],outputs('update_receipt')?['headers']?['Etag'],outputs('update_receipt')?['headers']?['etag'],''))",
+      "status": "@if(equals(outputs('previous')?['mode'],'new'),coalesce(outputs('create_receipt')?['statusCode'],0),coalesce(outputs('update_receipt')?['statusCode'],0))"
+    }
+  },
+  "deliver_change": {
+    "type": "If",
+    "runAfter": {
+      "reservation": [
+        "Succeeded"
+      ]
+    },
+    "expression": "@and(contains(createArray('incident','recovery'),outputs('decision')),or(and(equals(outputs('reservation')?['status'],201),not(empty(outputs('reservation')?['etag']))),and(equals(outputs('decision'),'incident'),not(contains(createArray(409,412),outputs('reservation')?['status'])))))",
+    "actions": {
+      "acknowledged": {
+        "type": "If",
+        "runAfter": {
+          "notify_discord": [
+            "Succeeded",
+            "Failed",
+            "Skipped",
+            "TimedOut"
+          ]
+        },
+        "expression": "@and(and(equals(actions('notify_discord').status,'Succeeded'),contains(createArray(200,204),coalesce(outputs('notify_discord')?['statusCode'],0))),and(equals(outputs('reservation')?['status'],201),not(empty(outputs('reservation')?['etag']))))",
+        "actions": {
+          "save_delivery": {
+            "type": "Http",
+            "runAfter": {},
+            "inputs": {
+              "method": "PUT",
+              "uri": "@parameters('stateUri')",
+              "headers": {
+                "x-ms-version": "2023-11-03",
+                "x-ms-date": "@formatDateTime(utcNow(),'R')",
+                "Content-Type": "application/json",
+                "x-ms-blob-type": "BlockBlob",
+                "x-ms-blob-content-type": "application/json",
+                "If-Match": "@outputs('reservation')?['etag']"
+              },
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://storage.azure.com/"
+              },
+              "retryPolicy": {
+                "type": "none"
+              },
+              "body": {
+                "v": 1,
+                "sent": "@body('current_faults')",
+                "pending": "@json('[]')",
+                "until": 0
+              }
+            },
+            "operationOptions": "DisableAsyncPattern",
+            "limit": {
+              "timeout": "PT10S"
+            }
+          }
+        }
+      }
+    }
+  },
+  "check_results": {
+    "type": "If",
+    "runAfter": {
+      "deliver_change": [
+        "Succeeded",
+        "Failed",
+        "Skipped",
+        "TimedOut"
+      ]
+    },
+    "expression": "@or(not(equals(actions('decision').status,'Succeeded')),not(empty(body('current_faults'))),equals(outputs('previous')?['mode'],'unavailable'),not(equals(actions('reserve').status,'Succeeded')),not(equals(actions('reservation').status,'Succeeded')),not(equals(actions('deliver_change').status,'Succeeded')),and(contains(createArray('incident','recovery'),outputs('decision')),not(equals(actions('save_delivery').status,'Succeeded'))))",
+    "actions": {
+      "fail_run": {
+        "type": "Terminate",
+        "runAfter": {},
+        "inputs": {
+          "runStatus": "Failed",
+          "runError": {
+            "code": "HealthcheckFailed",
+            "message": "Inspect probe verdicts, receipt access and Discord delivery status."
+          }
+        }
+      }
+    }
+  }
+}

@@ -19,6 +19,12 @@ function classify(name, body, headers, now) {
     const age = body.telemetryAgeMinutes;
     if (!Number.isFinite(age) || age < 0) return 'telemetry_age_invalid';
     if (age >= 30) return 'telemetry_stale';
+    if (body.ok === false && body.sampledMeasurementDeferred === true &&
+        body.effectiveAction === 'normal' && body.state?.action === 'normal' &&
+        body.latestRun?.status === 'failure' && body.latestRun.error_code === 'usage_guard_interval_sampled' &&
+        body.telemetryOnlyDegraded === false && body.telemetryWarning === false && body.degradationReason === 'none') {
+      return 'sampled_pending';
+    }
     if (body.ok !== true) return 'guard_unhealthy';
     if (body.effectiveAction !== 'normal' && body.effectiveAction !== 'warning') return 'guard_action';
     return 'ok';
@@ -74,7 +80,9 @@ async function probe(name, url, fetchImpl, now) {
         : 'invalid_content_type';
     }
     const fields = typeof verdict === 'string' ? { detail: verdict } : verdict;
-    return { name, status, ok: ['ok', 'partial', 'partial_empty'].includes(fields.detail), ...fields };
+    const ok = ['ok', 'partial', 'partial_empty'].includes(fields.detail) ||
+      (name === 'guard' && fields.detail === 'sampled_pending');
+    return { name, status, ok, ...fields };
   } catch {
     return { name, status, ok: false, detail: 'request_failed' };
   } finally {

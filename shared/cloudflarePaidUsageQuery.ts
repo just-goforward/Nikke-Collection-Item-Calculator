@@ -1,3 +1,24 @@
+const D1_ROWS = `      d1AnalyticsAdaptiveGroups(
+        limit: 10000,
+        filter: { date_geq: $startDate, date_leq: $endDate },
+        orderBy: [date_DESC]
+      ) {
+        sum { rowsRead rowsWritten }
+        dimensions { date databaseId }
+      }`;
+
+export const CLOUDFLARE_D1_ROWS_QUERY = `query PaidD1Rows(
+  $accountTag: string!,
+  $startDate: Date,
+  $endDate: Date
+) {
+  viewer {
+    accounts(filter: { accountTag: $accountTag }) {
+${D1_ROWS}
+    }
+  }
+}`;
+
 export const CLOUDFLARE_PAID_USAGE_QUERY = `query PaidQuota(
   $accountTag: string!,
   $startDate: Date,
@@ -9,14 +30,7 @@ export const CLOUDFLARE_PAID_USAGE_QUERY = `query PaidQuota(
 ) {
   viewer {
     accounts(filter: { accountTag: $accountTag }) {
-      d1AnalyticsAdaptiveGroups(
-        limit: 10000,
-        filter: { date_geq: $startDate, date_leq: $endDate },
-        orderBy: [date_DESC]
-      ) {
-        sum { rowsRead rowsWritten }
-        dimensions { date databaseId }
-      }
+${D1_ROWS}
       d1StorageAdaptiveGroups(
         limit: 10000,
         filter: { datetime_geq: $startTimestamp, datetime_leq: $endTimestamp }

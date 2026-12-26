@@ -6,6 +6,7 @@ import { D1_DATABASE_IDS } from "../../shared/d1QuotaEvidence.ts";
 import { errorCode, persistedErrorCode } from "../../shared/errorCodes.ts";
 import schemaSql from "../schema.sql?raw";
 import type { UsageGuardEnv } from "./types";
+import { ComparisonError } from "./d1Comparison";
 import { runUsageGuard } from "./worker";
 
 const safeErrorCode = (error: unknown) => errorCode(error, "usage_guard");
@@ -63,6 +64,17 @@ describe("usage guard log and record codes", () => {
     expect(safeErrorCode("SENTINEL_thrown_string")).toBe("usage_guard_unknown_error");
   });
 
+  it("allows only registered interval reasons and keeps HTTP response text out of the code", () => {
+    expect(persistedErrorCode(new ComparisonError("timeout"), "usage_guard")).toBe(
+      "usage_guard_interval_timeout",
+    );
+    for (const value of ["__proto__", "sampled:SENTINEL_private", "unexpected_new_value"]) {
+      const error = new ComparisonError(value);
+      expect(persistedErrorCode(error, "usage_guard")).toBe("usage_guard_interval_invalid");
+      expect(error.message).toBe("invalid");
+    }
+  });
+
   it("never emits a sentinel secret for any category it maps", () => {
     const sentinel = "SENTINEL_leak_canary";
     class UnknownNameError extends Error {
@@ -95,11 +107,11 @@ describe("usage guard failed-run code", () => {
     ["a plain Error", new Error("SENTINEL_fetch_secret"), "usage_guard_unknown_error"],
     ["a runtime TypeError", new TypeError("SENTINEL_fetch_secret"), "TypeError"],
   ])(
-    "stores the registered fallback and never the thrown message for %s",
+    "records the failed stage without exposing the thrown message for %s",
     async (_, thrown, loggedCode) => {
       const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
       // The analytics/billing fetch rejects: the run must still fail with the Worker's
-      // registered fallback, and neither the record nor the log may contain the sentinel.
+      // registered source stage, and neither the record nor the log may contain the sentinel.
       vi.spyOn(globalThis, "fetch").mockRejectedValue(thrown);
 
       await expect(runUsageGuard(testEnv, NOW)).rejects.toThrow();
@@ -107,9 +119,9 @@ describe("usage guard failed-run code", () => {
       const run = await testEnv.GUARD_DB.prepare(
         "SELECT status, error_code FROM usage_guard_runs",
       ).first<{ status: string; error_code: string }>();
-      // A foreign message and a runtime error name both map to the Worker's fixed fallback
+      // A foreign message and a runtime error name both map to the source stage
       // in the column; the log keeps the diagnostic output (the fixed runtime name).
-      expect(run).toMatchObject({ status: "failure", error_code: "usage_guard_unknown_error" });
+      expect(run).toMatchObject({ status: "failure", error_code: "usage_guard_source_failed" });
       const failure = errorLog.mock.calls
         .map(([line]) => JSON.parse(String(line)) as { event: string; errorCode: string })
         .find((entry) => entry.event === "usage_guard_failure");

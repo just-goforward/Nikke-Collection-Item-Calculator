@@ -1,25 +1,40 @@
 import {
+  checkRecoverySample,
   type CloudflarePaidUsageSnapshot,
   type D1BudgetEvaluation,
   evaluateD1CanaryBudget,
   evaluateD1PreflightBudget,
-  fetchCloudflarePaidUsageSnapshot,
+  IncompleteUsageSample,
+  PaidCounterRegression,
+  type PaidUsageTrace,
+  readPaidUsageSample,
 } from "../../shared/cloudflarePaidUsage.ts";
 import {
+  CLOUDFLARE_PAID_THRESHOLDS,
   type CloudflareQuotaAction,
   type D1QuotaEvidence,
   QUOTA_ACTIONS,
 } from "../../shared/d1QuotaEvidence.ts";
-import { errorCode, persistedErrorCode } from "../../shared/errorCodes.ts";
-import { evaluateUsageGuardStatus, sha256Hex } from "../../shared/usageGuard.ts";
+import { errorCode, persistedErrorCode, type PersistedErrorCode } from "../../shared/errorCodes.ts";
+import {
+  evaluateUsageGuardStatus,
+  sha256Hex,
+  verifyUsageGuardEvidence,
+} from "../../shared/usageGuard.ts";
+import { ComparisonError } from "./d1Comparison";
+import { intervalState, measureInterval } from "./d1Continuity";
+import { observeD1, type D1Observation } from "./d1Observation";
+import { reserveRecovery, SAMPLED, sampledDeferral } from "./recovery";
 import type { StoredGuardState, StoredSnapshot, UsageGuardEnv } from "./types";
+
+export { UsageGuardHeartbeat } from "./heartbeat";
 
 const SIX_HOURS_MS = 6 * 60 * 60 * 1_000;
 const THIRTY_MINUTES_MS = 30 * 60 * 1_000;
 
 export default {
   async scheduled(event, env, context) {
-    context.waitUntil(runUsageGuard(env, event.scheduledTime));
+    context.waitUntil(runScheduledGuard(env, event.scheduledTime));
   },
 
   async fetch(request, env) {
@@ -42,6 +57,7 @@ export default {
     }
     const state = await readState(env.GUARD_DB);
     const { latestRun, consecutiveFailures } = await recentRunHealth(env.GUARD_DB);
+    const sampledMeasurementDeferred = await isDeferred(state, latestRun);
     const status = state
       ? evaluateUsageGuardStatus(
           {
@@ -58,6 +74,7 @@ export default {
     return Response.json(
       {
         ok: state !== null && latestRun?.["status"] === "completed",
+        sampledMeasurementDeferred,
         environment: env.ENVIRONMENT,
         deploymentSha: env.DEPLOY_SHA,
         effectiveAction,
@@ -84,39 +101,78 @@ export default {
   },
 } satisfies ExportedHandler<UsageGuardEnv>;
 
-export async function runUsageGuard(env: UsageGuardEnv, scheduledTime: number) {
+// A single waitUntil preserves the scheduled rejection. Neither the HTTP
+// refresh path nor CLI consumers run a second measurement experiment.
+export async function runScheduledGuard(env: UsageGuardEnv, scheduledAt: number) {
+  const observation: D1Observation = { source: {}, scheduledAt };
+  try {
+    await runUsageGuard(env, scheduledAt, observation);
+  } finally {
+    if (observation.outcome) {
+      try {
+        await observeD1(env, observation);
+      } catch {
+        // A diagnostic must not replace the original error or a successful run.
+      }
+    }
+  }
+}
+
+export async function runUsageGuard(
+  env: UsageGuardEnv,
+  scheduledTime: number,
+  observation?: D1Observation,
+) {
   const startedAt = new Date().toISOString();
   const scheduledAt = new Date(scheduledTime).toISOString();
   const runId = await usageGuardRunId(env.DEPLOY_SHA, scheduledAt);
-  const reservation = await env.GUARD_DB.prepare(
-    `INSERT INTO usage_guard_runs (
-       run_id, scheduled_at, started_at, status, deployment_sha
-     ) VALUES (?, ?, ?, 'running', ?)
-     ON CONFLICT(run_id) DO NOTHING`,
-  )
-    .bind(runId, scheduledAt, startedAt, env.DEPLOY_SHA)
-    .run();
-  if (reservation.meta.changes === 0) return;
+  // HTTP refreshes are never supplementary ticks, even at the same minute.
+  if (observation && new Date(scheduledTime).getUTCMinutes() % 15 === 13) {
+    if (!(await reserveRecovery(env, runId, scheduledTime, startedAt))) return;
+  } else {
+    const reservation = await env.GUARD_DB.prepare(
+      `INSERT INTO usage_guard_runs (
+         run_id, scheduled_at, started_at, status, deployment_sha
+       ) VALUES (?, ?, ?, 'running', ?)
+       ON CONFLICT(run_id) DO NOTHING`,
+    )
+      .bind(runId, scheduledAt, startedAt, env.DEPLOY_SHA)
+      .run();
+    if (reservation.meta.changes === 0) return;
+  }
 
+  let fallback: PersistedErrorCode = "usage_guard_source_failed";
   try {
-    const snapshot = await fetchCloudflarePaidUsageSnapshot({
-      accountId: env.CLOUDFLARE_ACCOUNT_ID,
-      analyticsToken: env.CLOUDFLARE_D1_ANALYTICS_TOKEN,
-      billingToken: env.CLOUDFLARE_BILLING_READ_TOKEN,
-      nowMs: Date.now(),
-    });
-    const baseline = await findQuotaBaseline(env.GUARD_DB, snapshot);
-    const evaluation = baseline
-      ? evaluateD1CanaryBudget(baseline, snapshot)
-      : evaluateD1PreflightBudget(snapshot);
+    const source = observation?.source ?? {};
+    const sample = await readPaidUsageSample(
+      {
+        accountId: env.CLOUDFLARE_ACCOUNT_ID,
+        analyticsToken: env.CLOUDFLARE_D1_ANALYTICS_TOKEN,
+        billingToken: env.CLOUDFLARE_BILLING_READ_TOKEN,
+        nowMs: Date.now(),
+      },
+      source,
+    );
+    fallback = "usage_guard_evaluation_failed";
+    const { snapshot, evaluation } = await evaluateSample(env, sample, source, observation);
     const evidence = evaluation.evidence;
     if (!evidence) throw new Error("usage_guard_evidence_missing");
-    await recordSuccessfulEvaluation(env, snapshot, evaluation, evidence, runId);
+    fallback = "usage_guard_commit_failed";
+    const decision = await recordSuccessfulEvaluation(env, snapshot, evaluation, evidence, runId);
+    if (
+      observation?.anchor &&
+      !("d1Interval" in snapshot) &&
+      evaluation.action === "normal" &&
+      decision === "normal"
+    ) {
+      observation.outcome = "normal";
+    }
   } catch (error) {
     // The column takes the registry's persisted output (a registered code or `D1_ERROR`);
     // the log keeps the diagnostic output, which may also be a fixed runtime error name.
     // Neither ever carries the message.
-    const code = persistedErrorCode(error, "usage_guard");
+    const detail = persistedErrorCode(error, "usage_guard");
+    const code = detail === "usage_guard_unknown_error" ? fallback : detail;
     try {
       await env.GUARD_DB.prepare(
         `UPDATE usage_guard_runs
@@ -126,12 +182,15 @@ export async function runUsageGuard(env: UsageGuardEnv, scheduledTime: number) {
         .bind(new Date().toISOString(), code, runId)
         .run();
       await warnOnTelemetryFailure(env, runId, `Error: ${code}`);
+      if (observation && error instanceof PaidCounterRegression && error.rowsOnly)
+        observation.outcome = "regression";
     } catch (reportError) {
       logFailureReportingError(reportError);
     }
     console.error(
       JSON.stringify({
         event: "usage_guard_failure",
+        runCode: code,
         errorCode: errorCode(error, "usage_guard"),
         deploymentSha: env.DEPLOY_SHA,
       }),
@@ -140,17 +199,176 @@ export async function runUsageGuard(env: UsageGuardEnv, scheduledTime: number) {
   }
 }
 
+async function evaluateSample(
+  env: UsageGuardEnv,
+  sample: Awaited<ReturnType<typeof readPaidUsageSample>>,
+  source: PaidUsageTrace,
+  observation?: D1Observation,
+) {
+  const { snapshot } = sample;
+  const db = env.GUARD_DB;
+  // The oldest rate baseline can be lower than the last accepted reading.
+  // Before resuming restricted operations, also check the most recent totals.
+  // This is a safety floor only, never a new extrapolation window.
+  const [baseline, floor, active] = await Promise.all([
+    findQuotaBaseline(db, snapshot),
+    recoveryEvidence(db, snapshot),
+    intervalState(db, snapshot),
+  ]);
+
+  // Never switch back to the sampled series halfway through this period.
+  if (active) {
+    try {
+      return await measureInterval(env, snapshot, baseline, active, source);
+    } catch (failure) {
+      logIntervalFailure(failure);
+      // Keep the public rejection category, but retain a reviewed reason in the run.
+      // This must not advance observed_at or alter the quota decision.
+      const code = persistedErrorCode(failure, "usage_guard");
+      if (code === "D1_ERROR") throw failure;
+      throw Object.assign(new Error("usage_guard_evidence_rejected"), {
+        code: code === "usage_guard_unknown_error" ? "usage_guard_interval_invalid" : code,
+      });
+    }
+  }
+
+  if (observation) {
+    observation.anchor = { baseline, floor, initial: snapshot };
+  }
+
+  function evaluate(current: CloudflarePaidUsageSnapshot) {
+    if (floor) checkRecoverySample(floor, current);
+    return baseline
+      ? evaluateD1CanaryBudget(baseline, current)
+      : evaluateD1PreflightBudget(current);
+  }
+
+  let regression: PaidCounterRegression | IncompleteUsageSample;
+  try {
+    return { snapshot, evaluation: evaluate(snapshot) };
+  } catch (error) {
+    if (!(error instanceof PaidCounterRegression || error instanceof IncompleteUsageSample))
+      throw error;
+    regression = error;
+    if (observation) observation.rowsOnly = error instanceof PaidCounterRegression && error.rowsOnly;
+    logRegression(error, 1);
+  }
+
+  // Do not reserve a second run, pick a newer baseline or refresh observed_at
+  // on failure. Only a complete observation can reach the existing D1 batch.
+  try {
+    const repeated = await sample.recheck(regression);
+    const evaluation = evaluate(repeated);
+    console.info(
+      JSON.stringify({ event: "usage_guard_counter_rechecked", action: evaluation.action }),
+    );
+    return { snapshot: repeated, evaluation };
+  } catch (error) {
+    if (error instanceof PaidCounterRegression || error instanceof IncompleteUsageSample)
+      logRegression(error, 2);
+    if (
+      observation &&
+      (floor || baseline) &&
+      regression instanceof PaidCounterRegression &&
+      regression.rowsOnly &&
+      error instanceof PaidCounterRegression &&
+      error.rowsOnly &&
+      error.field === regression.field
+    ) {
+      try {
+        const prior = await intervalState(db, snapshot, true);
+        if (
+          prior &&
+          !prior.last.d1Interval &&
+          (!floor || prior.old.observedAt === floor.observedAt)
+        ) {
+          return await measureInterval(env, snapshot, baseline, prior, source, observation.scheduledAt);
+        }
+      } catch (failure) {
+        logIntervalFailure(failure);
+      }
+    }
+    throw error;
+  }
+}
+
+function logIntervalFailure(error: unknown) {
+  const code = error instanceof ComparisonError ? persistedErrorCode(error, "usage_guard") : "";
+  console.warn(JSON.stringify({
+    event: "usage_guard_interval_rejected",
+    reason: code.startsWith("usage_guard_interval_")
+      ? code.slice("usage_guard_interval_".length)
+      : "invalid",
+  }));
+}
+
+async function recoveryEvidence(db: D1Database, snapshot: CloudflarePaidUsageSnapshot) {
+  const cutoff = new Date(
+    Date.parse(snapshot.capturedAt) - CLOUDFLARE_PAID_THRESHOLDS.evidenceWarningMinutes * 60_000,
+  ).toISOString();
+  const row = await db
+    .prepare(
+      `SELECT action, observed_at, period_start, period_end, evidence_json, evidence_hash
+       FROM usage_guard_state WHERE singleton_id=1 AND period_start=? AND observed_at<=?`,
+    )
+    .bind(snapshot.plan.periodStart, cutoff)
+    .first<Record<string, unknown>>();
+  return row ? (await verifyUsageGuardEvidence(row)).evidence : null;
+}
+
+function logRegression(error: PaidCounterRegression | IncompleteUsageSample, attempt: number) {
+  if (error instanceof IncompleteUsageSample) {
+    console.warn(
+      JSON.stringify({
+        event: "usage_guard_incomplete_recheck",
+        missingGroups: error.missingGroups,
+      }),
+    );
+    return;
+  }
+  const { field, before, observed } = error;
+  console.warn(
+    JSON.stringify({
+      event: "usage_guard_counter_regression",
+      field,
+      before,
+      observed,
+      attempt,
+    }),
+  );
+}
+
 async function recentRunHealth(db: D1Database) {
+  // Locate the third timestamp with the time index, then resolve ties by
+  // rowid. Sorting the entire history on both fields can scan every run.
   const { results } = await db.prepare(
     `SELECT status, started_at, finished_at, error_code, effective_action
-     FROM usage_guard_runs ORDER BY started_at DESC, rowid DESC LIMIT 3`,
-  ).all<{ status: string }>();
+     FROM usage_guard_runs
+     WHERE started_at >= (SELECT min(started_at) FROM (
+       SELECT started_at FROM usage_guard_runs ORDER BY started_at DESC LIMIT 3
+     ))
+     ORDER BY started_at DESC, rowid DESC LIMIT 3`,
+  ).all<{ status: string; error_code: string | null }>();
   let consecutiveFailures = 0;
   for (const run of results) {
     if (run.status !== "failure") break;
     consecutiveFailures++;
   }
   return { latestRun: results[0] ?? null, consecutiveFailures };
+}
+
+async function isDeferred(
+  state: StoredGuardState | null,
+  latest: Record<string, unknown> | null,
+) {
+  if (!state || latest?.["error_code"] !== SAMPLED) return false;
+  try {
+    const verified = await verifyUsageGuardEvidence(state);
+    return sampledDeferral(verified, state.release_pending, latest, Date.now());
+  } catch {
+    // A missing or inconsistent proof cannot suppress a notification.
+    return false;
+  }
 }
 
 function logFailureReportingError(error: unknown) {
@@ -161,13 +379,15 @@ function logFailureReportingError(error: unknown) {
 }
 
 async function warnOnTelemetryFailure(env: UsageGuardEnv, runId: string, reason: string) {
-  const { consecutiveFailures } = await recentRunHealth(env.GUARD_DB);
-  const observedAt = await env.GUARD_DB.prepare(
-    "SELECT observed_at FROM usage_guard_state WHERE singleton_id = 1",
-  ).first<string>("observed_at");
+  const { latestRun, consecutiveFailures } = await recentRunHealth(env.GUARD_DB);
+  const state = await readState(env.GUARD_DB);
+  const observedAt = state?.observed_at;
   const now = Date.now();
   const age = observedAt ? now - Date.parse(observedAt) : NaN;
   if (consecutiveFailures < 2 && !(age >= THIRTY_MINUTES_MS)) return;
+  // Azure owns the initial sampling delay. Never claim the emergency
+  // cooldown for an advisory that was not sent.
+  if (reason === `Error: ${SAMPLED}` && await isDeferred(state, latestRun)) return;
   // Claim the cooldown before sending so overlapping failures and Discord errors cannot fan out.
   const claim = await env.GUARD_DB.prepare(
     `UPDATE usage_guard_runs SET alert_status = 'pending'
@@ -215,7 +435,15 @@ export async function recordSuccessfulEvaluation(
       snapshotHash,
       finishedAt,
     ),
-    prepareRunDecision(env.GUARD_DB, evaluation, evidence, evidenceHash, finishedAt, runId),
+    prepareRunDecision(
+      env.GUARD_DB,
+      evaluation,
+      evidence,
+      evidenceHash,
+      finishedAt,
+      runId,
+      "d1Interval" in snapshot ? (snapshot.d1Interval as { parent: string }).parent : null,
+    ),
     prepareAcceptedGuardState(
       env.GUARD_DB,
       evaluation,
@@ -225,7 +453,9 @@ export async function recordSuccessfulEvaluation(
       finishedAt,
       runId,
     ),
-    env.GUARD_DB.prepare(`DELETE FROM usage_guard_snapshots WHERE captured_at < ?`).bind(
+    // A rejected concurrent run must not expire the only approved checkpoint.
+    env.GUARD_DB.prepare(`DELETE FROM usage_guard_snapshots WHERE captured_at < ?
+       AND captured_at IS NOT (SELECT observed_at FROM usage_guard_state WHERE singleton_id=1)`).bind(
       new Date(Date.now() - 8 * 60 * 60 * 1_000).toISOString(),
     ),
   ]);
@@ -238,7 +468,8 @@ export async function recordSuccessfulEvaluation(
     await warnOnTelemetryFailure(env, runId, "Observation rejected").catch(logFailureReportingError);
     return;
   }
-  if (decision?.status !== "completed" || decision.alert_status !== "pending") return;
+  if (decision?.status !== "completed") return;
+  if (decision.alert_status !== "pending") return decision.effective_action;
   const effectiveAction = decision.effective_action;
   const alertStatus = await sendQuotaAlert(env, evidence, effectiveAction);
   await env.GUARD_DB.prepare(`UPDATE usage_guard_runs SET alert_status = ? WHERE run_id = ?`)
@@ -267,6 +498,7 @@ export async function recordSuccessfulEvaluation(
       console.warn(JSON.stringify({ event: "usage_guard_alert_marker_not_recorded", runId }));
     }
   }
+  return effectiveAction;
 }
 
 function prepareRunDecision(
@@ -276,6 +508,7 @@ function prepareRunDecision(
   evidenceHash: string,
   finishedAt: string,
   runId: string,
+  parent: string | null,
 ) {
   return db
     .prepare(
@@ -307,6 +540,7 @@ function prepareRunDecision(
              ELSE action
            END AS next_action,
            CASE
+             WHEN ?8 IS NOT NULL AND (evidence_hash IS NOT ?8 OR release_pending <> 0) THEN 'rejected'
              WHEN singleton_id IS NULL THEN 'accepted'
              WHEN ?3 < observed_at OR ?4 < period_start
                OR (period_start = ?4 AND period_end <> ?5) THEN 'rejected'
@@ -346,6 +580,7 @@ function prepareRunDecision(
       evidence.plan.periodEnd,
       evidenceHash,
       runId,
+      parent,
     );
 }
 

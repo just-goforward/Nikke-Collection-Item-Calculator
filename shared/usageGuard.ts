@@ -66,6 +66,12 @@ export async function readUsageGuardEvidence(db: UsageGuardDatabase): Promise<Us
        FROM usage_guard_state WHERE singleton_id = 1`,
     )
     .first<Record<string, unknown>>();
+  return verifyUsageGuardEvidence(row);
+}
+
+export async function verifyUsageGuardEvidence(
+  row: Record<string, unknown> | null,
+): Promise<UsageGuardEvidence> {
   if (!row) throw new UsageGuardError("hard_stop");
   const action = String(row["action"] ?? "") as CloudflareQuotaAction;
   if (!isQuotaAction(action)) throw new UsageGuardError("hard_stop");

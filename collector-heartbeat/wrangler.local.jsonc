@@ -1,0 +1,17 @@
+{
+  // Local builds and generated types only. Production keeps its restricted
+  // email and KV bindings. Never deploy this fixture as a live configuration.
+  "name": "collector-heartbeat-local",
+  "main": "./monitor.ts",
+  "compatibility_date": "2026-08-14",
+  "workers_dev": false,
+  "preview_urls": false,
+  "limits": { "cpu_ms": 50 },
+  "kv_namespaces": [{ "binding": "INCIDENT", "id": "00000000000000000000000000000000" }],
+  "services": [
+    { "binding": "PULSE", "service": "collection-kit-forecast-collector", "entrypoint": "CollectorHeartbeat" },
+    { "binding": "GUARD", "service": "collection-kit-usage-guard", "entrypoint": "UsageGuardHeartbeat" }
+  ],
+  "send_email": [{ "name": "MAIL", "destination_address": "test@example.invalid" }],
+  "secrets": { "required": ["DESTINATION"] }
+}

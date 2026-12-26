@@ -445,7 +445,7 @@ describe("usage guard alert transport failures", () => {
       await expect(runUsageGuard(testEnv, NOW + run)).rejects.toBe(failure);
       expect(messages).toHaveLength(age === 30 || run >= 2 ? 1 : 0);
     }
-    expect(messages[0]).toContain("usage_guard_unknown_error");
+    expect(messages[0]).toContain("usage_guard_source_failed");
     expect(messages[0]).not.toContain(failure.message);
     const request = new Request("https://usage-guard.test/health") as Parameters<typeof worker.fetch>[0];
     const response = await worker.fetch(request, testEnv);
@@ -454,7 +454,7 @@ describe("usage guard alert transport failures", () => {
       consecutiveFailures: 3,
       telemetryAgeMinutes: age,
       telemetryWarning: age === 30,
-      latestRun: { status: "failure", error_code: "usage_guard_unknown_error" },
+      latestRun: { status: "failure", error_code: "usage_guard_source_failed" },
     });
     for (const [elapsed, count] of [[30 * 60_000 - 1, 1], [30 * 60_000, 2]] as const) {
       vi.setSystemTime(NOW + elapsed);
