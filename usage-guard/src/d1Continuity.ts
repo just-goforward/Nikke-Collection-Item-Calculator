@@ -22,7 +22,7 @@ import {
 import { approvedPair, request, samePlan } from "./d1Observation";
 import type { UsageGuardEnv } from "./types";
 import { coverWorkers } from "./workerCoverage";
-import { incident, inIncidentPeriod, onlyKnownSample, proofFields, verifyProof } from "./dec26Staging";
+import { incident, incidentParts, inIncidentPeriod, onlyKnownSample, proofFields, verifyProof } from "./dec26Staging";
 
 const DAY = 86_400_000;
 const SIX_HOURS = DAY / 4;
@@ -177,7 +177,7 @@ export function intervalWindow(
 // Keep the endpoint, the anchor and the six-hour rate window unchanged.
 // Short windows already have two separate cuts and need no further aliases.
 type Piece = readonly [string, Span];
-function intervalPlan(w: Window, retry: boolean) {
+function intervalPlan(w: Window, retry: boolean, edges: boolean) {
   const plan = new Map<keyof Window, Piece[]>();
   const boundaries = Object.values(w).flat();
   const margin = 5 * 60_000;
@@ -197,10 +197,18 @@ function intervalPlan(w: Window, retry: boolean) {
       break;
     }
   }
+  if (edges) {
+    for (const [key, fragments] of plan) {
+      plan.set(key, fragments.flatMap(([alias, span]) => {
+        const parts = incidentParts(span, retry ? 1 : 0);
+        return parts.map((part, i) => [parts.length === 1 ? alias : `${alias}_${i}`, part] as const);
+      }));
+    }
+  }
   return plan;
 }
-export function intervalFields(w: Window, retry = false) {
-  return [...intervalPlan(w, retry).values()].flat()
+export function intervalFields(w: Window, retry = false, edges = false) {
+  return [...intervalPlan(w, retry, edges).values()].flat()
     .map(
       ([name, [from, to]]) =>
         name +
@@ -228,7 +236,7 @@ export function verifyIntervals(body: unknown, w: Window, catalog: ReadonlyMap<s
   return read.result;
 }
 
-function inspectIntervals(body: unknown, w: Window, catalog: ReadonlyMap<string, string>, retry: boolean, investigate: boolean) {
+function inspectIntervals(body: unknown, w: Window, catalog: ReadonlyMap<string, string>, retry: boolean, investigate: boolean, edges = false) {
   const obj = object(body);
   ensure(
     obj["errors"] === undefined ||
@@ -239,7 +247,7 @@ function inspectIntervals(body: unknown, w: Window, catalog: ReadonlyMap<string,
   const accounts = object(object(obj["data"])["viewer"])["accounts"];
   ensure(Array.isArray(accounts) && accounts.length === 1, "account");
   const results = object(accounts[0]);
-  const plan = intervalPlan(w, retry);
+  const plan = intervalPlan(w, retry, edges);
   const quality = { groups: 0, sampled: 0, tenfold: 0, maxInterval: 0 };
   const sampled: Partial<Record<keyof Window, number>> = {};
   let scoped = investigate;
@@ -294,9 +302,10 @@ async function verifyOrRecheck(
   catalog: ReadonlyMap<string, string>,
   began: number,
   investigate: boolean,
+  edges: boolean,
 ) {
   const verify = (body: unknown, attempt: 1 | 2) => {
-    const read = inspectIntervals(body, window, catalog, attempt === 2, investigate);
+    const read = inspectIntervals(body, window, catalog, attempt === 2, investigate, edges);
     if (read.error)
       console.warn(JSON.stringify({ event: "usage_guard_interval_sampled", attempt, groups: read.error.groups }));
     return read;
@@ -310,15 +319,15 @@ async function verifyOrRecheck(
   ensure(elapsed >= 0 && elapsed <= 26_000, "budget");
   // The full second response must stand on its own. No merging, averaging,
   // rolling forward the cutoff, or re-reading the monthly rate baseline.
-  const secondRead = await request(env, intervalFields(window, true), {});
+  const secondRead = await request(env, intervalFields(window, true, edges), {});
   const checked = verify(secondRead, 2);
   if (checked.error) {
     if (!original.scoped || !checked.scoped || Date.now() - began > 29_000)
       throw checked.error;
     for (const k of ["before", "middle", "recent", "suffix", "whole"] as const)
       ensure(!countDifferences(original.result[k].keys, checked.result[k].keys), "mismatch");
-    const proof = await request(env, proofFields(window.whole), {});
-    verifyProof(proof, window.whole, catalog, checked.result.whole);
+    const proof = await request(env, proofFields(window.whole, edges), {});
+    verifyProof(proof, window.whole, catalog, checked.result.whole, edges);
     console.info(JSON.stringify({ event: "usage_guard_isolated_estimate", ...incident }));
     return { ...checked.result, estimated: true };
   }
@@ -493,15 +502,16 @@ export async function measureInterval(
   );
   const began = Date.parse(current.capturedAt);
   ensure(Date.now() >= began && Date.now() - began < 30_000, "budget");
+  const eligible = !initial && inIncidentPeriod(current);
+  const investigate = eligible && old.action === "normal" && old.evidence.action === "normal" &&
+    window.whole[0] < Date.parse(incident.at) && window.whole[1] > Date.parse(incident.at) + 1000;
+  const edges = investigate && last.d1Interval?.incident?.at === incident.at;
   const [body, full] = await Promise.all([
-    request(env, intervalFields(window), {}),
+    request(env, intervalFields(window, false, edges), {}),
     coverWorkers(env, last, current),
   ]);
-  const eligible = !initial && inIncidentPeriod(current);
   const { before, middle, recent, suffix, whole, estimated } = await verifyOrRecheck(
-    env, body, window, catalog, began,
-    eligible && old.action === "normal" && old.evidence.action === "normal" &&
-      window.whole[0] < Date.parse(incident.at) && window.whole[1] > Date.parse(incident.at) + 1000,
+    env, body, window, catalog, began, investigate, edges,
   );
   const reserved = eligible && (estimated || last.d1Interval?.incident !== undefined);
   const adjustment = {

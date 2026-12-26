@@ -34,6 +34,24 @@ export function inIncidentPeriod(snapshot: CloudflarePaidUsageSnapshot) {
 function covers([a, b]: Span) {
   return a <= from && to <= b;
 }
+
+// During this incident, the same endpoint in long and short queries
+// produced different totals. Keep the exact endpoints and use short
+// queries at the non-aligned edges. Each pass uses different inner cuts.
+// Never discard a row, round the requested span, or retry a mismatch.
+export function incidentParts(span: Span, pass: 0 | 1 | 2): Span[] {
+  const [a, b] = span;
+  const step = 5 * 60_000;
+  if (b - a <= 22 * step) return [span];
+  const length = (pass + 2) * step;
+  const first = Math.ceil(a / step) * step + length;
+  const last = Math.floor(b / step) * step - length;
+  const parts: Span[] = [];
+  if (a % step !== 0) parts.push([a, first]);
+  parts.push([a % step === 0 ? a : first, b % step === 0 ? b : last]);
+  if (b % step !== 0) parts.push([last, b]);
+  return parts;
+}
 export function onlyKnownSample(rows: unknown[], span: Span) {
   const sampled = rows.filter((r) => object(object(r)["avg"])["sampleInterval"] !== 1);
   if (!covers(span)) return sampled.length === 0;
@@ -42,16 +60,20 @@ export function onlyKnownSample(rows: unknown[], span: Span) {
   return d["databaseId"] === db && d["date"] === day;
 }
 
-function pieces([a, b]: Span) {
+function pieces([a, b]: Span, edges: boolean) {
   ensure(a < from && to < b, "window");
-  return [
+  const spans = [
     ["earlier", a, from],
     ["isolated", from, to],
     ["later", to, b],
   ] as const;
+  return spans.flatMap(([key, start, end]) => {
+    const split: Span[] = edges ? incidentParts([start, end], 2) : [[start, end]];
+    return split.map(([x, y], i) => [split.length === 1 ? key : `${key}_${i}`, x, y] as const);
+  });
 }
-export function proofFields(span: Span) {
-  const ranges = pieces(span).map(
+export function proofFields(span: Span, edges = false) {
+  const ranges = pieces(span, edges).map(
     ([name, a, b]) =>
       `${name}:d1AnalyticsAdaptiveGroups(limit:1000,filter:{datetime_geq:"${iso(a)}",datetime_lt:"${iso(b)}"}){dimensions{date databaseId} sum{rowsRead rowsWritten${name === "isolated" ? " readQueries writeQueries" : ""}} avg{sampleInterval} count}`,
   );
@@ -68,6 +90,7 @@ export function verifyProof(
   span: Span,
   catalog: Catalog,
   whole: ReturnType<typeof totals>,
+  edges = false,
 ) {
   ensure(catalog.get(db) === "collection-kit-forecast-collector-staging", "catalog");
   const packet = object(body);
@@ -78,7 +101,7 @@ export function verifyProof(
   const account = object(accounts[0]);
   const all = totals();
   const q = { groups: 0, sampled: 0, tenfold: 0, maxInterval: 0 };
-  for (const [key, a, b] of pieces(span)) {
+  for (const [key, a, b] of pieces(span, edges)) {
     const rows = account[key];
     ensure(Array.isArray(rows) && rows.length < 1000, "size");
     const part = totals();
