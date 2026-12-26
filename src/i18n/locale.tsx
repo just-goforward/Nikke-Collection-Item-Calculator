@@ -170,8 +170,19 @@ export function formatIntegerForLocale(locale: AppLocale, value: number) {
 }
 
 function renderedLocaleFontSample() {
-  const renderedText = document.getElementById("app")?.innerText ?? "";
-  return [...new Set(`${renderedText} 0123456789 × % R SR EXP`)].join("");
+  const sample = new Set("0123456789 % R SR EXP");
+  const root = document.getElementById("app");
+  if (!root) return [...sample].join("");
+  // innerText includes clipped accessibility labels. Only pre-load subsets
+  // needed by visible, localized text. Other glyphs still load on demand.
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (!parent || parent.closest(".sr-only, [hidden], script, style, .kit-guide")) continue;
+    if (parent.checkVisibility?.({ visibilityProperty: true }) === false) continue;
+    for (const char of node.nodeValue ?? "") sample.add(char);
+  }
+  return [...sample].join("");
 }
 
 function createLocaleFontLink(locale: AppLocale) {
@@ -280,14 +291,14 @@ function applySeoMetadata(locale: AppLocale) {
   const metadata = SITE_LOCALES[locale];
   const canonical = siteLocaleUrl(locale);
   const imageUrl = new URL(metadata.ogImagePath, canonical).toString();
-  document.title = metadata.title;
+  document.title = metadata.pageTitle;
   setMetaContent('meta[name="description"]', metadata.description);
-  setMetaContent('meta[property="og:title"]', metadata.title);
+  setMetaContent('meta[property="og:title"]', metadata.pageTitle);
   setMetaContent('meta[property="og:description"]', metadata.description);
   setMetaContent('meta[property="og:url"]', canonical);
   setMetaContent('meta[property="og:locale"]', metadata.ogLocale);
   setMetaContent('meta[property="og:image"]', imageUrl);
-  setMetaContent('meta[property="og:image:alt"]', metadata.title);
+  setMetaContent('meta[property="og:image:alt"]', metadata.pageTitle);
   const alternateOgLocales = SITE_LOCALE_ORDER.filter((alternate) => alternate !== locale).map(
     (alternate) => SITE_LOCALES[alternate].ogLocale,
   );
@@ -303,7 +314,7 @@ function applySeoMetadata(locale: AppLocale) {
   for (const staleMeta of alternateOgElements.slice(alternateOgLocales.length)) {
     staleMeta.remove();
   }
-  setMetaContent('meta[name="twitter:title"]', metadata.title);
+  setMetaContent('meta[name="twitter:title"]', metadata.pageTitle);
   setMetaContent('meta[name="twitter:description"]', metadata.description);
   setMetaContent('meta[name="twitter:image"]', imageUrl);
   const canonicalLink = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');

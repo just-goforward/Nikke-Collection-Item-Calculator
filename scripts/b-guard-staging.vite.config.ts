@@ -262,9 +262,11 @@ export default defineConfig({
       },
       async closeBundle() {
         await copyBGuardStagingPublicAssets(out);
+        const links = await readFile(join(root, "public", "llms.txt"), "utf8");
+        await writeFile(join(out, "llms.txt"), links.replaceAll(SITE_ORIGIN, B_GUARD_STAGING_ORIGIN));
         const hashes = new Set<string>();
         for (const dir of ["", "en", "ja"]) {
-          for (const page of ["index", ...SITE_LEGAL_PAGES]) {
+          for (const page of ["index", "guide/index", ...SITE_LEGAL_PAGES]) {
             const path = join(out, dir, `${page}.html`);
             // localizedPagesPlugin renders in Node outside Vite's transform pipeline.
             const html = (await readFile(path, "utf8"))

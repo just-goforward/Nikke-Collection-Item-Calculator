@@ -19,6 +19,7 @@ import {
   type MobileTab,
   MobileTabs,
 } from "./components/MobileChrome";
+import { KitGuide } from "./components/KitGuide";
 import PrivacyFooter from "./components/PrivacyFooter";
 import ResultPanel from "./components/ResultPanel";
 import StatePanel from "./components/StatePanel";
@@ -442,6 +443,7 @@ function Workspace({
           <StatePanel {...inputPanels.state} />
           <StockPanel {...inputPanels.stock} />
           {inputPanels.extra}
+          <KitGuide />
         </div>
         <div
           className={`${classes.resultColumn} ${tabPanelClass(mobileTab, "result")}`}
@@ -482,14 +484,18 @@ function MobileBottomBar({
   useLayoutEffect(() => {
     const bottomBar = bottomBarRef.current;
     if (!bottomBar) return undefined;
-    const updateHeight = () => {
+    const updateHeight = (entries?: ResizeObserverEntry[]) => {
       const hasActionBar = Boolean(bottomBar.querySelector(".mobile-action-bar"));
       if (hasActionBar !== (mobileTab !== "stats")) return;
-      onHeightChange(Math.ceil(bottomBar.getBoundingClientRect().height));
+      const height = entries?.[0]?.borderBoxSize?.[0]?.blockSize;
+      onHeightChange(Math.ceil(height ?? bottomBar.getBoundingClientRect().height));
     };
-    updateHeight();
+    if (typeof ResizeObserver !== "function") {
+      updateHeight();
+      return undefined;
+    }
     const observer = new ResizeObserver(updateHeight);
-    observer.observe(bottomBar);
+    observer.observe(bottomBar, { box: "border-box" });
     return () => observer.disconnect();
   }, [mobileTab, onHeightChange]);
 

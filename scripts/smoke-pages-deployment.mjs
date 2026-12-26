@@ -7,25 +7,26 @@ export const localePages = [
     canonical: "https://nikkecollection.com/",
     lang: "ko",
     path: "",
-    title: "NIKKE 소장품 레벨업 계산기",
+    title: SITE_LOCALES.ko.pageTitle,
   },
   {
     canonical: "https://nikkecollection.com/en/",
     lang: "en",
     path: "en/",
-    title: "NIKKE Collection Item Upgrade Calculator",
+    title: SITE_LOCALES.en.pageTitle,
   },
   {
     canonical: "https://nikkecollection.com/ja/",
     lang: "ja",
     path: "ja/",
-    title: "NIKKE コレクション強化計算機",
+    title: SITE_LOCALES.ja.pageTitle,
   },
 ];
 const canonicalUrls = localePages.map(({ canonical }) => canonical);
-/** Sitemap order: locale homes, then each locale's legal pages. */
+/** Sitemap order follows homes, guides and legal pages. */
 export const sitemapUrls = [
   ...canonicalUrls,
+  ...canonicalUrls.map((canonical) => `${canonical}guide/`),
   ...canonicalUrls.flatMap((canonical) =>
     ["privacy", "terms", "licenses"].map((page) => `${canonical}${page}`),
   ),

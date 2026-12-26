@@ -145,11 +145,11 @@ function generatedSections(page: SiteLegalPage, locale: SiteLocale, inputs: Lega
   ];
 }
 
-const THEME_SCRIPT =
+export const THEME_SCRIPT =
   '(()=>{try{const t=localStorage.getItem("preview:collectionThemeMode");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t}catch{document.documentElement.removeAttribute("data-theme")}})();';
 
 // Colors mirror the light/dark tokens in src/styles.css; no app bundle is loaded.
-const PAGE_STYLE = `:root{color-scheme:light;--bg:#eef7fb;--surface:#fff;--surface-strong:#f3f8fb;--ink:#172534;--muted:#506475;--strong:#24342e;--line:#d5e6ef;--link:#1d5f8a}
+export const PAGE_STYLE = `:root{color-scheme:light;--bg:#eef7fb;--surface:#fff;--surface-strong:#f3f8fb;--ink:#172534;--muted:#506475;--strong:#24342e;--line:#d5e6ef;--link:#1d5f8a}
 :root[data-theme="dark"]{color-scheme:dark;--bg:#1a1c1f;--surface:#23262a;--surface-strong:#2a2e33;--ink:#e8eaed;--muted:#adb4bd;--strong:#f1f3f5;--line:#393d43;--link:#8cc8ef}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#1a1c1f;--surface:#23262a;--surface-strong:#2a2e33;--ink:#e8eaed;--muted:#adb4bd;--strong:#f1f3f5;--line:#393d43;--link:#8cc8ef}}
 *{box-sizing:border-box}

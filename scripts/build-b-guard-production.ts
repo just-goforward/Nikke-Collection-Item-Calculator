@@ -12,6 +12,7 @@ import { parse } from "parse5";
 import type { Manifest } from "vite";
 import previewTrust from "../preview-gateway/trust.json" with { type: "json" };
 import previousRoot from "../rollback/b-guard-production/previous-root.json" with { type: "json" };
+import forecastRoot from "../rollback/b-guard-production/forecast-root.json" with { type: "json" };
 import recalculationRoot from "../rollback/b-guard-production/recalculation-root.json" with { type: "json" };
 import retention from "../rollback/b-guard-production/retained.json" with { type: "json" };
 import solverRoot from "../rollback/b-guard-production/solver-root.json" with { type: "json" };
@@ -295,7 +296,7 @@ async function assertBGuardProductionPrivacy(dist: string): Promise<void> {
 }
 
 export type BGuardProductionFilePin = { bytes: number; sha256: string };
-const retainedRoots = [previousRoot, solverRoot, stockRoot, recalculationRoot];
+const retainedRoots = [previousRoot, solverRoot, stockRoot, recalculationRoot, forecastRoot];
 
 function retainedAssetPins(): Map<string, BGuardProductionFilePin> {
   if (retention.version !== 1 || !Array.isArray(retention.generations) || !retention.generations.length) {
@@ -338,7 +339,7 @@ function retainedAssetPins(): Map<string, BGuardProductionFilePin> {
     }
   }
   // Earlier pages need their exact lazy chunks. The first two share an old
-  // solver. Both stock-first pages share their WASM with the active build.
+  // solver. Stock-first pages share their WASM with the active build.
   for (const root of retainedRoots) {
     if (
       root.profile !== B_GUARD_PRODUCTION_PROFILE ||
@@ -354,7 +355,8 @@ function retainedAssetPins(): Map<string, BGuardProductionFilePin> {
       const wasm = ROOT_WASM_RE.exec(rel);
       const valid = wasm
         ? root === solverRoot && wasm[1] === sha256 && sha256 === solverRoot.wasmSha256
-        : FINGERPRINTED_ASSET_RE.test(rel) && (root === solverRoot || rel.endsWith(".js"));
+        : FINGERPRINTED_ASSET_RE.test(rel) &&
+          (root === solverRoot || root === forecastRoot || rel.endsWith(".js"));
       if (
         !url.startsWith("/") || !valid ||
         !Number.isSafeInteger(bytes) || bytes < 1 || !SHA256_RE.test(sha256)
@@ -375,15 +377,19 @@ function retainedAssetPins(): Map<string, BGuardProductionFilePin> {
 const retainedGenerationCount = retention.generations.length + retainedRoots.length;
 const retainedPins = retainedAssetPins();
 
-// Shared files are served by the active build. If a dependency update changes
-// a URL, archive the original bytes before removing it from the shared set.
+// An older shared URL may have been retired by a later release (e.g. the
+// pre-guide stylesheet). It must match the later archive or the active build.
 function assertSharedStockAssets(files: Record<string, BGuardProductionFilePin>): void {
-  for (const { url, bytes, sha256 } of [...stockRoot.shared, ...recalculationRoot.shared]) {
-    const rel = url.slice(1);
-    const active = files[rel];
-    if (!url.startsWith("/assets/") || retainedPins.has(rel) ||
-        !active || active.bytes !== bytes || active.sha256 !== sha256) {
-      throw new Error(`b_guard_production_shared_stock_asset_mismatch:${url}`);
+  for (const generation of [stockRoot, recalculationRoot, forecastRoot]) {
+    for (const { url, bytes, sha256 } of generation.shared) {
+      const rel = url.slice(1);
+      const archived = generation === forecastRoot ? undefined :
+        forecastRoot.assets.find((asset) => asset.url === url);
+      const pin = archived ?? files[rel];
+      if (!url.startsWith("/assets/") || (retainedPins.has(rel) && !archived) ||
+          !pin || pin.bytes !== bytes || pin.sha256 !== sha256) {
+        throw new Error(`b_guard_production_shared_stock_asset_mismatch:${url}`);
+      }
     }
   }
 }
@@ -734,7 +740,7 @@ export async function buildBGuardProduction(options: {
       throw new Error(`b_guard_production_unexpected_wasm:${unexpectedWasm.join(",")}`);
     }
 
-    const pages = ["index", "privacy", "terms", "licenses"];
+    const pages = ["index", "guide/index", "privacy", "terms", "licenses"];
     const baseFiles = [
       ...emittedAssets.filter((name) => !orphans.includes(name)).map((name) => `assets/${name}`),
       ...["", "en/", "ja/"].flatMap((dir) => pages.map((p) => `${dir}${p}.html`)),
@@ -1040,7 +1046,6 @@ export async function verifyBGuardProductionArtifact(
   );
   const retainedRelPaths = new Set<string>();
   if (includeCoexistence) {
-    assertSharedStockAssets(receipt.files);
     for (const [rel, pin] of retainedPins) {
       const bytes = bytesByFile.get(rel);
       if (!bytes || bytes.byteLength !== pin.bytes || sha256(bytes) !== pin.sha256) {
@@ -1061,6 +1066,8 @@ export async function verifyBGuardProductionArtifact(
       }
     }
   }
+
+  if (includeCoexistence) assertSharedStockAssets(receipt.files);
 
   // Re-verify robots.txt, sitemap.xml, localized HTML SEO/canonical/robots, and forbidden markers.
   assert.equal(
