@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { calculatorStylesheet } from "./localized-pages.ts";
 import forecastRoot from "../rollback/b-guard-production/forecast-root.json" with { type: "json" };
+import guideRoot from "../rollback/b-guard-production/guide-root.json" with { type: "json" };
 import previousRoot from "../rollback/b-guard-production/previous-root.json" with { type: "json" };
 import recalculationRoot from "../rollback/b-guard-production/recalculation-root.json" with { type: "json" };
 import retention from "../rollback/b-guard-production/retained.json" with { type: "json" };
@@ -52,13 +53,14 @@ test("B-Guard production packager emits verified three-worker root artifact with
   assert.equal(receipt.deploymentApproved, false);
   const legacy = retention.generations[0].assets;
   const retained = new Set(
-    [...legacy, ...previousRoot.assets, ...solverRoot.assets, ...stockRoot.assets, ...recalculationRoot.assets, ...forecastRoot.assets]
+    [...legacy, ...previousRoot.assets, ...solverRoot.assets, ...stockRoot.assets,
+      ...recalculationRoot.assets, ...forecastRoot.assets, ...guideRoot.assets]
       .map(({ url }) => url.slice(1)),
   );
   const formerWasm = solverRoot.assets.find(({ url }) => url.endsWith(".wasm")).url.slice(1);
   await t.test("open B-1 tabs keep their exact 22 assets from one live generation", async () => {
-    assert.equal(receipt.coexistence.retainedGenerationCount, 6);
-    assert.equal(receipt.coexistence.retainedFileCount, 49 + stockRoot.assets.length + recalculationRoot.assets.length + forecastRoot.assets.length);
+    assert.equal(receipt.coexistence.retainedGenerationCount, 7);
+    assert.equal(receipt.coexistence.retainedFileCount, 115);
     assert.equal(legacy.length, 22);
     assert.equal(retained.size, receipt.coexistence.retainedFileCount);
     for (const rel of retained) assert.ok(Object.hasOwn(receipt.files, rel), rel);
@@ -139,6 +141,25 @@ test("B-Guard production packager emits verified three-worker root artifact with
       assert.equal(sha256(content), digest, url);
     }
     assert.ok(forecastRoot.shared.some(({ url }) => url === "/" + receipt.bGuardNative.wasmAssetFile));
+  });
+
+  await t.test("open v37 tabs can still load the guide release's lazy chunks after the retry update", async () => {
+    const runtime = [...guideRoot.assets, ...guideRoot.shared];
+    assert.equal(guideRoot.assets.length, 10);
+    assert.equal(runtime.length, 34);
+    assert.equal(new Set(runtime.map(({ url }) => url)).size, runtime.length);
+    for (const rel of [
+      "assets/index-bg-Dyu5nMfv.js",
+      "assets/RecommendationContent-bg-DadQjq2r.js",
+      "assets/StatsPanelBody-bg-BdjrQ126.js",
+      "assets/stockSession-bg-ORtYRtd_.js",
+    ]) assert.ok(retained.has(rel), rel);
+    for (const { url, bytes, sha256: digest } of runtime) {
+      const content = await readFile(join(outDir, url.slice(1)));
+      assert.equal(content.byteLength, bytes, url);
+      assert.equal(sha256(content), digest, url);
+    }
+    assert.ok(guideRoot.shared.some(({ url }) => url === "/" + receipt.bGuardNative.wasmAssetFile));
   });
 
   const boundary = JSON.parse(await readFile(join(outDir, ".vite/certified-boundary.json"), "utf8"));
@@ -312,6 +333,12 @@ test("B-Guard production packager emits verified three-worker root artifact with
     await rejectForgedFile("assets/uiAdapter-bg-BLSl9Vjy.js", () => Buffer.from("tampered"), /b_guard_production_retained_file_mismatch/);
   });
   await t.test("a rewritten receipt cannot replace a retained stock worker or a shared chunk", async () => {
+    await rejectForgedFile(receipt.workers.stockEntry, (bytes) => Buffer.concat([bytes, Buffer.from("\n")]),
+      /b_guard_production_shared_stock_asset_mismatch/);
+    await rejectForgedFile("assets/stockSession-bg-ORtYRtd_.js", () => Buffer.from("tampered"),
+      /b_guard_production_retained_file_mismatch/);
+    await rejectForgedFile("assets/index-bg-DvWnR9iw.css", () => Buffer.from("tampered"),
+      /b_guard_production_shared_stock_asset_mismatch/);
     await rejectForgedFile("assets/index-bg-D0BYP1E9.css", () => Buffer.from("tampered"),
       /b_guard_production_retained_file_mismatch/);
     await rejectForgedFile("assets/browserWorker-bg-C0x99PPa.js", () => Buffer.from("tampered"),

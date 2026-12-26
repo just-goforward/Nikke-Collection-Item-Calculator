@@ -1,0 +1,179 @@
+{
+  "profile": "b-guard-production-root-v1",
+  "sourceSha": "72821ed49dd69a4b2160896a1c314bf6229f26d7",
+  "receiptSha256": "cba2698c601babd33db9b07f85149727f6c51a4af550722dc583539a0596a3fa",
+  "assets": [
+    {
+      "url": "/assets/RecommendationContent-bg-DadQjq2r.js",
+      "bytes": 14832,
+      "sha256": "b8fc580484386312a577e77b55e74d2abffc651990c8c0dbb5dd5b7b1d08b88b"
+    },
+    {
+      "url": "/assets/StatsPanelBody-bg-BdjrQ126.js",
+      "bytes": 24191,
+      "sha256": "0298c32a96708d7728399ea49f0330f0e0fbce65bd03de623266f2c090dffff4"
+    },
+    {
+      "url": "/assets/SuccessAttemptModal-bg-C6RyU0gz.js",
+      "bytes": 6616,
+      "sha256": "3cf171554a98d05e39aa8364e194090ec1e02da12eb54c19835beeaf099a0925"
+    },
+    {
+      "url": "/assets/incidentTransport-bg-BwEEKLPY.js",
+      "bytes": 566,
+      "sha256": "dae01b3f02bfb64078c5e4f793eb6634dac4b04aa6322c8326bda827c003e66b"
+    },
+    {
+      "url": "/assets/index-bg-Dyu5nMfv.js",
+      "bytes": 190869,
+      "sha256": "3730973991db8fae9654d7f518ddca73b63cce89dd136718e1d09cd6e852f87a"
+    },
+    {
+      "url": "/assets/profile-bg-D_LfFA51.js",
+      "bytes": 5961,
+      "sha256": "d560f438ed14c0a14f30941290161c96d309d330c5eeb1672b5f68804134d54a"
+    },
+    {
+      "url": "/assets/statsErrorResponse-bg-D_tZ6d9P.js",
+      "bytes": 445,
+      "sha256": "2e6b230debe2a0a88454f3692af8fa0a4cd6943c3f7e8188b08b0bb43438666a"
+    },
+    {
+      "url": "/assets/stockForecast-bg-DV-alvlm.js",
+      "bytes": 8051,
+      "sha256": "589be429fbd407a6e1de5a9458aff6204aded81d52fca5619571c73e1d2fa84d"
+    },
+    {
+      "url": "/assets/stockSession-bg-ORtYRtd_.js",
+      "bytes": 137391,
+      "sha256": "0423b8f78518584a2051b2cd090c9cb72ae246d0c0d2c94ac83d24104122c833"
+    },
+    {
+      "url": "/assets/uiAdapter-bg-Dzh0p7k8.js",
+      "bytes": 131016,
+      "sha256": "a6a849920496f4f0df1f2faa233726eb0220f50fb73258f3a547f12df3310b87"
+    }
+  ],
+  "shared": [
+    {
+      "url": "/assets/DecisionPresentation-bg-Bi3EOw8I.js",
+      "bytes": 1822,
+      "sha256": "183504ac6004dbd835279631cb4588493d26e63d3fc1b5bfe7646eda7974bd2f"
+    },
+    {
+      "url": "/assets/b-guard-a037457369cab2d3a3503219f2b4c4c0a09245a3adbd05aa8f39d67603de5ff5-bg-ypPFavh_.wasm",
+      "bytes": 1299393,
+      "sha256": "a037457369cab2d3a3503219f2b4c4c0a09245a3adbd05aa8f39d67603de5ff5"
+    },
+    {
+      "url": "/assets/browserAuditWorker-bg-DDaoLEj5.js",
+      "bytes": 106714,
+      "sha256": "4500213fd3df36d9e555cae35afb920b4e1366e42e94356aeea9dc11fa68df68"
+    },
+    {
+      "url": "/assets/browserStockWorker-bg-Dwv6YwFw.js",
+      "bytes": 74680,
+      "sha256": "ce4921470c007b355452dc06c02b264772150892ded7a3264149e99907fff983"
+    },
+    {
+      "url": "/assets/browserWorker-bg-CCUJbNwI.js",
+      "bytes": 309859,
+      "sha256": "3d471ed57fdaf595f572c1b17cdd66e115fa5010634384145d3ad233fd16fa88"
+    },
+    {
+      "url": "/assets/decisionLifecycle-bg-C1dYad0T.js",
+      "bytes": 54,
+      "sha256": "a8a2f7fc0bc3cd29404e656c933f766696425e7c034beefccbc7cccd27580dd4"
+    },
+    {
+      "url": "/assets/demoStats-bg-Cx2YsegC.js",
+      "bytes": 3282,
+      "sha256": "fffa626a2f0fb9d99ea3cda090b0b4423fd180d853e66606ef318d8aad1d8ade"
+    },
+    {
+      "url": "/assets/domain-bg-C_pp6kP0.js",
+      "bytes": 2251,
+      "sha256": "242b9c578ef540de1f6c803de2dfd95530c71760ab30cdf95ef229b2458b99c7"
+    },
+    {
+      "url": "/assets/errorHandling-bg-DHW9_G9x.js",
+      "bytes": 32,
+      "sha256": "dcba1893b674436f1f047b5726fc575cbcd8694853c11f0b1fc082171f845c34"
+    },
+    {
+      "url": "/assets/game-bg-BOaeAX17.js",
+      "bytes": 785,
+      "sha256": "468c90d30d50c828c1c25e8f2f89712acaae19af61ab82c4d131630f9054fa40"
+    },
+    {
+      "url": "/assets/index-bg-DvWnR9iw.css",
+      "bytes": 102977,
+      "sha256": "2e6b4ec8e324bd2d092c6fe993b2af46ca37f13a7d4b6436f91152e853769076"
+    },
+    {
+      "url": "/assets/kitPresentation-bg-Bob5tZlh.js",
+      "bytes": 319,
+      "sha256": "200062ec4f2975fd0429d32b4b28312b9e5b40628ce97375f77d75e9d7c30d50"
+    },
+    {
+      "url": "/assets/locale-bg-D2SfZLoS.js",
+      "bytes": 96838,
+      "sha256": "166e03c7791de01e4b701c0c8f19ca23fb16c5f40e1900c08d771f570f342f51"
+    },
+    {
+      "url": "/assets/previewSourceError-bg-rs7s2PER.js",
+      "bytes": 690,
+      "sha256": "ceb14984f9fd46a074289b5e1969296120cfe1b55a3527aedd12f8498c0b271b"
+    },
+    {
+      "url": "/assets/productionRootOrigin-bg-CvxyqFOY.js",
+      "bytes": 137,
+      "sha256": "e38f7d627dc3686b3da7efc40c67ad002056940187b1d114a056d30523760de8"
+    },
+    {
+      "url": "/assets/protocol-bg-Bw3VjopB.js",
+      "bytes": 34242,
+      "sha256": "8138c77428ea10b4b1de61668d92520b4c86341e259a1920637e6c2f6145eb07"
+    },
+    {
+      "url": "/assets/react-bg-DQjA575v.js",
+      "bytes": 217555,
+      "sha256": "77700c0f86874ed08f8fee91fffa5a9770fd36de5291d29ccbd51f228262bfb7"
+    },
+    {
+      "url": "/assets/rolldown-runtime-bg-DRW34idl.js",
+      "bytes": 299,
+      "sha256": "8739228c365a1e470365d6f0c662977553b7b5c500f8c08a7d4bf34457510027"
+    },
+    {
+      "url": "/assets/runtimeForecast-bg-B1nUynpa.js",
+      "bytes": 11669,
+      "sha256": "f5b2ffe15e534b810455b30580d0bfdf77fbafeadaa5cbf361fdff2b2a236748"
+    },
+    {
+      "url": "/assets/schemas-bg-BkBiYbH5.js",
+      "bytes": 20269,
+      "sha256": "faf7e7bda4b48622b2dc1d707c69f15f09ee45a0a4f2ed836d95d87d295809fc"
+    },
+    {
+      "url": "/assets/statsView-bg-BfBFNRB6.js",
+      "bytes": 2460,
+      "sha256": "7b0c8601a65f54c7317e35f2d912a6b0042d51de56882e8d0288190e525bdb94"
+    },
+    {
+      "url": "/assets/supplyForecastRuntime-bg-BpgpOzmm.js",
+      "bytes": 15214,
+      "sha256": "dc30b239721613c2e4282ae5087b600794ce60bc5ceaf6a3c6b84ad313a73132"
+    },
+    {
+      "url": "/assets/turnstileScriptLoader-bg-CvHAy-Hd.js",
+      "bytes": 954,
+      "sha256": "296ef1fa1f21328d3ec88f10002b4d582f80147898caf350b059f00588d293e0"
+    },
+    {
+      "url": "/assets/useDismissableLayer-bg-DVXG2XXv.js",
+      "bytes": 518,
+      "sha256": "8f3e9788baa434861a7637710d73e2cc92942bfdfc0df7bac17ba0e010159d9a"
+    }
+  ]
+}
