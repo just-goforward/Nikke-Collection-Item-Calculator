@@ -52,6 +52,35 @@ describe("conditional recovery slot", () => {
     expect(await db.prepare("SELECT observed_at FROM usage_guard_state").first("observed_at")).toBe(iso(observed));
     expect(fetch).not.toHaveBeenCalled();
   });
+  it("requires a fresh pair of ordinary readings after a sampled pre-cutoff recovery", async () => {
+    // The first two failed ordinary readings were 15 and 30 minutes after
+    // approval. A failed measurement at +40 is not an ordinary +30 reading.
+    const failedTick = async (age: number) => {
+      const at = Math.floor(observed / 1000) * 1000 + age * minute;
+      await db.prepare(
+        `INSERT INTO usage_guard_runs
+         (run_id, scheduled_at, started_at, finished_at, status, error_code, deployment_sha)
+         VALUES (?, ?, ?, ?, 'failure', ?, ?)`,
+      ).bind(String(age), iso(at), iso(at + 300), iso(at + 6000), SAMPLED, env.DEPLOY_SHA).run();
+    };
+    expect(await reserve("early-recheck")).toBe(true);
+    await db.prepare(
+      `UPDATE usage_guard_runs SET status='failure', error_code=?, finished_at=?
+       WHERE run_id='early-recheck'`,
+    ).bind(SAMPLED, iso(check + 6_000)).run();
+    await failedTick(45);
+    vi.setSystemTime(check + 15 * minute + 300);
+    expect(await reserve("no-pair", check + 15 * minute)).toBe(false);
+    expect(await health()).toMatchObject({
+      effectiveAction: "disable_forecast_production", telemetryOnlyDegraded: true,
+      state: { observedAt: iso(observed) },
+    });
+    await failedTick(60);
+    vi.setSystemTime(check + 30 * minute + 300);
+    expect(await reserve("fresh-pair", check + 30 * minute)).toBe(true);
+    expect(await db.prepare("SELECT observed_at FROM usage_guard_state").first("observed_at")).toBe(iso(observed));
+    expect(fetch).not.toHaveBeenCalled();
+  });
   it.each([
     "UPDATE usage_guard_runs SET error_code='usage_guard_interval_mismatch' WHERE run_id='15'",
     "UPDATE usage_guard_runs SET status='running' WHERE run_id='30'",
