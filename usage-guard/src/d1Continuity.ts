@@ -22,6 +22,7 @@ import {
 import { approvedPair, request, samePlan } from "./d1Observation";
 import type { UsageGuardEnv } from "./types";
 import { coverWorkers } from "./workerCoverage";
+import { incident, inIncidentPeriod, onlyKnownSample, proofFields, verifyProof } from "./dec26Staging";
 
 const DAY = 86_400_000;
 const SIX_HOURS = DAY / 4;
@@ -45,7 +46,7 @@ type Stamp = {
   databases: [string, number, number][];
 };
 type Measured = Snapshot & {
-  d1Interval?: { parent: string; start: Stamp; raw: Pair; priorAdjustment: Pair };
+  d1Interval?: { parent: string; start: Stamp; raw: Pair; priorAdjustment: Pair; incident?: typeof incident };
 };
 type Stored = Record<string, unknown> & {
   snapshot_json: string;
@@ -222,6 +223,12 @@ class SampledIntervals extends ComparisonError {
 }
 
 export function verifyIntervals(body: unknown, w: Window, catalog: ReadonlyMap<string, string>, retry = false) {
+  const read = inspectIntervals(body, w, catalog, retry, false);
+  if (read.error) throw read.error;
+  return read.result;
+}
+
+function inspectIntervals(body: unknown, w: Window, catalog: ReadonlyMap<string, string>, retry: boolean, investigate: boolean) {
   const obj = object(body);
   ensure(
     obj["errors"] === undefined ||
@@ -235,6 +242,7 @@ export function verifyIntervals(body: unknown, w: Window, catalog: ReadonlyMap<s
   const plan = intervalPlan(w, retry);
   const quality = { groups: 0, sampled: 0, tenfold: 0, maxInterval: 0 };
   const sampled: Partial<Record<keyof Window, number>> = {};
+  let scoped = investigate;
   function read(name: keyof Window, into: Portion[]) {
     const pieces = plan.get(name);
     ensure(pieces, "window");
@@ -246,6 +254,7 @@ export function verifyIntervals(body: unknown, w: Window, catalog: ReadonlyMap<s
       // A missing day in one half must not be masked by the other half.
       const piece = pieces.length === 1 ? part : totals();
       parseRows(rows, a, b, catalog, piece === part ? [...into, part] : [...into, part, piece], quality);
+      if (scoped && !onlyKnownSample(rows, [a, b])) scoped = false;
       for (let t = Math.floor(a / DAY) * DAY; t < b; t += DAY)
         ensure(piece.daily.has(stamp(t).slice(0, 10)), "gap");
     }
@@ -269,15 +278,13 @@ export function verifyIntervals(body: unknown, w: Window, catalog: ReadonlyMap<s
   const suffix = read("suffix", []);
   const whole = read("whole", []);
   // Inspect every part for malformed, duplicate or missing records first.
-  // Sampled numbers can disagree, so only compare totals from a clean read.
-  if (quality.sampled) throw new SampledIntervals(sampled);
-  ensure(
+  const error = quality.sampled ? new SampledIntervals(sampled) : null;
+  const consistent =
     (!rate || !countDifferences(recent.keys, rate.keys)) &&
       !countDifferences(suffix.keys, added.keys) &&
-      !countDifferences(whole.keys, all.keys),
-    "mismatch",
-  );
-  return { before, middle, recent, suffix, whole };
+      !countDifferences(whole.keys, all.keys);
+  if (!error) ensure(consistent, "mismatch");
+  return { result: { before, middle, recent, suffix, whole }, error, scoped: scoped && consistent };
 }
 
 async function verifyOrRecheck(
@@ -286,24 +293,18 @@ async function verifyOrRecheck(
   window: Window,
   catalog: ReadonlyMap<string, string>,
   began: number,
+  investigate: boolean,
 ) {
   const verify = (body: unknown, attempt: 1 | 2) => {
-    try {
-      return verifyIntervals(body, window, catalog, attempt === 2);
-    } catch (error) {
-      if (error instanceof SampledIntervals)
-        console.warn(JSON.stringify({ event: "usage_guard_interval_sampled", attempt, groups: error.groups }));
-      throw error;
-    }
+    const read = inspectIntervals(body, window, catalog, attempt === 2, investigate);
+    if (read.error)
+      console.warn(JSON.stringify({ event: "usage_guard_interval_sampled", attempt, groups: read.error.groups }));
+    return read;
   };
-  try {
-    return verify(first, 1);
-  } catch (error) {
-    // Do not retry HTTP failures, missing records, invalid totals, or a
-    // clean-but-inconsistent measurement. Keep the original 35 s deadline.
-    const elapsed = Date.now() - began;
-    if (!(error instanceof SampledIntervals) || elapsed < 0 || elapsed > 24_000) throw error;
-  }
+  const original = verify(first, 1);
+  if (!original.error) return { ...original.result, estimated: false };
+  const firstElapsed = Date.now() - began;
+  if (firstElapsed < 0 || firstElapsed > 24_000) throw original.error;
   await new Promise<void>((resolve) => setTimeout(resolve, 1000));
   const elapsed = Date.now() - began;
   ensure(elapsed >= 0 && elapsed <= 26_000, "budget");
@@ -311,8 +312,18 @@ async function verifyOrRecheck(
   // rolling forward the cutoff, or re-reading the monthly rate baseline.
   const secondRead = await request(env, intervalFields(window, true), {});
   const checked = verify(secondRead, 2);
+  if (checked.error) {
+    if (!original.scoped || !checked.scoped || Date.now() - began > 29_000)
+      throw checked.error;
+    for (const k of ["before", "middle", "recent", "suffix", "whole"] as const)
+      ensure(!countDifferences(original.result[k].keys, checked.result[k].keys), "mismatch");
+    const proof = await request(env, proofFields(window.whole), {});
+    verifyProof(proof, window.whole, catalog, checked.result.whole);
+    console.info(JSON.stringify({ event: "usage_guard_isolated_estimate", ...incident }));
+    return { ...checked.result, estimated: true };
+  }
   console.info(JSON.stringify({ event: "usage_guard_interval_recheck_verified" }));
-  return checked;
+  return { ...checked.result, estimated: false };
 }
 
 export async function intervalState(db: D1Database, current: Snapshot, bootstrap = false) {
@@ -486,9 +497,13 @@ export async function measureInterval(
     request(env, intervalFields(window), {}),
     coverWorkers(env, last, current),
   ]);
-  const { before, middle, recent, suffix, whole } = await verifyOrRecheck(
+  const eligible = !initial && inIncidentPeriod(current);
+  const { before, middle, recent, suffix, whole, estimated } = await verifyOrRecheck(
     env, body, window, catalog, began,
+    eligible && old.action === "normal" && old.evidence.action === "normal" &&
+      window.whole[0] < Date.parse(incident.at) && window.whole[1] > Date.parse(incident.at) + 1000,
   );
+  const reserved = eligible && (estimated || last.d1Interval?.incident !== undefined);
   const adjustment = {
     read: before.total.read - prevDay.read,
     written: before.total.written - prevDay.written,
@@ -542,6 +557,7 @@ export async function measureInterval(
       start: next,
       raw: raw.total,
       priorAdjustment: adjustment,
+      ...(reserved ? { incident } : {}),
     },
     databases: current.databases.map((d) => {
       const n = add(dbs.get(d.databaseId), suffix.db.get(d.databaseId));
@@ -593,10 +609,16 @@ export async function measureInterval(
     ensure(Number.isSafeInteger(result), "projection");
     return result;
   }
-  const evaluation = evaluateD1IntervalBudget(snapshot, baseline, {
+  const ordinary = evaluateD1IntervalBudget(snapshot, baseline, {
     d1RowsRead: Math.max(monthly.metrics.d1RowsReadProjected, reserve("read")),
     d1RowsWritten: Math.max(monthly.metrics.d1RowsWrittenProjected, reserve("written")),
   });
+  // Add the uncertainty exactly once above every existing safety floor,
+  // even after the timestamp rotates out. Never report it as observed usage.
+  const evaluation = reserved ? evaluateD1IntervalBudget(snapshot, baseline, {
+    d1RowsRead: ordinary.metrics.d1RowsReadProjected + incident.reserveRead,
+    d1RowsWritten: ordinary.metrics.d1RowsWrittenProjected + incident.reserveWritten,
+  }) : ordinary;
   ensure(Date.now() - began < 35_000, "budget");
   const same = await env.GUARD_DB.prepare(
     "SELECT 1 AS ok FROM usage_guard_state WHERE singleton_id=1 AND observed_at=? AND evidence_hash=? AND action=? AND release_pending=0",
