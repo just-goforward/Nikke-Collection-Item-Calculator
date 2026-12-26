@@ -6,7 +6,6 @@ import type { Plugin, ResolvedConfig } from "vite";
 import {
   SITE_LOCALE_ORDER,
   SITE_LOCALES,
-  SITE_ORIGIN,
   type SiteLocale,
   siteGuidePath,
   siteLocaleFromPathname,
@@ -14,8 +13,9 @@ import {
   siteLocaleUrl,
   siteSitemapUrls,
 } from "../shared/siteLocales.ts";
-import { escapeHtml, renderKitGuide, renderKitIntro } from "./kit-guide-pages.ts";
+import { renderKitGuide, renderKitIntro } from "./kit-guide-pages.ts";
 import { writeLegalBuildPages } from "./legal-pages.ts";
+import { escapeHtml, shareTags } from "./site-sharing.ts";
 
 const KIT_INTRO_PATTERN = /<!-- kit-intro:start -->[\s\S]*?<!-- kit-intro:end -->/;
 const SEO_BLOCK_PATTERN = /<!-- localized-seo:start -->[\s\S]*?<!-- localized-seo:end -->/;
@@ -36,13 +36,8 @@ export function localizedSeoBlock(locale: SiteLocale) {
   alternateLinks.push(
     `    <link rel="alternate" hreflang="x-default" href="${siteLocaleUrl("ko")}" />`,
   );
-  const alternateOgLocales = SITE_LOCALE_ORDER.filter((alternate) => alternate !== locale).map(
-    (alternate) =>
-      `    <meta property="og:locale:alternate" content="${SITE_LOCALES[alternate].ogLocale}" />`,
-  );
   const title = escapeHtml(metadata.pageTitle);
   const description = escapeHtml(metadata.description);
-  const imageUrl = `${SITE_ORIGIN}${metadata.ogImagePath}`;
 
   return [
     "<!-- localized-seo:start -->",
@@ -51,21 +46,7 @@ export function localizedSeoBlock(locale: SiteLocale) {
     '    <meta name="robots" content="noindex,nofollow" />',
     `    <link rel="canonical" href="${canonical}" />`,
     ...alternateLinks,
-    '    <meta property="og:type" content="website" />',
-    '    <meta property="og:site_name" content="NIKKE Collection Item Calculator" />',
-    `    <meta property="og:title" content="${title}" />`,
-    `    <meta property="og:description" content="${description}" />`,
-    `    <meta property="og:url" content="${canonical}" />`,
-    `    <meta property="og:locale" content="${metadata.ogLocale}" />`,
-    ...alternateOgLocales,
-    `    <meta property="og:image" content="${imageUrl}" />`,
-    `    <meta property="og:image:alt" content="${title}" />`,
-    '    <meta property="og:image:width" content="1200" />',
-    '    <meta property="og:image:height" content="630" />',
-    '    <meta name="twitter:card" content="summary_large_image" />',
-    `    <meta name="twitter:title" content="${title}" />`,
-    `    <meta name="twitter:description" content="${description}" />`,
-    `    <meta name="twitter:image" content="${imageUrl}" />`,
+    ...shareTags(locale, "website", canonical, metadata.pageTitle, metadata.description),
     `    <script id="site-structured-data" type="application/ld+json">${serializeJsonLd(locale)}</script>`,
     "    <noscript>",
     "      <link",

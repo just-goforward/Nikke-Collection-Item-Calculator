@@ -13,6 +13,7 @@ import type { Manifest } from "vite";
 import previewTrust from "../preview-gateway/trust.json" with { type: "json" };
 import previousRoot from "../rollback/b-guard-production/previous-root.json" with { type: "json" };
 import forecastRoot from "../rollback/b-guard-production/forecast-root.json" with { type: "json" };
+import guideRoot from "../rollback/b-guard-production/guide-root.json" with { type: "json" };
 import recalculationRoot from "../rollback/b-guard-production/recalculation-root.json" with { type: "json" };
 import retention from "../rollback/b-guard-production/retained.json" with { type: "json" };
 import solverRoot from "../rollback/b-guard-production/solver-root.json" with { type: "json" };
@@ -296,7 +297,9 @@ async function assertBGuardProductionPrivacy(dist: string): Promise<void> {
 }
 
 export type BGuardProductionFilePin = { bytes: number; sha256: string };
-const retainedRoots = [previousRoot, solverRoot, stockRoot, recalculationRoot, forecastRoot];
+// Oldest first. A shared chunk may subsequently be archived by a newer root.
+const stockGenerations = [stockRoot, recalculationRoot, forecastRoot, guideRoot];
+const retainedRoots = [previousRoot, solverRoot, ...stockGenerations];
 
 function retainedAssetPins(): Map<string, BGuardProductionFilePin> {
   if (retention.version !== 1 || !Array.isArray(retention.generations) || !retention.generations.length) {
@@ -380,11 +383,11 @@ const retainedPins = retainedAssetPins();
 // An older shared URL may have been retired by a later release (e.g. the
 // pre-guide stylesheet). It must match the later archive or the active build.
 function assertSharedStockAssets(files: Record<string, BGuardProductionFilePin>): void {
-  for (const generation of [stockRoot, recalculationRoot, forecastRoot]) {
+  for (const [index, generation] of stockGenerations.entries()) {
+    const laterAssets = stockGenerations.slice(index + 1).flatMap((root) => root.assets);
     for (const { url, bytes, sha256 } of generation.shared) {
       const rel = url.slice(1);
-      const archived = generation === forecastRoot ? undefined :
-        forecastRoot.assets.find((asset) => asset.url === url);
+      const archived = laterAssets.find((asset) => asset.url === url);
       const pin = archived ?? files[rel];
       if (!url.startsWith("/assets/") || (retainedPins.has(rel) && !archived) ||
           !pin || pin.bytes !== bytes || pin.sha256 !== sha256) {
@@ -1067,8 +1070,6 @@ export async function verifyBGuardProductionArtifact(
     }
   }
 
-  if (includeCoexistence) assertSharedStockAssets(receipt.files);
-
   // Re-verify robots.txt, sitemap.xml, localized HTML SEO/canonical/robots, and forbidden markers.
   assert.equal(
     Buffer.from(bytesByFile.get("robots.txt") ?? []).toString("utf8").trim(),
@@ -1158,6 +1159,10 @@ export async function verifyBGuardProductionArtifact(
       bytesByFile.get(stock.entryFile)?.includes("/api/")) {
     throw new Error("b_guard_production_stock_worker_not_local");
   }
+
+  // v37 shares the active workers. Report a broken worker contract before
+  // checking that all shared files also match their historical bytes.
+  if (includeCoexistence) assertSharedStockAssets(receipt.files);
 
   const manifest = JSON.parse(
     Buffer.from(bytesByFile.get(".vite/manifest.json") ?? []).toString("utf8"),
