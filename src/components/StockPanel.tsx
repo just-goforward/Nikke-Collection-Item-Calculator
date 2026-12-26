@@ -1,6 +1,8 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 
 import { MAX_STOCK_PIECES } from "../../shared/game";
+import { KIT_GUIDE_LINK } from "../../shared/kitGuide";
+import { siteGuidePath } from "../../shared/siteLocales";
 import { useDismissableLayer } from "../hooks/useDismissableLayer";
 import { useI18n } from "../i18n/locale";
 import type { LocalizedMessage, MessageKey } from "../i18n/messages.ko";
@@ -378,7 +380,8 @@ export default function StockPanel({
   onCalculate,
   onReset,
 }: StockPanelProps) {
-  const { t, text } = useI18n();
+  const { locale, t, text } = useI18n();
+  const guide = KIT_GUIDE_LINK[locale];
   const [stockText, setStockText] = useState<Record<Kit, string>>(() => stockToText(stock));
   const committedStockRef = useRef<Stock>(stock);
 
@@ -413,6 +416,16 @@ export default function StockPanel({
     <section className={stockPanelClassName(needsStockEdit, stockStale)}>
       <div className={classes.heading}>
         <h2>{t("stock.title")}</h2>
+        <a
+          className="kit-guide-link"
+          href={siteGuidePath(locale)}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={guide.newTab}
+        >
+          {guide.label} <span aria-hidden="true">↗</span>
+          <span className="sr-only">{guide.newTab}</span>
+        </a>
       </div>
 
       <StockCorrectionNotice

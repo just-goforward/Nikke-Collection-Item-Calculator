@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { build } from "vite";
-import { KIT_GUIDE } from "../shared/kitGuide.ts";
+import { KIT_GUIDE, KIT_GUIDE_LINK } from "../shared/kitGuide.ts";
 import {
   SITE_LOCALES,
   SITE_LOCALE_ORDER,
@@ -16,21 +16,27 @@ import {
 import { renderKitGuide } from "./kit-guide-pages.ts";
 import { localizedPagesPlugin, renderLocalizedPage, renderSitemap } from "./localized-pages.ts";
 
-test("the first document has useful localized text and links without a disposable form", async () => {
+test("the loading screen contains a title and links, with guidance on the separate page", async () => {
   const template = await readFile(new URL("../index.html", import.meta.url), "utf8");
   const root = renderLocalizedPage(template, "ko");
   for (const locale of SITE_LOCALE_ORDER) {
     const html = renderLocalizedPage(root, locale);
     const intro = html.split("<!-- kit-intro:start -->")[1].split("<!-- kit-intro:end -->")[0];
     const copy = KIT_GUIDE[locale];
+    const link = KIT_GUIDE_LINK[locale];
     assert.equal(html, renderLocalizedPage(html, locale));
     assert.ok(html.includes(`<title>${SITE_LOCALES[locale].pageTitle}</title>`));
     assert.ok(html.includes(`rel="canonical" href="${siteLocaleUrl(locale)}"`));
     assert.equal(html.match(/<h1>/g)?.length, 1);
-    assert.doesNotMatch(intro, /<(?:input|button|form|select|textarea)\b/);
-    for (const text of [copy.summary, copy.intro, copy.timing, copy.holds, copy.noScript])
-      assert.ok(intro.includes(text), text);
-    assert.ok(intro.includes(`<a href="${siteGuidePath(locale)}"`));
+    assert.ok(intro.includes(`<h1>${SITE_LOCALES[locale].title}</h1>`));
+    assert.doesNotMatch(intro, /<(?:input|button|form|select|textarea|p|h2|details|summary)\b/);
+    assert.ok(!intro.includes(copy.holds));
+    assert.ok(intro.includes(`<noscript>${copy.noScript}</noscript>`));
+    assert.equal(intro.split(`href="${siteGuidePath(locale)}"`).length, 2);
+    assert.ok(
+      intro.includes(`<a href="${siteGuidePath(locale)}" target="_blank" rel="noopener noreferrer"`),
+    );
+    assert.ok(intro.includes(link.label) && intro.includes(link.newTab));
     for (const language of SITE_LOCALE_ORDER)
       assert.ok(intro.includes(`<a href="${SITE_LOCALES[language].path}" hreflang="${language}"`));
   }

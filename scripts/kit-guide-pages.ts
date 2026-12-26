@@ -1,4 +1,4 @@
-import { KIT_GUIDE, LANGUAGE_NAMES } from "../shared/kitGuide.ts";
+import { KIT_GUIDE, KIT_GUIDE_LINK, LANGUAGE_NAMES } from "../shared/kitGuide.ts";
 import {
   SITE_LOCALE_ORDER,
   SITE_LOCALES,
@@ -124,17 +124,15 @@ function languages(locale: SiteLocale, guide: boolean) {
 }
 
 export function renderKitIntro(locale: SiteLocale) {
-  const copy = KIT_GUIDE[locale];
+  const link = KIT_GUIDE_LINK[locale];
   return `<!-- kit-intro:start -->
 <main class="kit-intro">
 <h1>${escapeHtml(SITE_LOCALES[locale].title)}</h1>
-<h2>${escapeHtml(copy.summary)}</h2>
-<p>${escapeHtml(copy.intro)}</p>
-<p>${escapeHtml(copy.timing)}</p>
-<p>${escapeHtml(copy.holds)}</p>
-<a href="${siteGuidePath(locale)}">${escapeHtml(copy.link)}</a>
+<div class="kit-intro-links">
+<a href="${siteGuidePath(locale)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(link.newTab)}">${escapeHtml(link.label)} <span aria-hidden="true">↗</span><span class="sr-only">${escapeHtml(link.newTab)}</span></a>
 ${languages(locale, false)}
-<noscript>${escapeHtml(copy.noScript)}</noscript>
+</div>
+<noscript>${escapeHtml(KIT_GUIDE[locale].noScript)}</noscript>
 </main>
 <!-- kit-intro:end -->`;
 }

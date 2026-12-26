@@ -3,7 +3,7 @@ export const SERVICE_H14_BUILD = {
   "schemaVersion": 1,
   "policy": "adaptive-next-batch-balanced-v1",
   "profileId": "service-fused-h14-v1",
-  "codeHash": "f9352710b35de0b83c82f70bd7c27a7b34112ab293a6e4ec43c52707133d74b9",
+  "codeHash": "1a345ebe17a6fa8f13d7db882ccc05bf37e68945e21d5caf29115d63b019bfd6",
   "nativeSourceHash": "a025a8572d6a868201a02f0fd659ac6c552e32c45ab1e1de6bca7c90b9977e07",
   "exactWasmHash": "5329638b3632e812f22aa7b2c72b8f9ef8c6afd782a029b194b563054fa413b2",
   "sourceManifest": [
@@ -717,7 +717,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "shared/kitGuide.ts",
-      "sha256": "7978e85b862e1c892575cafd1d16efc6f5937d42e710933c251d7c05b138c8fc"
+      "sha256": "c264d9217ad2f61a776acf8a6648e5dcb5106f43a11b97a10dd8b2376295b469"
     },
     {
       "path": "shared/publicSupplyReference.ts",
@@ -785,7 +785,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/AppLayout.tsx",
-      "sha256": "a75105a3239c84a80696aede7c6e6792b796aaa40ce068a4e71cf86fac7b6a01"
+      "sha256": "916125b55a04c7e159773cc6881c023ba0e54ec5b75a2fa83eba29c0d884ce27"
     },
     {
       "path": "src/RootCandidateApp.tsx",
@@ -980,10 +980,6 @@ export const SERVICE_H14_BUILD = {
       "sha256": "5f91576f3488282fea333a693f31abafb5e203cb7815bab4ef46514bee675bfc"
     },
     {
-      "path": "src/components/KitGuide.tsx",
-      "sha256": "17526dda36004ca36605621229c75adc755b6ddf8468756985b749f742cf2cdc"
-    },
-    {
       "path": "src/components/KitTimingComparison.tsx",
       "sha256": "f48c771dc604ba8ec102026a73f447b457299f5ddf93b71adffaf2b20d70e83c"
     },
@@ -1041,7 +1037,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/components/StockPanel.tsx",
-      "sha256": "7efd994eaf265c24367409971bc476f1d05d439aeb56468f4db0b4c2fae2f715"
+      "sha256": "a8ac0aa105dc1767bbab0469a6ae611b5600e08a7dfae6381f6b21192624b819"
     },
     {
       "path": "src/components/SuccessAttemptModal.tsx",
@@ -1273,7 +1269,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/i18n/locale.tsx",
-      "sha256": "2842c1210e484cbde5e7022c5717bc97e5ccedbe64eed8f8791e56671d56b2b3"
+      "sha256": "7224809d4e28d6a0a27c5fa8f12dfae2370a51b737dfe656e47a824d6541caaa"
     },
     {
       "path": "src/i18n/messages.en.ts",
@@ -1617,7 +1613,7 @@ export const SERVICE_H14_BUILD = {
     },
     {
       "path": "src/styles.css",
-      "sha256": "5b389826c9d3137ae69589801e96e5fb72c2bd5aa18cd676d3e4d839f94b0700"
+      "sha256": "37b15293e016ca1ea11395767023ede6a13deb8a2e2acdeec58309b7282fdfa7"
     },
     {
       "path": "src/view-models/detailMetrics.ts",

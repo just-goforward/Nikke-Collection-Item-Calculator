@@ -178,7 +178,7 @@ function renderedLocaleFontSample() {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const parent = node.parentElement;
-    if (!parent || parent.closest(".sr-only, [hidden], script, style, .kit-guide")) continue;
+    if (!parent || parent.closest(".sr-only, [hidden], script, style, .kit-guide-link")) continue;
     if (parent.checkVisibility?.({ visibilityProperty: true }) === false) continue;
     for (const char of node.nodeValue ?? "") sample.add(char);
   }

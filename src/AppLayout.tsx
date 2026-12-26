@@ -19,7 +19,6 @@ import {
   type MobileTab,
   MobileTabs,
 } from "./components/MobileChrome";
-import { KitGuide } from "./components/KitGuide";
 import PrivacyFooter from "./components/PrivacyFooter";
 import ResultPanel from "./components/ResultPanel";
 import StatePanel from "./components/StatePanel";
@@ -443,7 +442,6 @@ function Workspace({
           <StatePanel {...inputPanels.state} />
           <StockPanel {...inputPanels.stock} />
           {inputPanels.extra}
-          <KitGuide />
         </div>
         <div
           className={`${classes.resultColumn} ${tabPanelClass(mobileTab, "result")}`}
