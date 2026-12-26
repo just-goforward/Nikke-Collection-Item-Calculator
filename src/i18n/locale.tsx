@@ -298,7 +298,7 @@ function applySeoMetadata(locale: AppLocale) {
   setMetaContent('meta[property="og:url"]', canonical);
   setMetaContent('meta[property="og:locale"]', metadata.ogLocale);
   setMetaContent('meta[property="og:image"]', imageUrl);
-  setMetaContent('meta[property="og:image:alt"]', metadata.imageAlt);
+  setMetaContent('meta[property="og:image:alt"]', metadata.pageTitle);
   const alternateOgLocales = SITE_LOCALE_ORDER.filter((alternate) => alternate !== locale).map(
     (alternate) => SITE_LOCALES[alternate].ogLocale,
   );
@@ -317,7 +317,6 @@ function applySeoMetadata(locale: AppLocale) {
   setMetaContent('meta[name="twitter:title"]', metadata.pageTitle);
   setMetaContent('meta[name="twitter:description"]', metadata.description);
   setMetaContent('meta[name="twitter:image"]', imageUrl);
-  setMetaContent('meta[name="twitter:image:alt"]', metadata.imageAlt);
   const canonicalLink = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
   if (canonicalLink) canonicalLink.href = canonical;
   const structuredData = document.querySelector<HTMLScriptElement>("#site-structured-data");

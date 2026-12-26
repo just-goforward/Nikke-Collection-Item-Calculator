@@ -8,7 +8,14 @@ export function escapeHtml(value: string) {
     .replaceAll(">", "&gt;");
 }
 
-// The calculator and guide share the same localized 1200 × 630 screenshot.
+// The static guide shows a screenshot of the calculator.
+// The calculator updates its own title and og:image:alt on each language switch.
+const guideImageAlt = {
+  ko: "니케 소장품 등급과 단계, 경험치, 관리 키트 수를 입력하는 계산기 화면",
+  en: "NIKKE calculator with fields for rarity, phase, EXP and Maintenance Kit inventory",
+  ja: "コレクションのレア度・段階・経験値とお手入れキットの所持数を入力するニケの計算画面",
+} satisfies Record<SiteLocale, string>;
+
 export function shareTags(
   locale: SiteLocale,
   type: "website" | "article",
@@ -18,8 +25,8 @@ export function shareTags(
 ) {
   const metadata = SITE_LOCALES[locale];
   const imageUrl = `${SITE_ORIGIN}${metadata.ogImagePath}`;
-  const imageAlt = escapeHtml(metadata.imageAlt);
   const title = escapeHtml(pageTitle);
+  const imageAlt = type === "article" ? escapeHtml(guideImageAlt[locale]) : title;
   const description = escapeHtml(summary);
   const alternateOgLocales = SITE_LOCALE_ORDER.filter((alternate) => alternate !== locale).map(
     (alternate) =>
@@ -41,6 +48,6 @@ export function shareTags(
     `    <meta name="twitter:title" content="${title}" />`,
     `    <meta name="twitter:description" content="${description}" />`,
     `    <meta name="twitter:image" content="${imageUrl}" />`,
-    `    <meta name="twitter:image:alt" content="${imageAlt}" />`,
+    ...(type === "article" ? [`    <meta name="twitter:image:alt" content="${imageAlt}" />`] : []),
   ];
 }

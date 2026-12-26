@@ -230,7 +230,13 @@ test("localized calculator and guide metadata describe their own page with the m
         assert.equal(meta(`${key}:title`), title);
         assert.equal(meta(`${key}:description`), json.description);
         assert.equal(meta(`${key}:image`), imageUrl);
-        assert.equal(meta(`${key}:image:alt`), c.imageAlt);
+      }
+      if (type === "article") {
+        assert.ok(meta("og:image:alt").length > 0);
+        assert.notEqual(meta("og:image:alt"), title);
+        assert.equal(meta("twitter:image:alt"), meta("og:image:alt"));
+      } else {
+        assert.equal(meta("og:image:alt"), title);
       }
       assert.equal(Number(meta("og:image:width")), image.readUInt32BE(16));
       assert.equal(Number(meta("og:image:height")), image.readUInt32BE(20));
