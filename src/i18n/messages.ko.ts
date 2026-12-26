@@ -1,4 +1,4 @@
-import { SITE_LOCALES } from "../../shared/siteLocales";
+import { SITE_LOCALES } from "../../shared/siteLocales.ts";
 
 export const koMessages = {
   "result.stockAction": "보유 키트만 쓴다면",

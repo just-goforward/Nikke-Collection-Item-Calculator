@@ -14,7 +14,7 @@ import {
   siteLocaleUrl,
 } from "../shared/siteLocales.ts";
 import { renderKitGuide } from "./kit-guide-pages.ts";
-import { localizedPagesPlugin, renderLocalizedPage, renderSitemap } from "./localized-pages.ts";
+import { calculatorStylesheet, localizedPagesPlugin, renderLocalizedPage, renderSitemap } from "./localized-pages.ts";
 
 test("the loading screen contains a title and links, with guidance on the separate page", async () => {
   const template = await readFile(new URL("../index.html", import.meta.url), "utf8");
@@ -43,13 +43,34 @@ test("the loading screen contains a title and links, with guidance on the separa
   assert.throws(() => renderLocalizedPage(root.replace("kit-intro:end", ""), "ja"), /introduction/);
 });
 
-test("three static guides have reciprocal URLs, a dated worked example and no runtime dependency", async () => {
+test("guides use the calculator entry stylesheet, excluding fonts, preloads and external styles", () => {
+  const other = `<link rel="stylesheet" href="/fonts/a.css">
+    <link rel="preload" as="style" href="/assets/b.css">
+    <link rel="stylesheet" href="https://invalid.example/assets/c.css">`;
+  for (const path of ["/preview/assets/index-example.css", "/assets/index-bg-example.css"]) {
+    const link = `<link href="${path}" crossorigin rel="stylesheet">`;
+    assert.equal(calculatorStylesheet(other + link), path);
+    assert.throws(() => calculatorStylesheet(link + link), /single calculator stylesheet/);
+  }
+  assert.throws(() => calculatorStylesheet(other), /single calculator stylesheet/);
+});
+
+test("three static guides have reciprocal URLs, a dated worked example and no calculator runtime", async () => {
   const sitemap = [...renderSitemap().matchAll(/<loc>([^<]+)<\/loc>/g)].map((entry) => entry[1]);
   assert.equal(sitemap.length, 15);
   assert.equal(new Set(sitemap).size, 15);
   const links = await readFile(new URL("../public/llms.txt", import.meta.url), "utf8");
   for (const locale of SITE_LOCALE_ORDER) {
-    const html = renderKitGuide(locale);
+    const html = renderKitGuide(locale, "/assets/index-check.css");
+    assert.ok(html.includes('rel="stylesheet" crossorigin href="/assets/index-check.css"'));
+    assert.ok(html.includes(`rel="stylesheet" crossorigin href="${SITE_LOCALES[locale].fontStylesheet}"`));
+    assert.ok(html.includes(SITE_LOCALES[locale].title));
+    assert.ok(html.includes(KIT_GUIDE_LINK[locale].label));
+    assert.ok(html.includes('"preview:collectionThemeMode"'));
+    assert.match(html, /data-mode="system"[\s\S]*data-mode="light"[\s\S]*data-mode="dark"/);
+    assert.match(html, /class="sample-stock"[\s\S]*<dd>6<\/dd>[\s\S]*<dd>5<\/dd>[\s\S]*<dd>71<\/dd>/);
+    assert.match(html, /datetime="2026-12-27T05:00:00\+09:00"/);
+    assert.doesNotMatch(html, /<details(?! class="picker")|\.wasm\b|modulepreload/);
     assert.ok(html.includes(`<html lang="${locale}"`));
     assert.ok(html.includes(`rel="canonical" href="${siteGuideUrl(locale)}"`));
     assert.ok(html.includes(`<a href="${SITE_LOCALES[locale].path}"`));

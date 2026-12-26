@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { calculatorStylesheet } from "./localized-pages.ts";
 import forecastRoot from "../rollback/b-guard-production/forecast-root.json" with { type: "json" };
 import previousRoot from "../rollback/b-guard-production/previous-root.json" with { type: "json" };
 import recalculationRoot from "../rollback/b-guard-production/recalculation-root.json" with { type: "json" };
@@ -186,6 +187,10 @@ test("B-Guard production packager emits verified three-worker root artifact with
       const home = await readFile(join(outDir, dir, "index.html"), "utf8");
       const guide = await readFile(join(outDir, dir, "guide/index.html"), "utf8");
       const canonical = `https://nikkecollection.com/${dir}guide/`;
+      assert.equal(calculatorStylesheet(guide), calculatorStylesheet(home));
+      assert.ok(guide.includes('href="/fonts/pretendard-1.3.9/'));
+      assert.ok(guide.includes('"collectionThemeMode"'));
+      assert.doesNotMatch(guide, /<script[^>]*\bsrc=|modulepreload|\.wasm\b|\/api\//);
       assert.ok(home.includes(`href="/${dir}guide/"`));
       assert.ok(guide.includes(`rel="canonical" href="${canonical}"`));
       assert.ok(guide.includes(`<a href="/${dir}"`));

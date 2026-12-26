@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { parse } from "parse5";
 import type { Plugin, ResolvedConfig } from "vite";
 
 import {
@@ -114,16 +115,42 @@ export function renderSitemap() {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
 }
 
+export function calculatorStylesheet(rootHtml: string) {
+  // Use the exact CSS already cached by the calculator. Do not copy its module
+  // scripts, preload hints or any of the historical stylesheets in the build.
+  const doc = parse(rootHtml);
+  const html = doc.childNodes.find((node) => "tagName" in node && node.tagName === "html");
+  const head = html && "childNodes" in html
+    ? html.childNodes.find((node) => "tagName" in node && node.tagName === "head")
+    : undefined;
+  const styles: string[] = [];
+  if (head && "childNodes" in head) {
+    for (const node of head.childNodes) {
+      if (!("tagName" in node) || node.tagName !== "link") continue;
+      const attr = (name: string) => node.attrs.find((item) => item.name === name)?.value;
+      const href = attr("href");
+      if (attr("rel") === "stylesheet" && href && /^(?:\/preview)?\/assets\/[\w.-]+\.css$/.test(href)) {
+        styles.push(href);
+      }
+    }
+  }
+  if (styles.length !== 1 || !styles[0]) {
+    throw new Error("Expected a single calculator stylesheet for the kit guides");
+  }
+  return styles[0];
+}
+
 async function writeLocalizedBuildPages(distDir: string) {
   const rootIndex = resolve(distDir, "index.html");
   const rootHtml = await readFile(rootIndex, "utf8");
+  const calculatorStyle = calculatorStylesheet(rootHtml);
   for (const locale of SITE_LOCALE_ORDER) {
     const directory = resolve(distDir, locale === "ko" ? "" : locale);
     await mkdir(resolve(directory, "guide"), { recursive: true });
     if (locale !== "ko") {
       await writeFile(resolve(directory, "index.html"), renderLocalizedPage(rootHtml, locale), "utf8");
     }
-    await writeFile(resolve(directory, "guide/index.html"), renderKitGuide(locale), "utf8");
+    await writeFile(resolve(directory, "guide/index.html"), renderKitGuide(locale, calculatorStyle), "utf8");
   }
   await writeFile(resolve(distDir, "sitemap.xml"), renderSitemap(), "utf8");
   await writeLegalBuildPages(distDir);

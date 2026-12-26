@@ -1,4 +1,4 @@
-import { SITE_LOCALES } from "../../shared/siteLocales";
+import { SITE_LOCALES } from "../../shared/siteLocales.ts";
 import type { koMessages } from "./messages.ko";
 
 export const jaMessages = {

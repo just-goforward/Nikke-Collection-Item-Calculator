@@ -1,23 +1,34 @@
+import { readFileSync } from "node:fs";
+import { enMessages } from "../src/i18n/messages.en.ts";
+import { jaMessages } from "../src/i18n/messages.ja.ts";
+import { koMessages } from "../src/i18n/messages.ko.ts";
 import { KIT_GUIDE, KIT_GUIDE_LINK, LANGUAGE_NAMES } from "../shared/kitGuide.ts";
 import {
+  SITE_CONTACT_EMAIL,
   SITE_LOCALE_ORDER,
   SITE_LOCALES,
   SITE_ORIGIN,
   type SiteLocale,
   siteGuidePath,
   siteGuideUrl,
+  siteLegalPagePath,
   siteLocaleUrl,
 } from "../shared/siteLocales.ts";
-import { PAGE_STYLE, THEME_SCRIPT } from "./legal-pages.ts";
+
+const messages = { ko: koMessages, en: enMessages, ja: jaMessages };
+const guideStyle = readFileSync(new URL("./kit-guide.css", import.meta.url), "utf8");
+const guideControls = readFileSync(new URL("./kit-guide-controls.js", import.meta.url), "utf8");
 
 type Guide = {
   heading: string;
   answer: string;
   steps: [string, string, string];
+  order: string;
+  inventory: string;
   example: string;
-  inputs: string;
-  now: string;
-  later: string;
+  exampleDate: string;
+  once: string;
+  questions: string;
   result: string;
   confirm: [string, string];
   hold: string;
@@ -35,13 +46,14 @@ const guides = {
       "초심자용·중급자용·상급자용 관리 키트 수를 각각 입력하고 계산을 누릅니다.",
       "‘지금 사용 가능’이면 추천 키트와 횟수를 확인하세요. ‘수급 후 재계산’이면 표시된 시각까지 받은 보상을 더해 실제 재고로 다시 계산하세요.",
     ],
-    example: "R 11단계에서 기다리는 편이 유리했던 예",
-    inputs:
-      "2026년 12월 26일 한국 시간 기준으로 R 11단계, 경험치 0, 초심자용 6개, 중급자용 5개, 상급자용 71개를 입력했습니다.",
-    now: "현재 재고로 강화",
-    later: "12월 27일 05시까지 보상 수령 후 강화",
+    order: "관리 키트 사용 순서",
+    inventory: "입력 예시",
+    example: "계산 결과 예시",
+    exampleDate: "2026년 12월 26일 기준",
+    once: "1회",
+    questions: "자주 묻는 질문",
     result:
-      "이때는 기다렸다가 다시 계산하는 편이 유리했습니다. 바로 강화한다면 첫 추천은 상급자용 1회였습니다. 두 수치는 SR 15 도달 확률입니다. 실제 보상과 일정이 바뀌면 결과도 달라집니다.",
+      "이 예시에서는 보상을 더 받으면 SR 15에 도달할 확률이 높아집니다. 표시된 시각에 실제로 받은 키트를 더해 다시 계산하세요. 보상과 일정에 따라 결과는 달라집니다.",
     confirm: [
       "대성공 O와 X는 언제 누르나요?",
       "게임에서 대성공이 나왔으면 O, 나오지 않았으면 X를 선택하세요. 선택만 하면 기존 결과가 유지됩니다. 실제 강화 결과를 확인하고 확정하면 다음 계산이 시작됩니다.",
@@ -61,13 +73,14 @@ const guides = {
       "Enter the number of Beginner, Intermediate and Elite Maintenance Kits you have, then calculate.",
       "For “Use now”, check the kit and quantity. For “Recheck after supply”, claim rewards through the time shown and recalculate with your actual inventory.",
     ],
-    example: "When waiting helped at R Phase 11",
-    inputs:
-      "On December 26, 2026 (KST), we entered R Phase 11, 0 EXP, 6 Beginner Kits, 5 Intermediate Kits and 71 Elite Kits.",
-    now: "Use current kits",
-    later: "Claim rewards through Dec 27, 05:00 KST first",
+    order: "How to use Maintenance Kits",
+    inventory: "Example input",
+    example: "Example result",
+    exampleDate: "December 26, 2026 (KST)",
+    once: "1",
+    questions: "Frequently asked questions",
     result:
-      "Waiting and recalculating was preferable in this example. The immediate alternative started with one Elite Kit. Both percentages estimate the chance of reaching SR Phase 15. Your rewards and the event schedule may change the result.",
+      "In this example, waiting for rewards improves the chance of reaching SR Phase 15. At the time shown, recalculate with the kits you actually received. Results depend on your rewards and the event schedule.",
     confirm: [
       "How do I record a Super Success?",
       "Choose “Super Success” or “No Super Success” according to the in-game result. Selecting an outcome keeps the previous result visible. Confirm it to start the next calculation.",
@@ -87,13 +100,14 @@ const guides = {
       "初心者用・中級者用・上級者用お手入れキットの所持数をそれぞれ入力し、計算します。",
       "「今使えます」と表示されたらキットの種類と回数を確認します。「補給後に再計算」の場合は表示時刻までの報酬を受け取り、実際の所持数で計算し直します。",
     ],
-    example: "Rの11段階で補給を待つほうが有利だった例",
-    inputs:
-      "2026年12月26日（日本時間）に、Rの11段階、経験値0、初心者用6個、中級者用5個、上級者用71個を入力した例です。",
-    now: "現在の所持分で強化",
-    later: "12月27日午前5時までの報酬を受け取って強化",
+    order: "お手入れキットの使い方",
+    inventory: "入力例",
+    example: "計算結果の例",
+    exampleDate: "2026年12月26日時点",
+    once: "1回",
+    questions: "よくある質問",
     result:
-      "この例では補給を待って再計算するほうが有利でした。今すぐ強化する場合は上級者用を1回使うのが最初の候補でした。どちらの数値もSR15段階への到達率です。報酬や日程が変わると結果も変わります。",
+      "この例では補給を待つとSR15段階への到達率が上がります。表示時刻に実際に受け取ったキットを加えて再計算してください。報酬や日程によって結果は変わります。",
     confirm: [
       "大成功のOとXはいつ選ぶ？",
       "ゲーム内で大成功した場合はO、大成功しなかった場合はXを選びます。選択しただけでは前の結果が残ります。実際の結果を確認して確定すると、次の計算が始まります。",
@@ -137,7 +151,92 @@ ${languages(locale, false)}
 <!-- kit-intro:end -->`;
 }
 
-export function renderKitGuide(locale: SiteLocale) {
+function guideHeader(locale: SiteLocale) {
+  const t = messages[locale];
+  const home = SITE_LOCALES[locale].path;
+  const themeOptions = (["system", "light", "dark"] as const)
+    .map((mode) => `<button type="button" data-mode="${mode}">${escapeHtml(t[`theme.${mode}`])}</button>`)
+    .join("");
+  return `<header class="guide-header">
+<a href="${home}" class="site-title" data-app-title title="${escapeHtml(KIT_GUIDE[locale].back)}">${escapeHtml(t["app.title"])}</a>
+<nav class="guide-tabs" aria-label="${escapeHtml(t["app.title"])}">
+  <a href="${home}">${escapeHtml(t["top.calculator"])}</a>
+  <a href="#guide" aria-current="page">${escapeHtml(KIT_GUIDE_LINK[locale].label)}</a>
+</nav>
+<div class="guide-tools">
+  <details class="picker" name="guide-picker">
+    <summary aria-label="${escapeHtml(t["top.language"])}">
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">
+        <circle cx="8" cy="8" r="6.4"/><ellipse cx="8" cy="8" rx="2.9" ry="6.4"/><path d="M1.9 8h12.2"/>
+      </svg><span aria-hidden="true">▾</span>
+    </summary>
+    ${languages(locale, true)}
+  </details>
+  <div class="mode-switch" role="group" aria-label="${escapeHtml(t["top.theme"])}" hidden>
+    <div class="mode-row">${themeOptions}</div>
+    <details class="picker" name="guide-picker">
+      <summary><span class="sr-only">${escapeHtml(t["top.theme"])} </span><span data-mode-label>${escapeHtml(t["theme.system"])}</span> <span aria-hidden="true">▾</span></summary>
+      <div>${themeOptions}</div>
+    </details>
+  </div>
+</div>
+</header>`;
+}
+
+function guideFooter(locale: SiteLocale) {
+  const t = messages[locale];
+  const pages = [
+    [siteLegalPagePath(locale, "privacy"), t["footer.privacy"]],
+    [siteLegalPagePath(locale, "terms"), t["footer.terms"]],
+    [`mailto:${SITE_CONTACT_EMAIL}?subject=${encodeURIComponent(t["footer.contactSubject"])}`, t["footer.contact"]],
+    [siteLegalPagePath(locale, "licenses"), t["footer.license"]],
+  ] as const;
+  return `<footer class="guide-footer">
+<nav aria-label="${escapeHtml(t["footer.nav"])}">${pages
+    .map(([url, label]) => `<a href="${url}">${escapeHtml(label)}</a>`)
+    .join('<span aria-hidden="true">·</span>')}</nav>
+<p>${escapeHtml(t["rights.notice"])}</p>
+</footer>`;
+}
+
+function guideExample(locale: SiteLocale) {
+  const g = guides[locale];
+  const t = messages[locale];
+  const kits = [["blue", 6], ["purple", 5], ["yellow", 71]] as const;
+  const stock = kits.map(([kit, count]) => {
+    const label = escapeHtml(t[`kit.${kit}Panel`]).replace("キット", "<wbr>キット");
+    return `<div><dt><i class="kit-dot ${kit}" aria-hidden="true"></i>${label}</dt><dd>${count}</dd></div>`;
+  });
+  const input = `<section class="guide-panel sample-input">
+  <div class="guide-heading"><h2>${escapeHtml(g.inventory)}</h2><time datetime="2026-12-26">${escapeHtml(g.exampleDate)}</time></div>
+  <div class="guide-body">
+    <div class="sample-state"><b>R</b> ${escapeHtml(t["common.phase"].replace("{phase}", "11"))}
+      <span>${escapeHtml(t["state.currentExp"])} <strong>0</strong></span>
+    </div>
+    <dl class="sample-stock" aria-label="${escapeHtml(t["stock.title"])}">${stock.join("")}</dl>
+  </div>
+</section>`;
+  const result = `<section class="guide-panel sample-result">
+  <div class="guide-heading"><h2>${escapeHtml(g.example)}</h2><span class="example-phase"><b>R</b> ${escapeHtml(t["common.phase"].replace("{phase}", "11"))}</span></div>
+  <div class="guide-body">
+    <div class="sample-action">
+      <strong>${escapeHtml(t["result.waitForSupply"])}</strong>
+      <p>${escapeHtml(t["result.ifUsingNow"])} <span><i class="kit-dot yellow" aria-hidden="true"></i>${escapeHtml(t["kit.yellow"])} × ${g.once}</span></p>
+    </div>
+    <div class="sample-comparison">
+      <div class="comparison-heading"><h3>${escapeHtml(t["detail.compare.supply"])}</h3>
+        <time datetime="2026-12-27T05:00:00+09:00">12/27 05:00 ${locale === "ja" ? "JST" : "KST"}</time>
+      </div>
+      <dl><dt>${escapeHtml(t["detail.compare.current"])}</dt><dd>33.23%</dd>
+      <dt>${escapeHtml(t["detail.compare.future"])}</dt><dd>35.86%</dd></dl>
+      <p>${escapeHtml(g.result)}</p>
+    </div>
+  </div>
+</section>`;
+  return { input, result };
+}
+
+export function renderKitGuide(locale: SiteLocale, stylesheet = "/preview/src/styles.css") {
   const copy = KIT_GUIDE[locale];
   const g = guides[locale];
   const title = escapeHtml(g.heading);
@@ -145,7 +244,9 @@ export function renderKitGuide(locale: SiteLocale) {
   const alternateLinks = SITE_LOCALE_ORDER.map(
     (other) => `<link rel="alternate" hreflang="${other}" href="${siteGuideUrl(other)}" />`,
   );
-  const back = `<a href="${SITE_LOCALES[locale].path}">${escapeHtml(copy.back)}</a>`;
+  const t = messages[locale];
+  const labels = [t["state.current"], t["stock.title"], t["detail.timing.title"]];
+  const example = guideExample(locale);
   const questions = [g.confirm, [g.hold, copy.holds] as const, g.saturated];
   const structured = {
     "@context": "https://schema.org",
@@ -179,42 +280,36 @@ ${alternateLinks.join("\n")}
 <meta property="og:image" content="${SITE_ORIGIN}${SITE_LOCALES[locale].ogImagePath}" />
 <script type="application/ld+json">${JSON.stringify(structured).replaceAll("<", "\\u003c")}</script>
 <link rel="icon" type="image/png" sizes="32x32" href="/preview/favicon-32.png" />
-<script>${THEME_SCRIPT}</script>
-<style>:root{--font:system-ui}
-${PAGE_STYLE}
-header,nav{display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px}
-header{justify-content:space-between;margin-bottom:1rem}
-nav a{padding:8px 0}
-[aria-current]{font-weight:700;color:var(--ink);text-decoration:none}
-ol{padding-inline-start:1.5em}
-li+li{margin-top:.5em}
-li::marker{font-weight:700;color:var(--link)}
-dl{display:grid;grid-template-columns:1fr 1fr;gap:.5em}
-dl div{display:flex;flex-direction:column;justify-content:space-between;padding:.8em;background:var(--surface-strong);border-radius:8px}
-dt{font-size:.9rem}
-dd{font-variant-numeric:tabular-nums;font-size:1.6rem;font-weight:700;color:var(--link);margin:0}
-footer{margin-top:2em;padding-top:1em;border-top:1px solid var(--line)}
-:lang(ko){word-break:keep-all}
-@media(max-width:345px){dl{grid-template-columns:1fr}}
-</style>
+<link rel="stylesheet" crossorigin href="${escapeHtml(stylesheet)}" />
+<link rel="stylesheet" crossorigin href="${SITE_LOCALES[locale].fontStylesheet}" />
+<style>${guideStyle}</style>
 </head>
-<body>
-<main>
-<header>${back}${languages(locale, true)}</header>
+<body id="guide" class="grade-r">
+<script>${guideControls}</script>
+<main class="guide-shell">
 <article>
-<h1>${title}</h1>
-<p>${escapeHtml(g.answer)}</p>
-<ol>${g.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
-<h2>${escapeHtml(g.example)}</h2>
-<p>${escapeHtml(g.inputs)}</p>
-<dl>
-<div><dt>${escapeHtml(g.now)}</dt><dd>33.23%</dd></div>
-<div><dt>${escapeHtml(g.later)}</dt><dd>35.86%</dd></div>
-</dl>
-<p>${escapeHtml(g.result)}</p>
-${questions.map(([q, a]) => `<h2>${escapeHtml(q)}</h2><p>${escapeHtml(a)}</p>`).join("\n")}
-<footer>${back}</footer>
+${guideHeader(locale)}
+<div class="guide-grid">
+<div class="guide-column">
+  <section class="guide-panel guide-order">
+    <div class="guide-heading"><h1>${escapeHtml(g.order)}</h1></div>
+    <div class="guide-body">
+      <p>${escapeHtml(g.answer)}</p>
+      <ol>${g.steps.map((step, i) => `<li><strong>${escapeHtml(labels[i]!)}</strong><p>${escapeHtml(step)}</p></li>`).join("")}</ol>
+    </div>
+  </section>
+  ${example.input}
+</div>
+<div class="guide-column">
+  ${example.result}
+  <section class="guide-panel guide-questions">
+    <div class="guide-heading"><h2>${escapeHtml(g.questions)}</h2></div>
+    ${questions.map(([q, a]) => `<section><h3>${escapeHtml(q)}</h3><p>${escapeHtml(a)}</p></section>`).join("\n")}
+  </section>
+</div>
+</div>
 </article>
+${guideFooter(locale)}
 </main>
 </body>
 </html>
