@@ -45,15 +45,14 @@
 
 ## 검증과 배포 순서
 
-저장소 루트에서 실행한다.
+저장소 루트에서 실행한다. `test:usage-guard`는 메일 발송기 테스트와 사용량 점검기 테스트를 모두 실행한다. 메일 발송기만 확인할 때는 `node --test collector-heartbeat/monitor.test.mjs`를 사용한다.
 
 ```sh
 pnpm run test:usage-guard
-pnpm run test:collector-heartbeat
 pnpm exec vitest run --configLoader runner shared/usageGuard.test.ts
 pnpm run usage-guard:types:check
 pnpm exec tsc --noEmit -p usage-guard/tsconfig.json
-pnpm run collector-heartbeat:types:check
+pnpm --filter @collection-kit/usage-guard run check:heartbeat
 node --test scripts/check-topology-drift.test.mjs
 pnpm run check:production-operations
 ```
