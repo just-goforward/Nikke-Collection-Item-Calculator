@@ -46,6 +46,7 @@ jobs:
         continue-on-error: true
         env:
           CLOUDFLARE_USAGE_GUARD_URL: ${{ vars.CLOUDFLARE_USAGE_GUARD_URL }}
+          WATCHDOG_CHANNEL_ID: ${{ vars.DISCORD_FORECAST_ALERT_CHANNEL_ID }}
         shell: bash
         run: |
           set -euo pipefail
@@ -56,17 +57,23 @@ jobs:
           [[ "$status" == "200" ]] || exit 1
           node --input-type=module - "$RUNNER_TEMP/usage-guard-health.json" >> "$GITHUB_OUTPUT" <<'NODE'
           import { readFileSync } from "node:fs";
-          const guard = JSON.parse(readFileSync(process.argv[2], "utf8"));
+          let guard;
+          try { guard = JSON.parse(readFileSync(process.argv[2], "utf8")); }
+          catch { process.exit(1); } // Never log a malformed response body.
+          if (!guard) process.exit(1);
           const { effectiveAction: action, state, latestRun: run, telemetryAgeMinutes: age } = guard;
           const actions = ["normal", "warning", "disable_staging", "disable_forecast_production", "disable_statistics_writes", "hard_stop"];
           if (!actions.includes(action)) process.exit(1);
           // Keep a recognized emergency action available even if the rest of health fails.
           console.log(`action=${action}`);
           if (state?.action !== action) process.exit(1);
-          if (guard.ok === true && run?.status === "completed" && run.error_code === null &&
+          const receipt = guard.telemetryIncident;
+          if (receipt == null && guard.ok === true && run?.status === "completed" && run.error_code === null &&
               [undefined, false].includes(guard.sampledMeasurementDeferred)) process.exit(0);
 
-          if (!Number.isFinite(age) || age < 0 || age >= 45) process.exit(1);
+          // No deferral or delivery receipt may unlock the statistics D1 probe.
+          process.exitCode = 1;
+          if (!Number.isFinite(age) || age < 0) process.exit(1);
           const timestamp = value => {
             const ms = typeof value === "string" ? Date.parse(value) : NaN;
             return Number.isFinite(ms) && new Date(ms).toISOString() === value ? ms : NaN;
@@ -76,7 +83,7 @@ jobs:
           const finished = timestamp(run?.finished_at);
           const checked = observed + age * 60_000;
           const now = Date.now();
-          if (guard.ok === false && guard.sampledMeasurementDeferred === true && action === "normal" &&
+          if (receipt == null && age < 45 && guard.ok === false && guard.sampledMeasurementDeferred === true && action === "normal" &&
               run?.status === "failure" && run.error_code === "usage_guard_interval_sampled" && run.effective_action === null &&
               Number.isInteger(guard.consecutiveFailures) && guard.consecutiveFailures > 0 &&
               guard.telemetryOnlyDegraded === false && guard.telemetryWarning === (age >= 30) &&
@@ -85,8 +92,50 @@ jobs:
               finished <= checked && checked <= now && now - observed < 45 * 60_000 && now < timestamp(state.periodEnd)) {
             console.log("sampled_measurement_deferred=true");
           }
-          // A deferred measurement must never unlock the statistics D1 probe.
-          process.exitCode = 1;
+
+          // A receipt is evidence of a notification only. Match the actual health
+          // flags, including telemetryOnlyDegraded=false at the 120-minute stop.
+          const failures = guard.consecutiveFailures;
+          const periodEnd = timestamp(state.periodEnd);
+          const minute = 60_000;
+          const stageAt = (minutes, count) => {
+            if (count < 1) return null;
+            if (minutes >= 120) return "stopped";
+            if (minutes >= 45) return "forecast";
+            return minutes >= 30 || count >= 2 ? "delayed" : null;
+          };
+          const stage = stageAt(age, failures);
+          const expectedAction = stage === "stopped" ? "hard_stop" : stage === "forecast" ? "disable_forecast_production" : "normal";
+          const reason = stage === "stopped" ? "telemetry_stale_hard_stop" : age >= 30 ? "telemetry_stale_warning" : "none";
+          if (!(guard.environment === "production" && guard.ok === false && guard.sampledMeasurementDeferred === false &&
+              run?.status === "failure" && run.effective_action === null && action === expectedAction &&
+              Number.isInteger(failures) && failures <= 3 && stage !== null &&
+              guard.telemetryOnlyDegraded === (stage === "forecast") && guard.telemetryWarning === (age >= 30 && age < 45) &&
+              guard.degradationReason === reason && timestamp(state.periodStart) <= observed && observed < started &&
+              started <= finished && finished <= checked && checked <= now && now - checked < minute && now < periodEnd &&
+              [state.currentPercent, state.projectedPercent].every(n => Number.isFinite(n) && n >= 0 && n < 25))) process.exit(1);
+          // This registry has no install-time dependencies. Never echo an arbitrary
+          // error message or a field copied from the receipt into Actions outputs.
+          const { isAppErrorCode } = await import("./shared/errorCodes.ts");
+          const code = run.error_code;
+          if (!isAppErrorCode(code) || !/^(usage_guard_|cloudflare_)/.test(code) ||
+              code === "usage_guard_evidence_rejected" || (code === "usage_guard_interval_sampled" && age < 45)) process.exit(1);
+          console.log(`telemetry_stage=${stage}\ntelemetry_age=${Math.floor(age)}\ntelemetry_code=${code}`);
+          if (receipt?.stage !== stage || receipt.observedAt !== state.observedAt || receipt.code !== code ||
+              Object.keys(receipt).length !== 4) process.exit(1);
+          // Delivery to another channel does not cover this destination.
+          const { workers } = await import("./scripts/production-operating-catalog.mjs");
+          const channel = workers.find(w => w.key === "guard")?.config.vars.DISCORD_ALERT_CHANNEL_ID;
+          if (!channel || process.env.WATCHDOG_CHANNEL_ID !== channel) process.exit(1);
+          const delivered = timestamp(receipt.deliveredAt);
+          const deliveryStage = stageAt((delivered - observed) / minute, delivered < finished ? failures - 1 : failures);
+          const nextStage = observed + (stage === "delayed" ? 45 : stage === "forecast" ? 120 : Infinity) * minute;
+          // Recheck the deadline at send time after installs, preflight and any
+          // emergency dispatch. A missed 15-minute tick needs a fresh warning.
+          const until = Math.min(nextStage, periodEnd, started + 17 * minute, delivered + 6 * 60 * minute);
+          if (deliveryStage === stage && delivered > observed && delivered <= checked && now < until) {
+            console.log(`telemetry_delivered_until=${Math.floor(until / 1000)}`);
+          }
           NODE
 
       - name: Detect an active v10 canary
@@ -109,7 +158,9 @@ jobs:
           }
           readarray -t state < <(node --input-type=module - "$RUNNER_TEMP/canary-probe.json" <<'NODE'
           import { readFileSync } from "node:fs";
-          const report = JSON.parse(readFileSync(process.argv[2], "utf8"));
+          let report;
+          try { report = JSON.parse(readFileSync(process.argv[2], "utf8")); }
+          catch { process.exit(1); }
           const now = Date.now();
           const start = Date.parse(report?.window?.startedAt ?? "");
           const end = Date.parse(report?.window?.endsAt ?? "");
@@ -120,12 +171,22 @@ jobs:
           const earlyCheckDue = active && [2, 4, 6].some((hour) => elapsed >= hour * 60 * 60 * 1000 && elapsed < hour * 60 * 60 * 1000 + halfHour);
           console.log(String(active));
           console.log(String(earlyCheckDue));
+          // Only v10 can activate the probes. For notification purposes,
+          // the newer v11 contract may only confirm an inactive window.
+          const v11 = report?.version === 11 && report.policyId === "forecast-canary-v2-monitor-contract-v1";
+          const empty = report?.canaryId === null && report.window?.startedAt === null && report.window.endsAt === null;
+          const timed = /^fc-[0-9a-f]{32}$/.test(report?.canaryId) && end - start === 8 * 60 * 60_000 &&
+            (active || end <= now);
+          const confirmed = (valid || v11) && report.acceptance?.windowMode === "fixed_8_hours" &&
+            report.window?.active === active && (empty || timed);
+          console.log(String(confirmed));
           NODE
           )
           active="${state[0]:-false}"
           early_check_due="${state[1]:-false}"
           echo "active=$active" >> "$GITHUB_OUTPUT"
           echo "early_check_due=$early_check_due" >> "$GITHUB_OUTPUT"
+          echo "window_confirmed=${state[2]:-false}" >> "$GITHUB_OUTPUT"
           if [[ "$active" == "true" ]]; then
             jq -r '"canary_id=" + .canaryId, "poll_mode=" + .pollMode' \
               "$RUNNER_TEMP/canary-probe.json" >> "$GITHUB_OUTPUT"
@@ -194,16 +255,21 @@ jobs:
         env:
           CANARY_ACTIVE: ${{ steps.canary.outputs.active }}
           CANARY_OUTCOME: ${{ steps.canary.outcome }}
+          CANARY_WINDOW_CONFIRMED: ${{ steps.canary.outputs.window_confirmed }}
+          CANARY_EARLY_DUE: ${{ steps.canary.outputs.early_check_due }}
           REPORT_OUTCOME: ${{ steps.report.outcome }}
           CANARY_EARLY_FAILED: ${{ steps.report.outputs.canary_early_failed }}
+          CANARY_WARNING: ${{ steps.report.outputs.canary_warning }}
           CANARY_ELIGIBLE: ${{ steps.report.outputs.canary_eligible }}
           CANARY_STATUS: ${{ steps.report.outputs.canary_status }}
           STATS_PROBE_OUTCOME: ${{ steps.stats_probe.outcome }}
           GUARD_OUTCOME: ${{ steps.guard.outcome }}
           GUARD_ACTION: ${{ steps.guard.outputs.action }}
           GUARD_SAMPLED_DEFERRED: ${{ steps.guard.outputs.sampled_measurement_deferred }}
+          GUARD_DELIVERED_UNTIL: ${{ steps.guard.outputs.telemetry_delivered_until }}
           BUDGET_OUTCOME: ${{ steps.budget.outcome }}
           BUDGET_ACTION: ${{ steps.budget.outputs.budget_action }}
+          BUDGET_PASSED: ${{ steps.budget.outputs.budget_passed }}
         shell: bash
         run: |
           set -euo pipefail
@@ -277,6 +343,23 @@ jobs:
           echo "alert=$alert" >> "$GITHUB_OUTPUT"
           echo "fail=$fail" >> "$GITHUB_OUTPUT"
           printf 'reasons=%s\n' "$(IFS=,; echo "${reasons[*]:-none}")" >> "$GITHUB_OUTPUT"
+          if [[ "$CANARY_WINDOW_CONFIRMED" != "true" || "$CANARY_STATUS" == "passed_with_warning" ||
+                ( -n "$CANARY_WARNING" && "$CANARY_WARNING" != "none" ) ]]; then
+            echo "canary_warning=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Keep every action and failure flag. Only the Discord sender may
+          # coalesce a guard-only failure after a clean independent preflight.
+          if [[ "$GUARD_OUTCOME" == "failure" && "$GUARD_DELIVERED_UNTIL" =~ ^[1-9][0-9]{9}$ &&
+                "${reasons[*]:-}" == "usage_guard_unavailable" && "$STATS_PROBE_OUTCOME" == "skipped" &&
+                "$BUDGET_OUTCOME" == "success" && "$BUDGET_PASSED" == "true" && "$BUDGET_ACTION" == "normal" &&
+                "$CANARY_OUTCOME" == "success" && "$CANARY_WINDOW_CONFIRMED" == "true" && "$CANARY_ACTIVE" =~ ^(true|false)$ &&
+                ( ( "$CANARY_EARLY_DUE" == "false" && "$REPORT_OUTCOME" == "skipped" &&
+                    -z "$CANARY_STATUS$CANARY_WARNING$CANARY_EARLY_FAILED" ) ||
+                  ( "$CANARY_ACTIVE" == "true" && "$CANARY_EARLY_DUE" == "true" && "$REPORT_OUTCOME" == "success" &&
+                    "$CANARY_EARLY_FAILED" == "false" && "$CANARY_STATUS" =~ ^(passed|incomplete)$ && "$CANARY_WARNING" == "none" ) ) ]]; then
+            echo "duplicate_until=$GUARD_DELIVERED_UNTIL" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Record Paid quota status
         if: always()
@@ -294,6 +377,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Request protected production Cron stop
+        id: emergency
         if: always() && steps.action.outputs.emergency_action != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -339,21 +423,52 @@ jobs:
           CURRENT_PERCENT: ${{ steps.budget.outputs.current_percent || '' }}
           PROJECTED_PERCENT: ${{ steps.budget.outputs.projected_percent || '' }}
           REASONS: ${{ steps.action.outputs.reasons }}
-          IS_TEST_EMBED: ${{ steps.action.outputs.alert != 'true' && github.event_name == 'workflow_dispatch' && inputs.send_test_embed == true }}
+          TELEMETRY_STAGE: ${{ steps.guard.outputs.telemetry_stage }}
+          TELEMETRY_AGE: ${{ steps.guard.outputs.telemetry_age }}
+          TELEMETRY_CODE: ${{ steps.guard.outputs.telemetry_code }}
+          DUPLICATE_UNTIL: ${{ steps.action.outputs.duplicate_until }}
+          CANARY_WARNING: ${{ steps.action.outputs.canary_warning }}
+          EMERGENCY_OUTCOME: ${{ steps.emergency.outcome }}
+          TEST_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.send_test_embed == true }}
         shell: bash
         run: |
           set -euo pipefail
+          duplicate=false
+          send_time=$(date +%s || true)
+          if [[ "$DUPLICATE_UNTIL" =~ ^[1-9][0-9]{9}$ && "$send_time" =~ ^[1-9][0-9]{9}$ && "$send_time" -lt "$DUPLICATE_UNTIL" &&
+                ( ( "$TELEMETRY_STAGE" == "delayed" && "$EMERGENCY_OUTCOME" == "skipped" ) ||
+                  ( "$TELEMETRY_STAGE" =~ ^(forecast|stopped)$ && "$EMERGENCY_OUTCOME" == "success" ) ) ]]; then
+            echo "- Usage Guard already delivered this telemetry alert to Discord. The watchdog failure and protective actions remain in effect." >> "$GITHUB_STEP_SUMMARY"
+            duplicate=true
+            if [[ "$TEST_REQUESTED" != "true" ]]; then exit 0; fi
+          fi
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           current_display=$([[ -n "$CURRENT_PERCENT" ]] && printf '%s%%' "$CURRENT_PERCENT" || printf '측정 불가')
           projected_display=$([[ -n "$PROJECTED_PERCENT" ]] && printf '%s%%' "$PROJECTED_PERCENT" || printf '측정 불가')
           title="D1 런타임 예산 경고"
           reasons_display="$REASONS"
-          if [[ "$IS_TEST_EMBED" == "true" ]]; then
+          guidance=""
+          if [[ "$TEST_REQUESTED" == "true" && ( "$REASONS" == "none" || "$duplicate" == "true" ) ]]; then
             title="D1 런타임 예산 경고 (테스트)"
             reasons_display="manual_test_embed"
+          elif [[ "$REASONS" == *usage_guard_unavailable* ]]; then
+            if [[ "$BUDGET_ACTION" == "normal" ]]; then title="사용량 감시 상태 확인 필요"; fi
+            case "$TELEMETRY_STAGE" in
+              delayed) guidance="사용량 측정이 지연됐습니다." ;;
+              forecast) guidance="측정 지연으로 운영 예보 자동화가 차단됐습니다." ;;
+              stopped) guidance="측정 지연으로 예보와 통계가 중단됐습니다." ;;
+              *) guidance="사용량 감시 상태를 확인할 수 없습니다." ;;
+            esac
+            if [[ -n "$TELEMETRY_STAGE" ]]; then
+              guidance+=" 점검 시점에 마지막 정상 측정 후 ${TELEMETRY_AGE}분이 지났습니다 (${TELEMETRY_CODE})."
+            fi
+            guidance+=" Usage Guard 실행 로그와 다음 측정의 성공 여부를 확인하세요."
+            if [[ "$CANARY_WARNING" == "true" ]]; then guidance+=" 카나리 경고도 실행 로그에서 확인하세요."; fi
+            if [[ "$EMERGENCY_OUTCOME" == "failure" ]]; then guidance+=" 비상 중단 요청이 실패했습니다."; fi
           fi
           payload=$(jq -n \
             --arg title "$title" \
+            --arg guidance "$guidance" \
             --arg guard "$GUARD_EFFECTIVE_ACTION" \
             --arg budget "$BUDGET_ACTION" \
             --arg current "$current_display" \
@@ -365,9 +480,10 @@ jobs:
               embeds: [{
                 title: $title,
                 description: (
+                  (if $guidance == "" then "" else $guidance + "\n" end) +
                   "Usage Guard: **" + $guard + "**\n" +
-                  "측정 단계: **" + $budget + "**\n" +
-                  "현재 사용률: " + $current + " / 월말 예상: " + $projected + "\n" +
+                  "동일 계정 예산 재확인: **" + $budget + "**\n" +
+                  "현재 사용률: " + $current + " / 청구 기간 종료 예상: " + $projected + "\n" +
                   "사유: `" + $reasons + "`\n" +
                   "실행 로그: [GitHub Actions](" + $run_url + ")"
                 ),
