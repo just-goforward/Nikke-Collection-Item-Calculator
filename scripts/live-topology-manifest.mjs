@@ -381,7 +381,7 @@ export const workers = [
 			],
 			bindings: text("CLOUDFLARE_ACCOUNT_ID", "DISCORD_ALERT_CHANNEL_ID"),
 			vars: {
-				DEPLOY_SHA: "550f8cbc88511bf49ebda68b7b5bceae47cd6fc9",
+				DEPLOY_SHA: "00aacdf895465442a068b90607262c1c1412b8b5",
 				ENVIRONMENT: production,
 			},
 		},
