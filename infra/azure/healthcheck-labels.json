@@ -1,0 +1,44 @@
+{
+  "services": {
+    "site": "홈",
+    "interactions": "Discord 연동",
+    "forecast": "기본 수급 예보",
+    "calendar": "일정",
+    "joint": "비교표용 통합 예보",
+    "stats": "공개 통계",
+    "guard": "사용량 보호"
+  },
+  "actions": {
+    "normal": "정상",
+    "warning": "사용량 주의",
+    "disable_staging": "스테이징 자동화 중단",
+    "disable_forecast_production": "운영 수급 예보 발행 중단",
+    "disable_statistics_writes": "수급 예보 발행 및 통계 기록 중단",
+    "hard_stop": "예보·통계 중단 · 보유 키트 계산 가능",
+    "unknown": "보호 단계 미확인"
+  },
+  "degradations": {
+    "none": "보호 제한 없음",
+    "quota_threshold": "사용량 한도 기준에 따른 보호",
+    "telemetry_stale_warning": "사용량 측정 지연",
+    "telemetry_stale_hard_stop": "사용량 측정 지연으로 긴급 중단",
+    "time_contract_invalid": "측정 시각 또는 결제 기간 검증 실패",
+    "unknown": "보호 사유 미확인"
+  },
+  "reasons": {
+    "usage_guard_interval_sampled": "D1 사용량이 표본 추정치여서 측정 승인 보류",
+    "usage_guard_interval_mismatch": "구간별 사용량 합계 불일치",
+    "usage_guard_interval_workers": "Workers 과거 사용량 집계 누락 또는 불일치",
+    "usage_guard_interval_duplicate": "중복 집계 발견",
+    "usage_guard_interval_http": "사용량 조회 서버의 HTTP 오류",
+    "usage_guard_interval_graphql": "통계 조회 응답 오류",
+    "usage_guard_interval_timeout": "통계 조회 시간 초과",
+    "usage_guard_interval_transport": "통계 조회 연결 실패",
+    "usage_guard_source_failed": "사용량 자료 수집 실패",
+    "usage_guard_evaluation_failed": "사용량 검증 실패",
+    "usage_guard_commit_failed": "사용량 결과 기록 실패",
+    "cloudflare_paid_counter_regression": "누적 사용량 감소 감지",
+    "cloudflare_paid_retry_groups_missing": "다시 조회한 통계에 일부 항목 누락",
+    "D1_ERROR": "사용량 데이터베이스 오류"
+  }
+}

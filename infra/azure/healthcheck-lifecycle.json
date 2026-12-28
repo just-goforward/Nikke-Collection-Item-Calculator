@@ -7,10 +7,11 @@
       ]
     },
     "inputs": {
-      "started": "@if(equals(body('parse_guard')?['latestRun']?['started_at'],null),'unknown',formatDateTime(body('parse_guard')?['latestRun']?['started_at'],'yyyy-MM-ddTHH:mm:ss.fffZ'))",
-      "observed": "@if(equals(body('parse_guard')?['state']?['observedAt'],null),'unknown',formatDateTime(body('parse_guard')?['state']?['observedAt'],'yyyy-MM-ddTHH:mm:ss.fffZ'))",
       "reason": "@if(contains(parameters('reasonCodes'),coalesce(body('parse_guard')?['latestRun']?['error_code'],'unclassified')),coalesce(body('parse_guard')?['latestRun']?['error_code'],'unclassified'),'unclassified')",
-      "action": "@if(contains(createArray('normal','warning','disable_staging','disable_forecast_production','disable_statistics_writes','hard_stop'),coalesce(body('parse_guard')?['effectiveAction'],'unknown')),body('parse_guard')?['effectiveAction'],'unknown')"
+      "action": "@if(contains(createArray('normal','warning','disable_staging','disable_forecast_production','disable_statistics_writes','hard_stop'),coalesce(body('parse_guard')?['effectiveAction'],'unknown')),body('parse_guard')?['effectiveAction'],'unknown')",
+      "degradation": "@if(contains(createArray('none','quota_threshold','telemetry_stale_warning','telemetry_stale_hard_stop','time_contract_invalid'),coalesce(body('parse_guard')?['degradationReason'],'unknown')),body('parse_guard')?['degradationReason'],'unknown')",
+      "elapsed": "@if(greaterOrEquals(body('parse_guard')?['telemetryAgeMinutes'],120),'120분 이상',if(greaterOrEquals(body('parse_guard')?['telemetryAgeMinutes'],45),'45분 이상',if(greaterOrEquals(body('parse_guard')?['telemetryAgeMinutes'],30),'30분 이상','30분 미만')))",
+      "incomplete": "@not(equals(body('parse_guard')?['ok'],true))"
     }
   },
   "safe_guard": {
@@ -23,7 +24,7 @@
         "TimedOut"
       ]
     },
-    "inputs": "@if(equals(actions('guard_context').status,'Succeeded'),outputs('guard_context'),json('{\"started\":\"unknown\",\"observed\":\"unknown\",\"reason\":\"unclassified\",\"action\":\"unknown\"}'))"
+    "inputs": "@if(equals(actions('guard_context').status,'Succeeded'),outputs('guard_context'),json('{\"reason\":\"unclassified\",\"action\":\"unknown\",\"degradation\":\"unknown\",\"elapsed\":\"확인 불가\",\"incomplete\":true}'))"
   },
   "read_receipt": {
     "type": "Http",
@@ -68,7 +69,7 @@
           },
           "sent": {
             "type": "array",
-            "maxItems": 6,
+            "maxItems": 7,
             "items": {
               "type": "string",
               "maxLength": 230
@@ -76,7 +77,7 @@
           },
           "pending": {
             "type": "array",
-            "maxItems": 6,
+            "maxItems": 7,
             "items": {
               "type": "string",
               "maxLength": 230
@@ -150,6 +151,12 @@
         "Skipped",
         "TimedOut"
       ],
+      "result_stats": [
+        "Succeeded",
+        "Failed",
+        "Skipped",
+        "TimedOut"
+      ],
       "safe_guard": [
         "Succeeded",
         "Failed",
@@ -159,12 +166,13 @@
     },
     "inputs": {
       "from": [
-        "@if(contains(createArray('ok','partial','partial_empty','verified_empty'),if(equals(actions('result_calendar').status,'Succeeded'),outputs('result_calendar'),'invalid_response')),'',concat('calendar/',string(coalesce(outputs('get_calendar')?['statusCode'],0)),'/',if(equals(actions('result_calendar').status,'Succeeded'),outputs('result_calendar'),'invalid_response')))",
-        "@if(contains(createArray('ok','partial','partial_empty','verified_empty'),if(equals(actions('result_forecast').status,'Succeeded'),outputs('result_forecast'),'invalid_response')),'',concat('forecast/',string(coalesce(outputs('get_forecast')?['statusCode'],0)),'/',if(equals(actions('result_forecast').status,'Succeeded'),outputs('result_forecast'),'invalid_response')))",
-        "@if(contains(createArray('ok','partial','partial_empty','verified_empty','sampled_pending'),if(equals(actions('result_guard').status,'Succeeded'),outputs('result_guard'),'invalid_response')),'',concat('guard/',string(coalesce(outputs('get_guard')?['statusCode'],0)),'/',if(equals(actions('result_guard').status,'Succeeded'),outputs('result_guard'),'invalid_response'),if(equals(if(equals(actions('result_guard').status,'Succeeded'),outputs('result_guard'),'invalid_response'),'guard_unhealthy'),concat('/',outputs('safe_guard')?['started'],'/',outputs('safe_guard')?['reason'],'/',outputs('safe_guard')?['action']),if(equals(if(equals(actions('result_guard').status,'Succeeded'),outputs('result_guard'),'invalid_response'),'telemetry_stale'),concat('/',outputs('safe_guard')?['observed'],'/',outputs('safe_guard')?['action'],'/',outputs('safe_guard')?['reason']),if(equals(if(equals(actions('result_guard').status,'Succeeded'),outputs('result_guard'),'invalid_response'),'guard_action'),concat('/',outputs('safe_guard')?['action']),'')))))",
-        "@if(contains(createArray('ok','partial','partial_empty','verified_empty'),if(equals(actions('result_interactions').status,'Succeeded'),outputs('result_interactions'),'invalid_response')),'',concat('interactions/',string(coalesce(outputs('get_interactions')?['statusCode'],0)),'/',if(equals(actions('result_interactions').status,'Succeeded'),outputs('result_interactions'),'invalid_response')))",
-        "@if(contains(createArray('ok','partial','partial_empty','verified_empty'),if(equals(actions('result_joint').status,'Succeeded'),outputs('result_joint'),'invalid_response')),'',concat('joint/',string(coalesce(outputs('get_joint')?['statusCode'],0)),'/',if(equals(actions('result_joint').status,'Succeeded'),outputs('result_joint'),'invalid_response')))",
-        "@if(contains(createArray('ok','partial','partial_empty','verified_empty'),if(equals(actions('result_site').status,'Succeeded'),outputs('result_site'),'invalid_response')),'',concat('site/',string(coalesce(outputs('get_site')?['statusCode'],0)),'/',if(equals(actions('result_site').status,'Succeeded'),outputs('result_site'),'invalid_response')))"
+        "@if(and(equals(outputs('get_calendar')?['statusCode'],200),contains(createArray('partial','verified_empty','ok'),if(equals(actions('result_calendar').status,'Succeeded'),outputs('result_calendar'),'invalid_response'))),'',concat('calendar/',string(coalesce(outputs('get_calendar')?['statusCode'],0)),'/',if(equals(actions('result_calendar').status,'Succeeded'),outputs('result_calendar'),'invalid_response')))",
+        "@if(and(equals(outputs('get_forecast')?['statusCode'],200),equals(if(equals(actions('result_forecast').status,'Succeeded'),outputs('result_forecast'),'invalid_response'),'ok')),'',concat('forecast/',string(coalesce(outputs('get_forecast')?['statusCode'],0)),'/',if(equals(actions('result_forecast').status,'Succeeded'),outputs('result_forecast'),'invalid_response')))",
+        "@if(and(equals(outputs('get_guard')?['statusCode'],200),contains(createArray('ok','sampled_pending'),if(equals(actions('result_guard').status,'Succeeded'),outputs('result_guard'),'invalid_response'))),'',concat('guard/',string(coalesce(outputs('get_guard')?['statusCode'],0)),'/',if(equals(actions('result_guard').status,'Succeeded'),outputs('result_guard'),'invalid_response'),if(contains(createArray('guard_unhealthy','telemetry_stale','guard_action'),if(equals(actions('result_guard').status,'Succeeded'),outputs('result_guard'),'invalid_response')),concat('/',outputs('safe_guard')?['reason'],'/',outputs('safe_guard')?['action'],'/',outputs('safe_guard')?['degradation']),'')))",
+        "@if(and(equals(outputs('get_interactions')?['statusCode'],200),equals(if(equals(actions('result_interactions').status,'Succeeded'),outputs('result_interactions'),'invalid_response'),'ok')),'',concat('interactions/',string(coalesce(outputs('get_interactions')?['statusCode'],0)),'/',if(equals(actions('result_interactions').status,'Succeeded'),outputs('result_interactions'),'invalid_response')))",
+        "@if(and(equals(outputs('get_joint')?['statusCode'],200),contains(createArray('ok','partial_empty'),if(equals(actions('result_joint').status,'Succeeded'),outputs('result_joint'),'invalid_response'))),'',concat('joint/',string(coalesce(outputs('get_joint')?['statusCode'],0)),'/',if(equals(actions('result_joint').status,'Succeeded'),outputs('result_joint'),'invalid_response')))",
+        "@if(and(equals(outputs('get_site')?['statusCode'],200),equals(if(equals(actions('result_site').status,'Succeeded'),outputs('result_site'),'invalid_response'),'ok')),'',concat('site/',string(coalesce(outputs('get_site')?['statusCode'],0)),'/',if(equals(actions('result_site').status,'Succeeded'),outputs('result_site'),'invalid_response')))",
+        "@if(and(equals(outputs('get_stats')?['statusCode'],200),equals(if(equals(actions('result_stats').status,'Succeeded'),outputs('result_stats'),'invalid_response'),'ok')),'',concat('stats/',string(coalesce(outputs('get_stats')?['statusCode'],0)),'/',if(equals(actions('result_stats').status,'Succeeded'),outputs('result_stats'),'invalid_response')))"
       ],
       "where": "@not(empty(item()))"
     }

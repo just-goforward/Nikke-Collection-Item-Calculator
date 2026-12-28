@@ -7,6 +7,8 @@ import { isDeepStrictEqual } from 'node:util';
 const fixture = name => JSON.parse(readFileSync(new URL(`../healthcheck-${name}.json`, import.meta.url)));
 export const flow = fixture('lifecycle');
 const reasonCodes = fixture('reasons');
+const labels = fixture('labels');
+const notice = fixture('notice');
 const compiled = new Map();
 
 function compile(expression) {
@@ -19,6 +21,7 @@ function compile(expression) {
     if (symbol.startsWith("'")) return () => symbol.slice(1, -1).replaceAll("''", "'");
     if (/^\d+$/.test(symbol)) return () => Number(symbol);
     if (symbol === 'null') return () => null;
+    if (symbol === 'true' || symbol === 'false') return () => symbol === 'true';
     take('(');
     const args = [];
     while (tokens[i] !== ')') {
@@ -49,7 +52,7 @@ function compile(expression) {
   return f;
 }
 
-const healthy = { site: 'ok', interactions: 'ok', calendar: 'partial', joint: 'ok', forecast: 'ok', guard: 'ok' };
+const healthy = { site: 'ok', interactions: 'ok', calendar: 'partial', joint: 'ok', forecast: 'ok', stats: 'ok', guard: 'ok' };
 const refs = name => ({ date: '2026-12-24T11:03:39.258Z', code: `usage_guard_interval_${name}` });
 export const fault = (name = 'sampled') => ({ verdicts: { guard: 'guard_unhealthy' }, ...refs(name) });
 
@@ -68,7 +71,7 @@ export function createReplay(definition = flow) {
       addSeconds: (s, n) => new Date(Date.parse(s) + n * 1000).toISOString(),
       formatDateTime: (s, f) => f === 'R' ? new Date(s).toUTCString() : new Date(s).toISOString(),
       decodeUriComponent: decodeURIComponent,
-      parameters: p => ({ reasonCodes, guardLabels: input.guardLabels ?? {}, stateUri: 'https://storage.invalid/health/current.json' })[p],
+      parameters: p => ({ reasonCodes, guardLabels: input.guardLabels ?? labels, stateUri: 'https://storage.invalid/health/current.json' })[p],
       equals: isDeepStrictEqual,
       json: JSON.parse,
       body: k => steps[k]?.outputs?.body ?? null,
@@ -77,10 +80,12 @@ export function createReplay(definition = flow) {
       coalesce: (...values) => values.find(v => v != null),
       createArray: (...args) => args,
       contains: (a, b) => a.includes(b),
+      length: a => a.length,
       greater: (a, b) => a > b,
+      greaterOrEquals: (a, b) => a >= b,
       div: (a, b) => Math.trunc(a / b),
       concat: (...a) => a.join(''),
-      string: String,
+      string: v => Array.isArray(v) ? JSON.stringify(v) : String(v),
       empty: v => v == null || v.length === 0,
       not: a => !a,
       and: (...values) => values.every(Boolean),
@@ -97,6 +102,10 @@ export function createReplay(definition = flow) {
       result(`result_${k}`, v, v === null ? 'Failed' : 'Succeeded');
     }
     result('parse_guard', { body: {
+      ok: input.ok ?? !input.code,
+      degradationReason: input.degradation ?? 'none',
+      telemetryAgeMinutes: input.age ?? 15,
+      telemetryIncident: input.telemetryIncident,
       latestRun: { started_at: input.date, error_code: input.code },
       state: { observedAt: input.observed || '2026-12-24T10:48:39.408Z' },
       effectiveAction: input.action ?? 'normal',
@@ -157,7 +166,9 @@ export function createReplay(definition = flow) {
       if (evalInput(ack.expression)) recorded = put('save_delivery', ack.actions.save_delivery, input.save);
     }
     result('deliver_change', null, !deliver || recorded ? 'Succeeded' : 'Failed');
-    const content = definition.deliver_change.actions.notify_discord?.inputs.body.content;
+    // The checked-in WDL fragments are joined with per-endpoint lines at deployment.
+    const content = definition.deliver_change.actions.notify_discord?.inputs.body.content ??
+      [notice.headline + ' · ' + notice.impact, notice.reads, notice.guard + notice.reason, notice.scope].join('\n');
     const message = deliver && content
       ? content.replace(/@\{([^{}]+)\}/g, (_, expr) => String(evalInput(`@${expr}`)))
       : null;

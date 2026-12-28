@@ -57,6 +57,7 @@ var targets = {
   forecast: 'https://nikkecollection.com/api/forecast'
   calendar: 'https://nikkecollection.com/api/calendar'
   joint: 'https://nikkecollection.com/api/joint-supply/v2'
+  stats: 'https://nikkecollection.com/api/stats'
   guard: 'https://collection-kit-usage-guard.tbvj159.workers.dev/health'
 }
 
@@ -64,14 +65,14 @@ func dependency(action string, always bool) object => {
   '${action}': always ? ['Succeeded', 'Skipped', 'Failed', 'TimedOut'] : ['Succeeded']
 }
 
-func httpGet(uri string) object => {
+func httpGet(uri string, cacheable bool) object => {
   type: 'Http'
   runAfter: {}
   operationOptions: 'DisableAsyncPattern'
   inputs: {
     method: 'GET'
     uri: uri
-    headers: { 'Cache-Control': 'no-cache' }
+    headers: cacheable ? { Accept: 'application/json' } : { 'Cache-Control': 'no-cache' }
     retryPolicy: { type: 'none' }
   }
   limit: { timeout: 'PT10S' }
@@ -113,6 +114,8 @@ var signedFields = { statement: stringField, signature: stringField }
 var remainingMs = { type: 'integer', minimum: 1, maximum: 60000 }
 var signedEnvelope = record(union(signedFields, { remainingMs: remainingMs }))
 var forecastEnvelope = record({ pointer: record(signedFields), remainingMs: remainingMs })
+var count = { type: 'integer', minimum: 0, maximum: 9007199254740991 }
+var statsSummary = record({ events: count, attempts: count, greatSuccesses: count })
 var guardHealth = record({
   ok: { type: 'boolean' }
   effectiveAction: stringField
@@ -122,9 +125,10 @@ var documents = {
   forecast: forecastEnvelope
   calendar: signedEnvelope
   joint: signedEnvelope
+  stats: record({ summary: statsSummary })
   guard: guardHealth
 }
-var requests = toObject(items(targets), t => 'get_${t.key}', t => httpGet(t.value))
+var requests = toObject(items(targets), t => 'get_${t.key}', t => httpGet(t.value, t.key == 'stats'))
 var envelopes = toObject(items(documents), d => 'parse_${d.key}', d => parse('get_${d.key}', '@body(\'get_${d.key}\')', d.value))
 var statementActions = {
   forecast_statement: parse('parse_forecast', '@json(body(\'parse_forecast\')[\'pointer\'][\'statement\'])', { type: 'object' })
@@ -155,6 +159,7 @@ var failedGuard = 'if(and(${join(verifiedSampling, ',')}),\'sampled_pending\',\'
 var verdicts = {
   result_site: verdict('site', 'get_site', '\'ok\'')
   result_interactions: verdict('interactions', 'get_interactions', '\'ok\'')
+  result_stats: jsonVerdict('stats', 'parse_stats', '\'ok\'')
   result_forecast: jsonVerdict('forecast', 'forecast_statement',
     'if(empty(trim(body(\'parse_forecast\')[\'pointer\'][\'signature\'])),\'invalid_response\',if(contains(split(replace(${header('forecast', 'Cache-Control')},\' \',\'\'),\',\'),\'no-store\'),\'ok\',\'missing_no_store\'))')
   result_calendar: union(jsonVerdict('calendar', 'calendar_statement', 'if(empty(trim(body(\'parse_calendar\')[\'signature\'])),\'invalid_response\',${calendarVerdict})'), {
@@ -170,15 +175,26 @@ func result(probe string) string => 'if(equals(actions(\'result_${probe}\').stat
 
 var pairedEmpty = 'and(equals(${result('joint')},\'partial_empty\'),not(equals(body(\'calendar_statement\')?[\'sequence\'],null)),equals(body(\'calendar_statement\')?[\'sequence\'],body(\'joint_statement\')?[\'sequence\']))'
 var calendarVerdict = 'if(equals(body(\'calendar_statement\')[\'status\'],\'unavailable\'),if(empty(body(\'calendar_statement\')[\'events\']),if(${pairedEmpty},\'verified_empty\',\'calendar_unavailable\'),\'invalid_events\'),if(empty(body(\'calendar_statement\')[\'events\']),\'invalid_events\',\'partial\'))'
-var passExpressions = map(items(targets), t => t.key == 'guard'
-  ? 'contains(createArray(\'ok\',\'partial\',\'partial_empty\',\'verified_empty\',\'sampled_pending\'),${result(t.key)})'
-  : 'contains(createArray(\'ok\',\'partial\',\'partial_empty\',\'verified_empty\'),${result(t.key)})')
-var alertLines = map(items(targets), t => '${t.key}: HTTP @{coalesce(outputs(\'get_${t.key}\')?[\'statusCode\'],\'ERR\')} @{${result(t.key)}}')
+
+var lifecycle = loadJsonContent('healthcheck-lifecycle.json')
+var reasonCodes = loadJsonContent('healthcheck-reasons.json')
+var guardLabels = loadJsonContent('healthcheck-labels.json')
+var message = loadJsonContent('healthcheck-notice.json')
+var stateUri = 'https://${storage.name}.blob.${environment().suffixes.storage}/${receiptContainer}/current.json'
+var calendarNote = '@{if(equals(${result('calendar')},\'partial\'),\' (정상)\',\'\')}'
+var lines = map(items(targets), t => '${guardLabels.services[t.key]} · ${t.key}: HTTP @{coalesce(outputs(\'get_${t.key}\')?[\'statusCode\'],\'ERR\')} @{${result(t.key)}}${t.key == 'calendar' ? calendarNote : ''}')
+var details = '${message.reads}\n${message.guard}${message.reason}\n${join(lines, '\n')}\n${message.scope}'
+
+// Both modes use the same fault query and protected Discord delivery.
+// The stateless fallback needs neither storage nor any receipt decisions.
 var notifications = {
+  guard_context: lifecycle.guard_context
+  safe_guard: lifecycle.safe_guard
+  current_faults: lifecycle.current_faults
   check_results: {
     type: 'If'
-    runAfter: toObject(items(verdicts), v => v.key, v => ['Succeeded', 'Failed', 'Skipped', 'TimedOut'])
-    expression: '@not(and(${join(passExpressions, ',')}))'
+    runAfter: dependency('current_faults', true)
+    expression: '@or(not(equals(actions(\'current_faults\').status,\'Succeeded\')),not(empty(body(\'current_faults\'))))'
     actions: {
       notify_discord: {
         type: 'Http'
@@ -192,7 +208,7 @@ var notifications = {
           uri: alertMode == 'bot' ? 'https://discord.com/api/v10/channels/${discordChannelId}/messages' : '@parameters(\'discordWebhookUrl\')'
           headers: union({ 'Content-Type': 'application/json' }, alertMode == 'bot' ? { Authorization: 'Bot @{parameters(\'discordBotToken\')}', 'User-Agent': 'DiscordBot (https://nikkecollection.com, 1.0)' } : {})
           body: {
-            content: '[Azure external healthcheck]\n${join(alertLines, '\n')}'
+            content: '[Azure 외부 점검] 경고 · ${message.impact}\n${details}'
             allowed_mentions: { parse: [] }
           }
           retryPolicy: { type: 'none' }
@@ -211,36 +227,10 @@ var notifications = {
   }
 }
 
-// Only a fixed set of guard codes may leave the workflow. The six service probes
-// and their verdicts are shared with the stateless fallback.
-var lifecycle = loadJsonContent('healthcheck-lifecycle.json')
-var reasonCodes = loadJsonContent('healthcheck-reasons.json')
-var stateUri = 'https://${storage.name}.blob.${environment().suffixes.storage}/${receiptContainer}/current.json'
-var guardLabels = {
-  usage_guard_interval_sampled: '일부 통계가 표본 추정치여서 보류'
-  usage_guard_interval_mismatch: '구간별 사용량 합계 불일치'
-  usage_guard_interval_workers: '작업별 집계 누락 또는 불일치'
-  usage_guard_interval_duplicate: '중복 집계 발견'
-  usage_guard_interval_http: '사용량 조회 서버의 HTTP 오류'
-  usage_guard_interval_graphql: '통계 조회 응답 오류'
-  usage_guard_interval_timeout: '통계 조회 시간 초과'
-  usage_guard_interval_transport: '통계 조회 연결 실패'
-  usage_guard_source_failed: '사용량 자료 수집 실패'
-  usage_guard_evaluation_failed: '사용량 검증 실패'
-  usage_guard_commit_failed: '사용량 결과 기록 실패'
-  cloudflare_paid_counter_regression: '누적 사용량 감소 감지'
-  cloudflare_paid_retry_groups_missing: '다시 조회한 통계에 일부 항목 누락'
-  D1_ERROR: '사용량 데이터베이스 오류'
-}
-var guardDescription = 'coalesce(parameters(\'guardLabels\')?[outputs(\'safe_guard\')?[\'reason\']],\'사용량 점검 실패\')'
-var calendarNote = '@{if(equals(${result('calendar')},\'partial\'),\' (정상)\',\'\')}'
-var readableLines = map(items(targets), t => '${t.key}: HTTP @{coalesce(outputs(\'get_${t.key}\')?[\'statusCode\'],\'ERR\')} @{${result(t.key)}}${t.key == 'calendar' ? calendarNote : ''}')
-var headerLine = '[Azure external healthcheck] @{if(equals(outputs(\'decision\'),\'recovery\'),\'복구\',\'경고\')}'
-var guardLine = '@{if(equals(${result('guard')},\'guard_unhealthy\'),concat(decodeUriComponent(\'%0A\'),${guardDescription},\' · \',outputs(\'safe_guard\')?[\'reason\'],\' · \',outputs(\'safe_guard\')?[\'started\']),if(equals(${result('guard')},\'telemetry_stale\'),concat(decodeUriComponent(\'%0A\'),\'마지막 정상 측정 후 30분 이상 경과 · \',outputs(\'safe_guard\')?[\'observed\'],decodeUriComponent(\'%0A\'),${guardDescription},\' · \',outputs(\'safe_guard\')?[\'reason\']),\'\'))}'
 var notice = union(notifications.check_results.actions.notify_discord, {
   inputs: {
     body: {
-      content: '${headerLine}\n${join(readableLines, '\n')}${guardLine}'
+      content: '${message.headline} · ${message.impact}\n${details}'
     }
   }
 })
@@ -258,14 +248,14 @@ resource healthcheck 'Microsoft.Logic/workflows@2019-05-01' = {
     state: 'Enabled'
     definition: {
       '$schema': 'https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#'
-      contentVersion: '2.0.0.0'
+      contentVersion: '2.1.0.0'
       parameters: union({
         discordWebhookUrl: { type: 'securestring' }
         discordBotToken: { type: 'securestring' }
-      }, enableAlertMemory ? {
-        stateUri: { type: 'string' }
         reasonCodes: { type: 'array' }
         guardLabels: { type: 'object' }
+      }, enableAlertMemory ? {
+        stateUri: { type: 'string' }
       } : {})
       triggers: {
         Recurrence: {
@@ -279,10 +269,10 @@ resource healthcheck 'Microsoft.Logic/workflows@2019-05-01' = {
     parameters: union({
       discordWebhookUrl: { value: discordWebhookUrl }
       discordBotToken: { value: discordBotToken }
-    }, enableAlertMemory ? {
-      stateUri: { value: stateUri }
       reasonCodes: { value: reasonCodes }
       guardLabels: { value: guardLabels }
+    }, enableAlertMemory ? {
+      stateUri: { value: stateUri }
     } : {})
   }
 }
