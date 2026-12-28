@@ -71,6 +71,17 @@ export const D1_TRIGGER_CODES = [
 
 export type D1TriggerCode = (typeof D1_TRIGGER_CODES)[number];
 
+// Keep the closed set explicit. A provider response or a run-time exception message
+// must never become a stored reason just because it starts with a trusted prefix.
+const GUARD_INTERVAL_REASONS = [
+  "account", "accounts", "action", "aliases", "anchor", "archive", "baseline", "budget",
+  "catalog", "continuity", "count", "coverage", "date", "day", "duplicate", "floor", "gap",
+  "graphql", "hash", "history", "http", "invalid", "latest", "margins", "mismatch", "mixed",
+  "overflow", "parts", "prefix", "primary", "projection", "quality", "recovered", "regression",
+  "response", "retry", "sampled", "shape", "size", "slot", "source", "state", "superseded",
+  "timeout", "transport", "window", "workers",
+] as const;
+
 /** Manually reviewed codes, grouped by the module that raises them. */
 const REGISTERED_ERROR_CODES = [
   ...D1_TRIGGER_CODES,
@@ -171,6 +182,11 @@ const REGISTERED_ERROR_CODES = [
 
   // usage-guard/src/worker.ts
   "usage_guard_evidence_missing",
+  "usage_guard_evidence_rejected",
+  "usage_guard_source_failed",
+  "usage_guard_evaluation_failed",
+  "usage_guard_commit_failed",
+  ...GUARD_INTERVAL_REASONS.map((reason) => `usage_guard_interval_${reason}` as const),
   "usage_guard_snapshot_hash_mismatch",
 
   // stats-observer/src
@@ -278,6 +294,7 @@ const REGISTERED_ERROR_CODES = [
   "cloudflare_billing_token_missing",
   "cloudflare_paid_governing_metric_missing",
   "cloudflare_paid_counter_regression",
+  "cloudflare_paid_retry_groups_missing",
   "cloudflare_paid_snapshot_version_invalid",
   "cloudflare_paid_snapshot_account_invalid",
   "cloudflare_paid_snapshot_plan_invalid",

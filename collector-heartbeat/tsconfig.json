@@ -1,0 +1,7 @@
+{
+  "extends": "../usage-guard/tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["./*.ts", "../usage-guard/worker-configuration.d.ts"]
+}

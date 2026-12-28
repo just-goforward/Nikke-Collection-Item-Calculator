@@ -1,0 +1,8 @@
+{
+  "headline": "[Azure 외부 점검] @{if(equals(outputs('decision'),'recovery'),'복구','경고')}",
+  "impact": "@{if(not(equals(actions('current_faults').status,'Succeeded')),'외부 점검 판정 오류',if(empty(body('current_faults')),'외부 조회 정상',if(and(equals(length(body('current_faults')),1),contains(string(body('current_faults')),'guard/')),'사용량 점검 이상 · 외부 서비스 응답 정상','외부 서비스 점검 실패')))}",
+  "reads": "비교표용 통합 예보 조회 @{if(and(equals(outputs('get_joint')?['statusCode'],200),equals(actions('result_joint').status,'Succeeded'),contains(createArray('ok','partial_empty'),outputs('result_joint'))),'정상','실패')} · 기본 수급 예보 조회 @{if(and(equals(outputs('get_forecast')?['statusCode'],200),equals(actions('result_forecast').status,'Succeeded'),equals(outputs('result_forecast'),'ok')),'정상','실패')} · 공개 통계 조회 @{if(and(equals(outputs('get_stats')?['statusCode'],200),equals(actions('result_stats').status,'Succeeded'),equals(outputs('result_stats'),'ok')),'정상','실패')}",
+  "guard": "마지막 정상 측정 후 @{outputs('safe_guard')?['elapsed']} · @{parameters('guardLabels')?['degradations']?[outputs('safe_guard')?['degradation']]} · @{parameters('guardLabels')?['actions']?[outputs('safe_guard')?['action']]}",
+  "reason": "@{if(equals(outputs('safe_guard')?['reason'],'unclassified'),if(outputs('safe_guard')?['incomplete'],concat(decodeUriComponent('%0A'),'사용량 점검 미완료 · unclassified'),''),concat(decodeUriComponent('%0A'),coalesce(parameters('guardLabels')?['reasons']?[outputs('safe_guard')?['reason']],'사용량 점검 실패'),' · ',outputs('safe_guard')?['reason']))}",
+  "scope": "통계 기록은 점검 대상에서 제외됩니다."
+}

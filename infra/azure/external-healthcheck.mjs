@@ -1,4 +1,6 @@
 import { pathToFileURL } from 'node:url';
+import labels from './healthcheck-labels.json' with { type: 'json' };
+import reasonCodes from './healthcheck-reasons.json' with { type: 'json' };
 
 const site = 'https://nikkecollection.com';
 const probes = {
@@ -7,6 +9,7 @@ const probes = {
   forecast: `${site}/api/forecast`,
   calendar: `${site}/api/calendar`,
   joint: `${site}/api/joint-supply/v2`,
+  stats: `${site}/api/stats`,
   guard: 'https://collection-kit-usage-guard.tbvj159.workers.dev/health',
 };
 
@@ -15,10 +18,22 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 
 function classify(name, body, headers, now) {
   if (!object(body)) return 'invalid_json';
+  if (name === 'stats') {
+    return object(body.summary) &&
+      ['events', 'attempts', 'greatSuccesses'].every(key =>
+        Number.isSafeInteger(body.summary[key]) && body.summary[key] >= 0)
+      ? 'ok' : 'invalid_response';
+  }
   if (name === 'guard') {
     const age = body.telemetryAgeMinutes;
     if (!Number.isFinite(age) || age < 0) return 'telemetry_age_invalid';
     if (age >= 30) return 'telemetry_stale';
+    if (body.ok === false && body.sampledMeasurementDeferred === true &&
+        body.effectiveAction === 'normal' && body.state?.action === 'normal' &&
+        body.latestRun?.status === 'failure' && body.latestRun.error_code === 'usage_guard_interval_sampled' &&
+        body.telemetryOnlyDegraded === false && body.telemetryWarning === false && body.degradationReason === 'none') {
+      return 'sampled_pending';
+    }
     if (body.ok !== true) return 'guard_unhealthy';
     if (body.effectiveAction !== 'normal' && body.effectiveAction !== 'warning') return 'guard_action';
     return 'ok';
@@ -51,12 +66,25 @@ function classify(name, body, headers, now) {
   return 'ok';
 }
 
+function guardContext(body) {
+  const label = (map, key) => typeof key === 'string' && Object.hasOwn(map, key) ? map[key] : map.unknown;
+  const age = body.telemetryAgeMinutes;
+  const elapsed = age >= 120 ? '120분 이상' : age >= 45 ? '45분 이상' : age >= 30 ? '30분 이상' : '30분 미만';
+  const reason = body.latestRun?.error_code;
+  const lines = [
+    `마지막 정상 측정 후 ${elapsed} · ${label(labels.degradations, body.degradationReason)} · ${label(labels.actions, body.effectiveAction)}`,
+  ];
+  if (reasonCodes.includes(reason)) lines.push(`${labels.reasons[reason] ?? '사용량 점검 실패'} · ${reason}`);
+  else if (body.ok !== true) lines.push('사용량 점검 미완료 · unclassified');
+  return lines.join('\n');
+}
+
 async function probe(name, url, fetchImpl, now) {
   let status = null;
   let response;
   try {
     response = await fetchImpl(url, {
-      method: 'GET', redirect: 'error', cache: 'no-store', credentials: 'omit',
+      method: 'GET', redirect: 'error', cache: name === 'stats' ? 'default' : 'no-store', credentials: 'omit',
       signal: AbortSignal.timeout(10_000),
     });
     status = response.status;
@@ -69,12 +97,20 @@ async function probe(name, url, fetchImpl, now) {
     }
     let verdict = 'ok';
     if (name !== 'site' && name !== 'interactions') {
-      verdict = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json'
-        ? classify(name, await response.json().catch(() => null), response.headers, now)
-        : 'invalid_content_type';
+      if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+        verdict = 'invalid_content_type';
+      } else {
+        const body = await response.json().catch(() => null);
+        verdict = classify(name, body, response.headers, now);
+        if (name === 'guard' && ['guard_action', 'guard_unhealthy', 'telemetry_stale', 'sampled_pending', 'ok'].includes(verdict)) {
+          verdict = { detail: verdict, context: guardContext(body) };
+        }
+      }
     }
     const fields = typeof verdict === 'string' ? { detail: verdict } : verdict;
-    return { name, status, ok: ['ok', 'partial', 'partial_empty'].includes(fields.detail), ...fields };
+    const ok = ['ok', 'partial', 'partial_empty'].includes(fields.detail) ||
+      (name === 'guard' && fields.detail === 'sampled_pending');
+    return { name, status, ok, ...fields };
   } catch {
     return { name, status, ok: false, detail: 'request_failed' };
   } finally {
@@ -82,7 +118,7 @@ async function probe(name, url, fetchImpl, now) {
   }
 }
 
-export async function runHealthcheck({ fetchImpl = fetch, now = Date.now } = {}) {
+async function collectChecks({ fetchImpl = fetch, now = Date.now } = {}) {
   const results = await Promise.all(Object.entries(probes).map(([name, url]) => probe(name, url, fetchImpl, now)));
   const joint = results.find(result => result.name === 'joint');
   return results.map(({ sequence, ...result }) => {
@@ -92,6 +128,10 @@ export async function runHealthcheck({ fetchImpl = fetch, now = Date.now } = {})
     }
     return result;
   });
+}
+
+export async function runHealthcheck(options) {
+  return (await collectChecks(options)).map(({ context, ...result }) => result);
 }
 
 async function notify(env, content, drill, fetchImpl) {
@@ -112,7 +152,7 @@ async function notify(env, content, drill, fetchImpl) {
       body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
     });
     await response.body?.cancel().catch(() => {});
-    return response.ok ? 'sent' : `discord_http_${response.status}`;
+    return [200, 204].includes(response.status) ? 'sent' : `discord_http_${response.status}`;
   } catch {
     return 'discord_request_failed';
   }
@@ -128,13 +168,19 @@ export async function main(argv, { env = process.env, fetchImpl = fetch, now = D
     log(`Drill: ${delivery}`);
     return delivery === 'sent' ? 0 : 1;
   }
-  const results = await runHealthcheck({ fetchImpl, now });
+  const results = await collectChecks({ fetchImpl, now });
   for (const { name, status, detail } of results) log(`${name}: ${status ?? 'ERR'} ${detail}`);
+  const context = results.find(result => result.name === 'guard')?.context;
+  if (context) log(context);
   const failures = results.filter(result => !result.ok);
   if (!failures.length) return 0;
   if (argv[0] !== '--dry-run') {
-    const summary = failures.map(({ name, status, detail }) => `${name}: ${status ?? 'ERR'} ${detail}`).join('\n');
-    log(`Discord: ${await notify(env, `[External healthcheck]\n${summary}`, false, fetchImpl)}`);
+    const impact = failures.some(r => r.name !== 'guard') ? '외부 서비스 점검 실패' : '사용량 점검 이상 · 외부 서비스 응답 정상';
+    const reads = ['joint', 'forecast', 'stats'].map(name =>
+      `${labels.services[name]} 조회 ${results.find(r => r.name === name).ok ? '정상' : '실패'}`).join(' · ');
+    const lines = results.map(({ name, status, detail }) => `${labels.services[name]} · ${name}: ${status ?? 'ERR'} ${detail}`);
+    const summary = [`[외부 점검] ${impact}`, reads, context, ...lines, '통계 기록은 점검 대상에서 제외됩니다.'].filter(Boolean).join('\n');
+    log(`Discord: ${await notify(env, summary, false, fetchImpl)}`);
   }
   return 1;
 }

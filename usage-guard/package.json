@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vitest run --config vitest.config.ts",
+    "test": "node --test ../collector-heartbeat/monitor.test.mjs && vitest run --config vitest.config.ts",
+    "check:heartbeat": "cd .. && wrangler types collector-heartbeat/bindings.d.ts --config collector-heartbeat/wrangler.local.jsonc --config usage-guard/wrangler.toml --env-interface CollectorHeartbeatEnv --include-runtime=false --check && tsc --noEmit -p collector-heartbeat/tsconfig.json",
     "test:coverage": "vitest run --config vitest.config.ts --coverage"
   },
   "devDependencies": {

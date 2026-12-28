@@ -7,7 +7,7 @@ export default defineConfig({
     cloudflareTest({
       main: "./src/worker.ts",
       miniflare: {
-        compatibilityDate: "2026-08-22",
+        compatibilityDate: "2026-09-02",
         compatibilityFlags: ["nodejs_compat"],
         bindings: {
           ENVIRONMENT: "staging",

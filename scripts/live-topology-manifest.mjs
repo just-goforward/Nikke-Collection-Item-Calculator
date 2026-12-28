@@ -239,6 +239,7 @@ export const workers = [
 			secrets: ["DESTINATION"],
 			services: {
 				PULSE: "collection-kit-forecast-collector#CollectorHeartbeat",
+				GUARD: "collection-kit-usage-guard#UsageGuardHeartbeat",
 			},
 			bindings: {
 				INCIDENT: "kv_namespace:3797f82d400049568870105bd5c4c9c3",
@@ -370,7 +371,7 @@ export const workers = [
 			compatibility_flags: node,
 			cpu_ms: 25,
 			head_sampling_rate: 0.25,
-			crons: ["3,18,33,48 * * * *"],
+			crons: ["3,18,33,48 * * * *", "13,28,43,58 * * * *"],
 			d1: { GUARD_DB: guard },
 			secrets: [
 				"ADMIN_TOKEN",
@@ -380,7 +381,7 @@ export const workers = [
 			],
 			bindings: text("CLOUDFLARE_ACCOUNT_ID", "DISCORD_ALERT_CHANNEL_ID"),
 			vars: {
-				DEPLOY_SHA: "943db4aa0812d2febd9e70cb9b73f2b47c5bd335",
+				DEPLOY_SHA: "00aacdf895465442a068b90607262c1c1412b8b5",
 				ENVIRONMENT: production,
 			},
 		},
