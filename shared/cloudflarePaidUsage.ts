@@ -338,10 +338,13 @@ export function nearestRankP95(values: number[]) {
 
 // Both the original monthly projection and the independently measured
 // interval must be safe. Only projections may include a risk reserve.
+type ProjectionFloor = Pick<UsageTotals, "d1RowsRead" | "d1RowsWritten"> &
+  Partial<Pick<UsageTotals, "workerRequests" | "workerCpuMs">>;
+
 export function evaluateD1IntervalBudget(
   current: CloudflarePaidUsageSnapshot,
   baseline: CloudflarePaidUsageSnapshot | null,
-  minimum: Pick<UsageTotals, "d1RowsRead" | "d1RowsWritten">,
+  minimum: ProjectionFloor,
 ): D1BudgetEvaluation {
   if (baseline) {
     assertComparableSnapshots(baseline, current);
@@ -355,12 +358,16 @@ export function evaluateD1IntervalBudget(
 function evaluate(
   current: CloudflarePaidUsageSnapshot,
   baseline: CloudflarePaidUsageSnapshot | null,
-  minimum?: Pick<UsageTotals, "d1RowsRead" | "d1RowsWritten">,
+  minimum?: ProjectionFloor,
 ): D1BudgetEvaluation {
   assertSnapshot(current);
   const observed = usageTotals(current);
   const projected = projectedTotals(current, baseline, observed);
   if (minimum) {
+    for (const key of ["workerRequests", "workerCpuMs"] as const) {
+      const floor = minimum[key];
+      if (floor !== undefined) projected[key] = Math.max(projected[key], safeInteger(floor));
+    }
     projected.d1RowsRead = Math.max(projected.d1RowsRead, safeInteger(minimum.d1RowsRead));
     projected.d1RowsWritten = Math.max(projected.d1RowsWritten, safeInteger(minimum.d1RowsWritten));
   }

@@ -430,38 +430,47 @@ describe("usage guard alert transport failures", () => {
     expect(await storedState()).toEqual(accepted);
   });
 
-  it.each([0, 30])("warns on repeated failures or stale telemetry (initial age %i minutes)", async age => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(NOW);
-    await insertState("normal", new Date(NOW - age * 60_000).toISOString());
-    const failure = new TypeError("SENTINEL_provider_detail");
-    const messages: string[] = [];
-    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
-      if (String(input) !== discordUrl()) throw failure;
-      messages.push(String(init?.body));
-      return new Response(null, { status: 429 });
-    });
-    for (let run = 1; run <= 3; run++) {
-      await expect(runUsageGuard(testEnv, NOW + run)).rejects.toBe(failure);
-      expect(messages).toHaveLength(age === 30 || run >= 2 ? 1 : 0);
-    }
-    expect(messages[0]).toContain("usage_guard_source_failed");
-    expect(messages[0]).not.toContain(failure.message);
-    const request = new Request("https://usage-guard.test/health") as Parameters<typeof worker.fetch>[0];
-    const response = await worker.fetch(request, testEnv);
-    await expect(response.json()).resolves.toMatchObject({
-      ok: false,
-      consecutiveFailures: 3,
-      telemetryAgeMinutes: age,
-      telemetryWarning: age === 30,
-      latestRun: { status: "failure", error_code: "usage_guard_source_failed" },
-    });
-    for (const [elapsed, count] of [[30 * 60_000 - 1, 1], [30 * 60_000, 2]] as const) {
-      vi.setSystemTime(NOW + elapsed);
-      await expect(runUsageGuard(testEnv, NOW + elapsed)).rejects.toBe(failure);
-      expect(messages).toHaveLength(count);
-    }
-  });
+  it.each([0, 30])(
+    "warns on repeated failures or stale telemetry (initial age %i minutes)",
+    async (age) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(NOW);
+      await insertState("normal", new Date(NOW - age * 60_000).toISOString());
+      const failure = new TypeError("SENTINEL_provider_detail");
+      const messages: string[] = [];
+      vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+        if (String(input) !== discordUrl()) throw failure;
+        messages.push(String(init?.body));
+        return new Response(null, { status: 429 });
+      });
+      for (let run = 1; run <= 3; run++) {
+        await expect(runUsageGuard(testEnv, NOW + run)).rejects.toBe(failure);
+        expect(messages).toHaveLength(age === 30 || run >= 2 ? 1 : 0);
+      }
+      expect(messages[0]).toContain("usage_guard_source_failed");
+      expect(messages[0]).not.toContain(failure.message);
+      const request = new Request("https://usage-guard.test/health") as Parameters<
+        typeof worker.fetch
+      >[0];
+      const response = await worker.fetch(request, testEnv);
+      await expect(response.json()).resolves.toMatchObject({
+        ok: false,
+        consecutiveFailures: 3,
+        telemetryAgeMinutes: age,
+        telemetryWarning: age === 30,
+        latestRun: { status: "failure", error_code: "usage_guard_source_failed" },
+      });
+      // A failed delivery is retried in the new stage without waiting 30 minutes.
+      for (const [elapsed, count] of [
+        [30 * 60_000 - 1, age === 30 ? 2 : 1],
+        [30 * 60_000, 2],
+      ] as const) {
+        vi.setSystemTime(NOW + elapsed);
+        await expect(runUsageGuard(testEnv, NOW + elapsed)).rejects.toBe(failure);
+        expect(messages).toHaveLength(count);
+      }
+    },
+  );
 
   it.each([
     [
@@ -716,9 +725,11 @@ describe("usage guard invocation identity", () => {
 
   it("uses the longest available window up to six hours for recent-rate projection", async () => {
     const periodStart = "2026-08-15T00:00:00.000Z";
-    const captures = [NOW - 5 * 60 * 60_000, NOW - 30 * 60_000];
+    // The oldest snapshot belongs to a failed concurrent attempt.
+    const captures = [NOW - 6 * 60 * 60_000, NOW - 5 * 60 * 60_000, NOW - 30 * 60_000];
     for (const capturedAt of captures) {
       const timestamp = new Date(capturedAt).toISOString();
+      await seedRateRun(timestamp, capturedAt === captures[0] ? "failure" : "completed");
       const snapshotJson = JSON.stringify({ capturedAt: timestamp });
       await testEnv.GUARD_DB.prepare(
         `INSERT INTO usage_guard_snapshots (
@@ -751,11 +762,12 @@ describe("usage guard invocation identity", () => {
           ratePlanId: "workers-paid",
         },
       }),
-    ).resolves.toMatchObject({ capturedAt: new Date(captures[0] ?? 0).toISOString() });
+    ).resolves.toMatchObject({ capturedAt: new Date(captures[1] ?? 0).toISOString() });
   });
 
   it("rejects a corrupted recent-rate baseline snapshot", async () => {
     const timestamp = new Date(NOW - 30 * 60_000).toISOString();
+    await seedRateRun(timestamp, "completed");
     await testEnv.GUARD_DB.prepare(
       `INSERT INTO usage_guard_snapshots (
          snapshot_id, captured_at, period_start, period_end,
@@ -783,6 +795,14 @@ describe("usage guard invocation identity", () => {
     ).rejects.toThrow("usage_guard_snapshot_hash_mismatch");
   });
 });
+
+async function seedRateRun(at: string, status: "completed" | "failure") {
+  await testEnv.GUARD_DB.prepare(
+    "INSERT INTO usage_guard_runs(run_id,scheduled_at,started_at,finished_at,status,deployment_sha,error_code) VALUES(?1,?1,?1,?1,?2,'fixture',CASE WHEN ?2='failure' THEN 'usage_guard_evidence_rejected' END)",
+  )
+    .bind(at, status)
+    .run();
+}
 
 function evidence(action: D1QuotaEvidence["action"], periodStart: string) {
   return { action, plan: { periodStart } } as D1QuotaEvidence;

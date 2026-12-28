@@ -5,14 +5,21 @@ import {
 import { ensure, object } from "./d1Comparison";
 import { request } from "./d1Observation";
 import type { UsageGuardEnv } from "./types";
+import { type AccountSnapshot, measureWorkers } from "./workerWindow";
 
 const DAY = 86_400_000;
 const iso = (t: number) => new Date(t).toISOString();
 
 // A long adaptive query can omit a script that ran only once. Look up
-// absent scripts only, in non-overlapping windows. Never copy the last
-// reading, supplement a partially present script, or count a name twice.
-export async function coverWorkers(env: UsageGuardEnv, last: Snapshot, current: Snapshot) {
+// absent scripts only, in non-overlapping windows. If an entire historical
+// script is no longer available, start a verified account-wide series.
+// Never splice partial script results into the new interval.
+export async function coverWorkers(
+  env: UsageGuardEnv,
+  last: AccountSnapshot,
+  current: Snapshot,
+): Promise<AccountSnapshot> {
+  if (last.workerWindow) return measureWorkers(env, last, current);
   const present = new Set(current.workers.map((w) => w.scriptName));
   const absent = last.workers.filter(
     (w) => (w.requestsObserved || w.cpuMsObserved) && !present.has(w.scriptName),
@@ -68,6 +75,9 @@ export async function coverWorkers(env: UsageGuardEnv, last: Snapshot, current: 
   }
   const daily = new Map(current.daily.map((d) => [d.date, { ...d }]));
   const recovered = aggregateWorkerUsage(groups, daily);
+  // A partial answer is never added to the old checkpoint. Require a
+  // verified whole-account interval instead, including reactivated names.
+  if (recovered.size !== absent.length) return measureWorkers(env, last, current);
   for (const old of absent) {
     const row = recovered.get(old.scriptName);
     ensure(

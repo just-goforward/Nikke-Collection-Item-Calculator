@@ -22,7 +22,15 @@ import {
 import { approvedPair, request, samePlan } from "./d1Observation";
 import type { UsageGuardEnv } from "./types";
 import { coverWorkers } from "./workerCoverage";
-import { incident, incidentParts, inIncidentPeriod, onlyKnownSample, proofFields, verifyProof } from "./dec26Staging";
+import { type AccountSnapshot, workerFloor } from "./workerWindow";
+import {
+  incident,
+  incidentParts,
+  inIncidentPeriod,
+  onlyKnownSample,
+  proofFields,
+  verifyProof,
+} from "./dec26Staging";
 
 const DAY = 86_400_000;
 const SIX_HOURS = DAY / 4;
@@ -45,8 +53,14 @@ type Stamp = {
   days: [string, number, number][];
   databases: [string, number, number][];
 };
-type Measured = Snapshot & {
-  d1Interval?: { parent: string; start: Stamp; raw: Pair; priorAdjustment: Pair; incident?: typeof incident };
+type Measured = AccountSnapshot & {
+  d1Interval?: {
+    parent: string;
+    start: Stamp;
+    raw: Pair;
+    priorAdjustment: Pair;
+    incident?: typeof incident;
+  };
 };
 type Stored = Record<string, unknown> & {
   snapshot_json: string;
@@ -348,13 +362,25 @@ export async function intervalState(db: D1Database, current: Snapshot, bootstrap
      FROM usage_guard_state s LEFT JOIN usage_guard_snapshots p
        ON p.captured_at=s.observed_at AND p.period_start=s.period_start AND p.period_end=s.period_end
      WHERE s.singleton_id=1 AND s.period_start=?1
-       AND (json_type(p.snapshot_json,'$.d1Interval') IS NOT NULL OR (?2=1 AND s.observed_at<=?3))
+       AND (json_type(p.snapshot_json,'$.d1Interval') IS NOT NULL
+         OR json_type(p.snapshot_json,'$.workerWindow') IS NOT NULL
+         OR (?2=1 AND s.observed_at<=?3)
+         OR (s.release_pending=0 AND EXISTS (
+           SELECT 1 FROM json_each(p.snapshot_json,'$.workers') w
+           WHERE (json_extract(w.value,'$.requestsObserved')>0 OR json_extract(w.value,'$.cpuMsObserved')>0)
+             AND json_extract(w.value,'$.scriptName') NOT IN (SELECT value FROM json_each(?4))
+         )))
      LIMIT 1`,
     )
     .bind(
       current.plan.periodStart,
       bootstrap ? 1 : 0,
       new Date(Date.parse(current.capturedAt) - SECOND_SLOT_AGE).toISOString(),
+      JSON.stringify(
+        current.workers
+          .filter((w) => w.requestsObserved || w.cpuMsObserved)
+          .map((w) => w.scriptName),
+      ),
     )
     .first<Stored>();
   if (!row) return null;
@@ -378,10 +404,18 @@ export async function intervalState(db: D1Database, current: Snapshot, bootstrap
       Date.parse(current.capturedAt) > Date.parse(last.capturedAt),
     "state",
   );
+  ensure(
+    last.workers.length === old.evidence.workers.length &&
+      old.evidence.workers.every((w, i) =>
+        (Object.keys(w) as (keyof typeof w)[]).every((k) => w[k] === last.workers[i]?.[k]),
+      ),
+    "anchor",
+  );
   const usage = usageTotals(last);
   for (const key of Object.keys(usage) as (keyof typeof usage)[])
     ensure(usage[key] === old.evidence.usage[key], "anchor");
   if (Object.hasOwn(last, "d1Interval")) ensure(last.d1Interval?.start?.v === 1, "anchor");
+  if (Object.hasOwn(last, "workerWindow")) ensure(last.workerWindow?.v === 1, "anchor");
   return { last, old };
 }
 type Context = NonNullable<Awaited<ReturnType<typeof intervalState>>>;
@@ -625,10 +659,15 @@ export async function measureInterval(
   });
   // Add the uncertainty exactly once above every existing safety floor,
   // even after the timestamp rotates out. Never report it as observed usage.
-  const evaluation = reserved ? evaluateD1IntervalBudget(snapshot, baseline, {
-    d1RowsRead: ordinary.metrics.d1RowsReadProjected + incident.reserveRead,
-    d1RowsWritten: ordinary.metrics.d1RowsWrittenProjected + incident.reserveWritten,
-  }) : ordinary;
+  const evaluation =
+    reserved || snapshot.workerWindow
+      ? evaluateD1IntervalBudget(snapshot, baseline, {
+          ...workerFloor(snapshot, monthly, ordinary),
+          d1RowsRead: ordinary.metrics.d1RowsReadProjected + (reserved ? incident.reserveRead : 0),
+          d1RowsWritten:
+            ordinary.metrics.d1RowsWrittenProjected + (reserved ? incident.reserveWritten : 0),
+        })
+      : ordinary;
   ensure(Date.now() - began < 35_000, "budget");
   const same = await env.GUARD_DB.prepare(
     "SELECT 1 AS ok FROM usage_guard_state WHERE singleton_id=1 AND observed_at=? AND evidence_hash=? AND action=? AND release_pending=0",
@@ -646,6 +685,9 @@ export async function measureInterval(
       monthly: raw.total,
       added: suffix.total,
       late: adjustment,
+      workerCut: snapshot.workerWindow?.base.start,
+      workerRisk: snapshot.workerWindow?.risk,
+      sampledWorkers: snapshot.workerWindow?.sampled,
       recent: recent.total,
       action: evaluation.action,
     }),
