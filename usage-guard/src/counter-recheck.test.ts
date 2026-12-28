@@ -37,7 +37,11 @@ function usage(writes: number, reads = 200) {
   };
 }
 
-const samples: (ReturnType<typeof usage> | number)[] = [];
+type Sample = ReturnType<typeof usage>;
+const samples: ((Omit<Sample, "workerRuntime"> & {
+  workerRuntime: Sample["workersInvocationsAdaptive"];
+}) | number)[] = [];
+const workerReads: Record<string, unknown>[] = [];
 const bodies: string[] = [];
 const warnings: string[] = [];
 let calls = { plan: 0, catalog: 0 };
@@ -90,6 +94,9 @@ beforeEach(async () => {
     }
     if (!url.endsWith("/graphql")) throw new Error("unexpected_request");
     bodies.push(String(init?.body));
+    if (String(init?.body).includes("scriptName_in") || String(init?.body).includes("activity:workers")) {
+      return Response.json({ data: { viewer: { accounts: [required(workerReads.shift())] } } });
+    }
     const account = samples.shift();
     if (typeof account === "number") return new Response(null, { status: account });
     if (!account) throw new Error("unexpected_extra_graphql_request");
@@ -101,7 +108,7 @@ beforeEach(async () => {
     return Response.json({ data: { viewer: { accounts: [result] } } });
   });
   clock = BASE;
-  samples.length = 0;
+  samples.length = workerReads.length = 0;
   samples.push(usage(100));
   await runUsageGuard(guard, BASE);
   calls = { plan: 0, catalog: 0 };
@@ -143,6 +150,64 @@ async function expectUnchanged(code: string) {
 }
 
 describe("usage guard counter regression", () => {
+  it("persists independent Worker coverage without a D1 interval and starts fresh on rollover", async () => {
+    const row = (n: number) => ({
+      dimensions: {
+        date: "2026-12-22", scriptName: "collection-kit-usage-guard", status: "success",
+      },
+      sum: { requests: n, errors: 0, cpuTimeUs: n * 1000 },
+      quantiles: { cpuTimeP95: 1000, cpuTimeP99: 1000 },
+      avg: { sampleInterval: 1 },
+    });
+    const initial = usage(101);
+    samples.push({
+      ...initial, workerRuntime: [row(1)],
+      workersInvocationsAdaptive: [...initial.workersInvocationsAdaptive, row(20)],
+    });
+    await runUsageGuard(guard, NOW);
+    let parent = (await state())?.["evidence_hash"];
+    const origin = new Date(NOW).toISOString();
+    const latest = async () => JSON.parse(required(await env.GUARD_DB.prepare(
+      "SELECT snapshot_json FROM usage_guard_snapshots ORDER BY captured_at DESC LIMIT 1",
+    ).first<string>("snapshot_json") ?? undefined));
+    workerReads.push({ w0: [], w1: [], w2: [], w3: [], w4: [] });
+    for (const tick of [1, 2]) {
+      clock = NOW + 15 * 60_000 * tick;
+      samples.push({
+        ...usage(101 + tick), workerRuntime: [row(1)], workersInvocationsAdaptive: [row(20 + 2 * tick)],
+      });
+      workerReads.push({
+        activity: [row(2 * tick)], prefix: [row(tick)], tail: [row(tick)],
+        ...(tick === 1 ? { edge: [row(1)] } : {}),
+      });
+      await runUsageGuard(guard, clock);
+      const accepted = await latest();
+      expect(accepted.d1Interval).toBeUndefined();
+      expect(accepted.workerParent).toBe(parent);
+      expect(accepted.workerWindow).toMatchObject({ origin, base: { edge: { workerRequests: 1 } } });
+      expect(accepted.workers).toHaveLength(2);
+      expect(accepted.workers).toEqual(expect.arrayContaining([
+        expect.objectContaining({ scriptName: "SENTINEL_worker", requestsObserved: 10 }),
+        expect.objectContaining({ scriptName: "collection-kit-usage-guard", requestsObserved: 20 + 2 * tick }),
+      ]));
+      parent = (await state())?.["evidence_hash"];
+    }
+    expect(bodies.filter(x => x.includes("scriptName_in"))).toHaveLength(1);
+    expect(bodies.filter(x => x.includes("activity:workers"))).toHaveLength(2);
+    expect(bodies.some(x => x.includes("before:"))).toBe(false);
+    expect(workerReads).toHaveLength(0);
+    clock = Date.parse("2027-01-02T02:03:39Z");
+    const next = usage(1);
+    for (const group of [...next.d1AnalyticsAdaptiveGroups, ...next.workersInvocationsAdaptive])
+      group.dimensions.date = "2027-01-02";
+    samples.push(next);
+    await runUsageGuard(guard, clock);
+    const renewed = await latest();
+    expect(renewed.workerParent).toBeUndefined();
+    expect(renewed.workerWindow).toBeUndefined();
+    expect(renewed.workers).toHaveLength(1);
+  });
+
   it("does not recheck a non-decreasing sample", async () => {
     samples.push(usage(100));
     await runUsageGuard(guard, NOW);

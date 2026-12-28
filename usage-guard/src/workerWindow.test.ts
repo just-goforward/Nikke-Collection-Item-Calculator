@@ -224,6 +224,25 @@ describe("Workers coverage independent of D1 observations", () => {
     expect(measured.workers.find((w) => w.scriptName === "two")?.requestsObserved).toBe(5);
   });
 
+  it("preserves a high partial lookup as a budget floor across later measurements", async () => {
+    const last = snapshot(from - 125, [worker(100), worker(5, "one"), worker(5, "two")]);
+    const now = current();
+    const original = structuredClone(now);
+    reply({ w0: [row(5_500_000, 16_000_000_000, start, "one")] });
+    reply(activity());
+    const first = await coverWorkers(env, last, now);
+    expect(now).toEqual(original);
+    expect(usageTotals(first)).toMatchObject(amount(113, 111));
+    expect(first.workerWindow?.risk).toEqual(amount(5_499_995, 15_999_995));
+    expect(workerFloor(first, budget(), budget()).workerRequests).toBeGreaterThan(5_500_000);
+    expect(workerFloor(first, budget(), budget()).workerCpuMs).toBeGreaterThan(16_000_000);
+    reply({ prefix: [row(2)], tail: [row(2)], activity: [row(4)] });
+    const next = await coverWorkers(env, first, snapshot(from + 2 * hour, [worker(104)]));
+    expect(usageTotals(next)).toMatchObject(amount(114));
+    expect(next.workerWindow?.risk).toEqual(first.workerWindow?.risk);
+    expect(queries.filter((q) => q.includes("scriptName_in"))).toHaveLength(1);
+  });
+
   it("rejects a regressing, unrelated, duplicate or truncated named lookup", async () => {
     const last = snapshot(from - 125, [worker(100), worker(5, "one"), worker(5, "two")]);
     const one = row(5, 5000, start, "one");
@@ -318,6 +337,62 @@ describe("rechecked account windows", () => {
       base: { sealedReserve: amount(4) },
     });
   });
+
+  it("rechecks three days of staging and production activity without duplicating the open day", async () => {
+    const quiet = [worker(2, "staging-admin"), worker(1, "production-admin")];
+    let last = snapshot(from - 125, [worker(100), ...quiet]);
+    const rows = (a: number, b: number) => {
+      const groups = [];
+      for (let cursor = a; cursor < b; ) {
+        const until = Math.min(b, (Math.floor(cursor / day) + 1) * day);
+        const seconds = (until - cursor) / 1000;
+        groups.push(row(seconds, seconds * 1000, cursor));
+        groups.push(row(3 * seconds, 3000 * seconds, cursor, "staging", 2));
+        cursor = until;
+      }
+      return groups;
+    };
+    // Both historical scripts have disappeared from the provider's monthly
+    // view. Their approved use remains chargeable throughout the period.
+    reply({ w0: [] });
+    const cadence = hour / 4;
+    for (let elapsed = cadence; elapsed <= 3 * day; elapsed += cadence) {
+      const at = from + elapsed;
+      const n = elapsed / 1000;
+      const raw = snapshot(at, [worker(100 + n), worker(3 * n, "staging")]);
+      raw.daily = [];
+      for (let d = start; d < at; d += day) {
+        const seconds = (Math.min(at, d + day) - Math.max(from, d)) / 1000;
+        raw.daily.push(daily(d, 4 * seconds + (d === start ? 100 : 0)));
+      }
+      const { spans, from: openStart } = workerRanges(last, raw);
+      reply(
+        Object.fromEntries(
+          Object.entries(spans).map(([name, [a, b]]) => [name, name === "edge" ? [] : rows(a, b)]),
+        ),
+      );
+      last = await coverWorkers(env, last, raw);
+      const marker = last.workerWindow;
+      if (!marker) throw new Error("missing checkpoint");
+      const sealed = (3 * (marker.base.start - from)) / 1000;
+      expect(marker.base.sealedReserve).toEqual(amount(sealed));
+      // The sealing measurement prices the entire observed window. Only
+      // the next reading takes the new prefix out of the active rate.
+      expect(marker.uncertainty).toEqual(amount((3 * (at - openStart)) / 1000));
+      for (const key of ["workerRequests", "workerCpuMs"] as const) {
+        expect(marker.sealedBefore[key] + marker.uncertainty[key]).toBe(3 * n);
+      }
+      expect(usageTotals(last)).toMatchObject(amount(103 + 4 * n));
+      expect(last.workers).toHaveLength(4);
+      expect(last.daily.map((d) => d.workerRequests)).toEqual(
+        raw.daily.map((d, i) => d.workerRequests + (i === 0 ? 3 : 0)),
+      );
+    }
+    expect(queries.filter((q) => q.includes("scriptName_in"))).toHaveLength(1);
+    expect(queries.filter((q) => q.includes("pulse:"))).toHaveLength(3);
+    expect(queries.filter((q) => q.includes("activity:"))).toHaveLength(288);
+    expect(responses).toHaveLength(0);
+  }, 15_000);
 
   it("rejects a missing, nonpositive, excessive or unrelated recent control on a seal", async () => {
     for (const pulse of [

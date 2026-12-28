@@ -242,9 +242,11 @@ export async function measureWorkers(
   env: UsageGuardEnv,
   last: AccountSnapshot,
   now: Snapshot,
+  budgetView: Pick<Snapshot, "workers" | "daily"> = now,
 ): Promise<AccountSnapshot> {
   checkTotals(last.workers, last.daily);
   checkTotals(now.workers, now.daily);
+  if (budgetView !== now) checkTotals(budgetView.workers, budgetView.daily);
   const previous = last.workerWindow;
   const window = workerRanges(last, now);
   const { from, cut, end, seal, spans } = window;
@@ -358,13 +360,13 @@ export async function measureWorkers(
   const scripts = exposure(
     previous?.peaks.scripts ?? [],
     named(last.workers),
-    named(now.workers),
+    named(budgetView.workers),
     named(actual.workers),
   );
   const dates = exposure(
     previous?.peaks.dates ?? [],
     dated(last.daily),
-    dated(now.daily),
+    dated(budgetView.daily),
     dated(actual.days),
   );
   const risk: Amount = { workerRequests: 0, workerCpuMs: 0 };

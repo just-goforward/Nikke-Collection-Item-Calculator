@@ -75,9 +75,15 @@ export async function coverWorkers(
   }
   const daily = new Map(current.daily.map((d) => [d.date, { ...d }]));
   const recovered = aggregateWorkerUsage(groups, daily);
-  // A partial answer is never added to the old checkpoint. Require a
-  // verified whole-account interval instead, including reactivated names.
-  if (recovered.size !== absent.length) return measureWorkers(env, last, current);
+  if (recovered.size !== absent.length) {
+    // A partial lookup cannot establish a new measured total. Keep the
+    // larger per-script and per-date estimates for budget decisions only.
+    // These names are disjoint from the monthly rows by construction.
+    return measureWorkers(env, last, current, {
+      workers: [...current.workers, ...recovered.values()],
+      daily: [...daily.values()],
+    });
+  }
   for (const old of absent) {
     const row = recovered.get(old.scriptName);
     ensure(
